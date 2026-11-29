@@ -293,6 +293,7 @@ impl SessionState {
         }
         if let Some(tr) = self.tracks.get_mut(t) {
             if let Some(clip) = tr.clips.get_mut(s).and_then(|c| c.as_mut()) {
+                if clip.muted { return; }
                 // Toggle: relanzar el clip activo lo detiene.
                 if clip.launch_mode == LaunchMode::Toggle
                     && matches!(clip.state, ClipState::Playing | ClipState::Triggered)

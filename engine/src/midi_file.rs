@@ -34,6 +34,7 @@ fn push_note(out: &mut Vec<MidiNote>, ch: u8, note: u8, start: u32, dur: u32, ve
         channel: ch,
         occurrence: 0,   // suena en todas las repeticiones del loop
         probability: 1.0,
+        muted: false,
     });
 }
 

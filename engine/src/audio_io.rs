@@ -767,7 +767,8 @@ impl Renderer {
                             self.voices[t].midi = shared.notes.load(t, scene as usize).map(|data| {
                                 let a = self.engine.active(t);
                                 let (lt, ph) = a.map(|a| (a.loop_ticks, a.playhead)).unwrap_or((1920, 0));
-                                MidiVoice::new(data, lt, ph)
+                                let seed = audio.clip_meta(t, scene as usize).seed;
+                                MidiVoice::new_with_seed(data, lt, ph, seed)
                             });
                         }
                         ClipState::Empty => {

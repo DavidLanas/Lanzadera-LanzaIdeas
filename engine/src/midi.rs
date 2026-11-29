@@ -35,10 +35,16 @@ pub struct MidiVoice {
 impl MidiVoice {
     /// `start_tick` = playhead inicial (Legato entra a mitad de loop).
     pub fn new(data: Arc<MidiNoteData>, loop_ticks: u32, start_tick: u32) -> Self {
+        Self::new_with_seed(data, loop_ticks, start_tick, 0x2545_F491_4F6C_DD1D)
+    }
+
+    pub fn new_with_seed(data: Arc<MidiNoteData>, loop_ticks: u32, start_tick: u32, seed: u64) -> Self {
         let lt = loop_ticks.max(1);
+        let mut rng = seed ^ ((loop_ticks as u64) << 32) ^ start_tick as u64;
+        if rng == 0 { rng = 0x2545_F491_4F6C_DD1D; }
         MidiVoice {
             data, last_tick: (start_tick + lt - 1) % lt, loops_done: 0, started: false,
-            held: [(255, 0, 0); 32], rng: 0x2545_F491_4F6C_DD1D,
+            held: [(255, 0, 0); 32], rng,
         }
     }
 
@@ -82,6 +88,7 @@ impl MidiVoice {
         let data = Arc::clone(&self.data);
         for n in data.notes.iter() {
             if n.tick_start != t { continue; }
+            if n.muted { continue; }
             // Occurrence (0 = siempre; N = suena en la repetición N del ciclo de 4).
             if n.occurrence > 0 && (self.loops_done % 4) + 1 != n.occurrence as u32 { continue; }
             if n.probability < 1.0 && self.rand() > n.probability { continue; }
@@ -107,5 +114,72 @@ impl MidiVoice {
         x ^= x << 13; x ^= x >> 7; x ^= x << 17;
         self.rng = x;
         ((x >> 40) as f32) / ((1u32 << 24) as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn note(tick_start: u32, note: u8, vel: u8, prob: f32, occ: u8, muted: bool) -> MidiNote {
+        MidiNote { tick_start, tick_dur: 120, note, vel, channel: 0, occurrence: occ, probability: prob, muted }
+    }
+
+    #[test]
+    fn muted_note_no_suena() {
+        let data = Arc::new(MidiNoteData { notes: vec![note(0, 60, 100, 1.0, 0, true)] });
+        let mut v = MidiVoice::new_with_seed(data, 480, 0, 1);
+        let mut out = MidiOut::new();
+        v.advance(0, 480, &mut out);
+        assert_eq!(out.len, 0);
+    }
+
+    #[test]
+    fn occurrence_ciclo_de_4() {
+        let data = Arc::new(MidiNoteData { notes: vec![note(0, 60, 100, 1.0, 2, false)] });
+        let mut v = MidiVoice::new_with_seed(data, 480, 0, 1);
+        let mut ons = Vec::new();
+        let mut out = MidiOut::new();
+        let mut last = 479u32;
+        // avanza por 4 loops completos
+        for step in 0..(480 * 4) {
+            let t = (step % 480) as u32;
+            if t == last { continue; }
+            out.clear();
+            v.advance(t, 480, &mut out);
+            for i in 0..out.len {
+                if let MidiMsg::On { .. } = out.msgs[i] { ons.push(v.loops_done); }
+            }
+            last = t;
+        }
+        // occurrence=2 debe sonar solo cuando loops_done % 4 + 1 == 2 => loops_done==1
+        assert_eq!(ons, vec![1]);
+    }
+
+    #[test]
+    fn chance_con_seed_es_determinista() {
+        let mk = |seed| {
+            let data = Arc::new(MidiNoteData { notes: vec![note(0, 60, 100, 0.5, 0, false)] });
+            let mut v = MidiVoice::new_with_seed(data, 480, 0, seed);
+            let mut hit = 0u32;
+            let mut out = MidiOut::new();
+            let mut last = 479u32;
+            for _ in 0..8 {
+                for t in 0..480u32 {
+                    if t == last { continue; }
+                    out.clear();
+                    v.advance(t, 480, &mut out);
+                    for i in 0..out.len { if matches!(out.msgs[i], MidiMsg::On { .. }) { hit += 1; } }
+                    last = t;
+                }
+            }
+            hit
+        };
+        let a = mk(42);
+        let b = mk(42);
+        let c = mk(99);
+        assert_eq!(a, b);
+        assert_ne!(a, c); // distinta seed debería cambiar resultado (probabilístico pero muy probable)
     }
 }

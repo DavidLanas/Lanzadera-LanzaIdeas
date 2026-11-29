@@ -24,9 +24,26 @@ impl SessionState {
                 self.format_version, FORMAT_VERSION
             ));
         }
-        // v0/v1 → v2: sin cambios de estructura (los campos nuevos usan `serde(default)`).
-        // Futuras versiones se encadenan aquí: `if self.format_version < 3 { ... }`
+        // Normalización determinista legacy: Clip.probability ya no es semántica activa.
+        // Si un proyecto antiguo traía probabilidad de clip < 1, la aplicamos a sus notas.
+        for tr in &mut self.tracks {
+            for slot in &mut tr.clips {
+                let Some(c) = slot else { continue };
+                if c.probability < 1.0 {
+                    let p = c.probability.clamp(0.0, 1.0);
+                    for n in &mut c.midi_notes {
+                        n.probability = (n.probability * p).clamp(0.0, 1.0);
+                    }
+                    c.probability = 1.0;
+                }
+                // Clip muted legacy: si existía behavior por prob=0 en algún flujo futuro, mantener muted explícito.
+                if c.muted {
+                    // no-op, pero preserva semántica explícita
+                }
+            }
+        }
         self.format_version = FORMAT_VERSION;
+        self.sync_remote_controls();
         Ok(())
     }
 }
@@ -58,5 +75,22 @@ mod tests {
     fn ida_y_vuelta_conserva_la_version() {
         let s = SessionState::from_json(&SessionState::default().to_json()).unwrap();
         assert_eq!(s.format_version, FORMAT_VERSION);
+    }
+
+    #[test]
+    fn migra_clip_probability_a_notas() {
+        let mut st = SessionState::default();
+        st.tracks[0].clips[0] = Some(crate::Clip::default());
+        if let Some(c) = st.tracks[0].clips[0].as_mut() {
+            c.probability = 0.5;
+            c.midi_notes.push(crate::MidiNote {
+                tick_start: 0, tick_dur: 120, note: 60, vel: 100, channel: 0, occurrence: 0, probability: 0.8, muted: false,
+            });
+        }
+        let j = st.to_json();
+        let loaded = SessionState::from_json(&j).unwrap();
+        let c = loaded.tracks[0].clips[0].as_ref().unwrap();
+        assert_eq!(c.probability, 1.0);
+        assert!((c.midi_notes[0].probability - 0.4).abs() < 0.0001);
     }
 }

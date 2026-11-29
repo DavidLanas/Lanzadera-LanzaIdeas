@@ -61,11 +61,22 @@ pub struct Clip {
     pub color: [u8; 3],
     pub audio_path: Option<String>,
     pub midi_notes: Vec<MidiNote>, // Fase 2: reproducción real
-    pub probability: f32, // 0.0–1.0 (Inspector de Bitwig)
+    /// LEGACY: probabilidad a nivel clip. Se mantiene por compatibilidad serde;
+    /// el motor ya no la usa. Al migrar, se aplica a las notas.
+    #[serde(default = "default_probability")]
+    pub probability: f32,
     /// Offset (segundos) donde empieza el loop dentro del archivo. 0 = principio.
     #[serde(default)]
     pub loop_start_sec: f32,
+    /// Mute de clip (lanzadera): el clip existe pero no suena al lanzarse.
+    #[serde(default)]
+    pub muted: bool,
+    /// Semilla para randomness reproducible de notas/operadores.
+    #[serde(default)]
+    pub seed: u64,
 }
+
+fn default_probability() -> f32 { 1.0 }
 
 impl Default for Clip {
     fn default() -> Self {
@@ -83,6 +94,8 @@ impl Default for Clip {
             midi_notes: Vec::new(),
             probability: 1.0,
             loop_start_sec: 0.0,
+            muted: false,
+            seed: 0,
         }
     }
 }
@@ -94,8 +107,15 @@ pub struct MidiNote {
     pub note: u8,
     pub vel: u8,
     pub channel: u8,
-    pub occurrence: u8, // en qué repetición del loop suena (0 = siempre) — Fase 4 con Caja
+    /// 0 = siempre; N = suena en la repetición N del ciclo de 4 (recurrence simple).
+    #[serde(default)]
+    pub occurrence: u8,
+    /// Chance/Probability de nota (0.0–1.0). Semántica estilo Bitwig.
+    #[serde(default = "default_probability")]
     pub probability: f32,
+    /// Mute de nota: se conserva en el editor pero no suena en reproducción.
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[cfg(test)]

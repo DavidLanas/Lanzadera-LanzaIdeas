@@ -254,8 +254,8 @@ impl ClipEngine {
         if t >= MAX_TRACKS || s >= MAX_SCENES { return; }
         let meta = audio.clip_meta(t, s);
         if !meta.exists { return; }
-        // Probabilidad del clip (Inspector): 0.0 = nunca, 1.0 = siempre.
-        if meta.probability < 1.0 && self.next_rand() > meta.probability { return; }
+        // Clip mute: el clip existe pero no se lanza.
+        if meta.muted { return; }
         // Toggle: relanzar el clip que ya suena en la pista lo detiene.
         if meta.launch_mode == LaunchMode::Toggle {
             if let Some(a) = self.active[t] {
@@ -398,10 +398,15 @@ impl ClipEngine {
             }
             // 2) Avanzar el playhead del clip activo (sample-accurate vía ticks).
             if let Some(mut a) = self.active[t] {
+                let m = audio.clip_meta(t, a.scene as usize);
+                if m.muted {
+                    self.active[t] = None;
+                    Self::emit(out, ClipEvent::StateChange { track: t as u8, scene: a.scene, new_state: ClipState::Empty });
+                    continue;
+                }
                 // Si el usuario cambia los compases en el Inspector, el clip que
                 // suena lo adopta al instante (antes quedaba con la longitud con
                 // que arrancó hasta el siguiente stop global).
-                let m = audio.clip_meta(t, a.scene as usize);
                 if m.exists {
                     let nl = m.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32;
                     if nl != a.loop_ticks {

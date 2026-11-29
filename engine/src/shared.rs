@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use arc_swap::ArcSwapOption;
 use lanzadera_core::audio_state::SessionAudio;
 use lanzadera_core::control::ControlCmd;
+use lanzadera_core::remote::{DeviceRef, RemoteCmd, RemoteParamUpdate};
 use lanzadera_core::{Clip, ClipState, SessionState, Spsc, TripleBuffer, MAX_SCENES, MAX_TRACKS};
+use crate::param_queue::{ParamDevKind, ParamMsg, ParamQueue};
 use crate::midi::MidiNoteData;
 use crate::rec::RecRing;
 use crate::caja_drums::{CajaSchedulerShared, CajaStore};
@@ -282,8 +284,68 @@ impl SessionShared {
         self.notes.store(t, s, Arc::new(MidiNoteData { notes: sorted }));
     }
 
+    pub fn arm_remote_midi_learn(&self, track: usize, device: DeviceRef, page: usize, slot: usize) {
+        if let Ok(mut l) = self.remote_learn.lock() { *l = Some((track, device, page, slot)); }
+    }
+
+    pub fn cancel_remote_midi_learn(&self) {
+        if let Ok(mut l) = self.remote_learn.lock() { *l = None; }
+    }
+
+    pub fn remote_midi_learn_armed(&self) -> Option<(usize, DeviceRef, usize, usize)> {
+        self.remote_learn.lock().ok().and_then(|l| *l)
+    }
+
     pub fn apply_control(&self, cmd: ControlCmd) {
-        let resolved = self.edit(|s| { let r = s.resolve_cmd(cmd); s.apply_control(r); r });
+        let (resolved, remote_updates) = self.edit(|s| {
+            let r = s.resolve_cmd(cmd);
+            let mut updates = Vec::new();
+            if let ControlCmd::RemotePageDelta { delta } = r {
+                let track = s.selected_track.min(s.tracks.len().saturating_sub(1));
+                if let Some(tr) = s.tracks.get_mut(track) {
+                    tr.sync_remote_controls();
+                    let device = tr.remote_controls.active_device.or_else(|| tr.remote_controls.containers.first().map(|c| c.device));
+                    if let Some(device) = device {
+                        let page_count = tr.remote_controls.container_ref(device).map(|c| c.pages.len()).unwrap_or(0);
+                        let cur = tr.remote_controls.container_ref(device).map(|c| c.active_page).unwrap_or(0);
+                        if page_count > 0 {
+                            let next = ((cur as i32 + delta as i32).rem_euclid(page_count as i32)) as usize;
+                            updates.extend(s.apply_remote_cmd(lanzadera_core::remote::RemoteCmd::SetActivePage { track, device, page: next }));
+                        }
+                    }
+                }
+                return (r, updates);
+            }
+            // MIDI learn: el siguiente DeviceParam captura el binding.
+            if let ControlCmd::DeviceParam { param, .. } = r {
+                let armed = self.remote_learn.lock().ok().and_then(|mut l| l.take());
+                if let Some((track, device, page, slot)) = armed {
+                    let binding = lanzadera_core::remote::MidiLearnBinding { channel: None, cc: param };
+                    updates.extend(s.apply_remote_cmd(RemoteCmd::SetMidiBinding {
+                        track, device, page, slot, binding: Some(binding),
+                    }));
+                    s.apply_control(r); // mantiene sombra device_params por compat
+                    return (r, updates);
+                }
+                // Auto-map knobs físicos 0..7 a macros de la página activa del device activo.
+                if (param as usize) < lanzadera_core::remote::REMOTE_SLOTS_PER_PAGE {
+                    let track = s.selected_track.min(s.tracks.len().saturating_sub(1));
+                    if let Some(tr) = s.tracks.get_mut(track) {
+                        tr.sync_remote_controls();
+                        let device = tr.remote_controls.active_device.or_else(|| tr.remote_controls.containers.first().map(|c| c.device));
+                        if let Some(device) = device {
+                            let page = tr.remote_controls.container_ref(device).map(|c| c.active_page).unwrap_or(0);
+                            updates.extend(s.apply_remote_cmd(RemoteCmd::SetMacroValue {
+                                track, device, page, slot: param as usize, value: match r { ControlCmd::DeviceParam { value, .. } => value, _ => 0.0 },
+                            }));
+                        }
+                    }
+                }
+            }
+            s.apply_control(r);
+            (r, updates)
+        });
+        for u in remote_updates { self.queue_plugin_param_by_id(u); }
         if matches!(resolved,
             ControlCmd::LaunchClip { .. } | ControlCmd::StopClip { .. } |
             ControlCmd::LaunchScene { .. } | ControlCmd::StopAll)

@@ -263,6 +263,7 @@ fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, w: f32, h: f32,
 fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize, si: usize, w: f32, h: f32, is_selected_track: bool, a: &mut ClipGridActions) {
     let has_clip = c.is_some();
     let st = c.map(|x| x.state).unwrap_or(ClipStateView::Empty);
+    let clip_muted = c.map(|x| x.muted).unwrap_or(false);
     let drag_id = egui::Id::new(("clip_drag", ti, si));
     let payload = ClipDragPayload { track: ti, scene: si };
     let is_drag_source = ui.ctx().is_being_dragged(drag_id);
@@ -292,6 +293,9 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
             ((base.b() as u16 * 72 + track_tint.b() as u16 * 28) / 100) as u8,
         )
     };
+    if clip_muted {
+        bg = Color32::from_rgb(bg.r() / 2, bg.g() / 2, bg.b() / 2);
+    }
 
     // Fondo/borde base (el contenido se atenúa si estamos arrastrando esta celda)
     let alpha_mul = if is_drag_source { 0.35 } else { 1.0 };
@@ -337,13 +341,23 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
     ui.painter().text(btn.center(), Align2::CENTER_CENTER, sym, FontId::proportional(11.0), paint(col));
 
     if let Some(x) = c {
+        let name_col = if x.muted { theme::TEXT_COLOR.gamma_multiply(0.55) } else { theme::TEXT_COLOR };
         ui.painter().text(
             rect.min + Vec2::new(26.0, 5.0),
             Align2::LEFT_TOP,
             &x.name,
             FontId::proportional(theme::FONT_BASE),
-            paint(theme::TEXT_COLOR),
+            paint(name_col),
         );
+        if x.muted {
+            ui.painter().text(
+                rect.right_top() + Vec2::new(-28.0, 4.0),
+                Align2::RIGHT_TOP,
+                "M",
+                FontId::monospace(9.0),
+                paint(Color32::from_rgb(240, 152, 72)),
+            );
+        }
 
         if !x.peaks.is_empty() {
             let wv_l = rect.left() + 24.0;

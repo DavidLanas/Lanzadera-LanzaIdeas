@@ -8,9 +8,10 @@ pub struct ClipSnapshot {
     pub name: String, pub color: Color32, pub state: ClipStateView,
     pub progress: f32, pub loop_bars: u8, pub quantize_bars: u8,
     pub peaks: Vec<f32>, pub follow_icon: Option<&'static str>,
+    pub muted: bool,
 }
 impl Default for ClipSnapshot {
-    fn default() -> Self { Self { name: String::new(), color: Color32::TRANSPARENT, state: ClipStateView::Empty, progress: 0.0, loop_bars: 0, quantize_bars: 0, peaks: Vec::new(), follow_icon: None } }
+    fn default() -> Self { Self { name: String::new(), color: Color32::TRANSPARENT, state: ClipStateView::Empty, progress: 0.0, loop_bars: 0, quantize_bars: 0, peaks: Vec::new(), follow_icon: None, muted: false } }
 }
 #[derive(Clone, Debug)]
 pub struct TrackSnapshot {

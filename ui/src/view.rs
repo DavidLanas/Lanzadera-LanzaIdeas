@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Rounding, Sense, Stroke, Pos2};
 use lanzadera_core::control::ControlCmd;
-use lanzadera_core::{Clip, ClipState, FollowAction, LaunchMode, Quantize, MAX_TRACKS, TICKS_PER_BAR};
+use lanzadera_core::{Clip, ClipState, FollowAction, LaunchMode, MidiNote, Quantize, MAX_TRACKS, TICKS_PER_BAR};
 use lanzadera_engine::shared::{LoadStatus, SessionShared};
 
 use crate::theme::T;
@@ -656,6 +656,7 @@ impl SessionView {
         // Clip Launch: grid + mixer + piano roll.
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("clip_clipboard_has"), self.clip_clipboard.is_some()));
         self.roll.show(ctx, shared);
+        self.sync_inspector_focus_from_piano_roll();
         if self.windows.clip_launch_visible {
             self.clip_launch_window(ctx, shared, audio_on);
         }
@@ -2424,6 +2425,218 @@ impl SessionView {
 
     // ── INSPECTOR (panel derecho contextual) ───────────────────────────────
     #[allow(dead_code)] // Reemplazado por global_inspector_window (Fase 1.4B)
+    fn sync_inspector_focus_from_piano_roll(&mut self) {
+        if self.roll.open && !self.roll.sel.is_empty() {
+            self.inspector_focus = InspectorFocus::Note;
+        } else if self.inspector_focus == InspectorFocus::Note && self.roll.open {
+            self.inspector_focus = InspectorFocus::Clip;
+        }
+    }
+
+    fn inspector_note_body(&mut self, ui: &mut egui::Ui, shared: &SessionShared) {
+        let Some((t, s)) = self.roll.target else {
+            ui.label(egui::RichText::new("Abre Piano Roll y selecciona nota(s).").size(11.0).color(T.text_dim));
+            return;
+        };
+        let sel = self.roll.selected_note_indices().to_vec();
+        if sel.is_empty() {
+            ui.label(egui::RichText::new("Sin notas seleccionadas.").size(11.0).color(T.text_dim));
+            return;
+        }
+        let mut notes = {
+            let st = shared.state.lock().unwrap();
+            st.tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref())
+                .map(|c| c.midi_notes.clone()).unwrap_or_default()
+        };
+        let mut changed = false;
+        ui.heading(egui::RichText::new(format!("Nota{}", if sel.len() > 1 { "s" } else { "" })).color(T.accent_gold));
+        ui.label(egui::RichText::new(format!("{} seleccionada(s) · P{} S{}", sel.len(), t + 1, s + 1)).size(10.0).color(T.text_dim));
+        ui.separator();
+
+        if let Some(n0) = sel.iter().find_map(|&i| notes.get(i).copied()) {
+            let selected: Vec<MidiNote> = sel.iter().filter_map(|&i| notes.get(i).copied()).collect();
+            let mixed = |f: fn(&MidiNote, &MidiNote) -> bool| selected.windows(2).any(|w| f(&w[0], &w[1]));
+            let mixed_start = mixed(|a,b| a.tick_start!=b.tick_start);
+            let mixed_dur = mixed(|a,b| a.tick_dur!=b.tick_dur);
+            let mixed_key = mixed(|a,b| a.note!=b.note);
+            let mixed_vel = mixed(|a,b| a.vel!=b.vel);
+            let mixed_ch = mixed(|a,b| a.channel!=b.channel);
+            let mixed_prob = mixed(|a,b| (a.probability-b.probability).abs()>0.0001);
+            let mixed_occ = mixed(|a,b| a.occurrence!=b.occurrence);
+            let mixed_muted = mixed(|a,b| a.muted!=b.muted);
+
+            let mut start = n0.tick_start as i32;
+            let mut dur = n0.tick_dur as i32;
+            let mut key = n0.note as i32;
+            let mut vel = n0.vel as i32;
+            let mut ch = n0.channel as i32;
+            let mut prob = n0.probability;
+            let mut occ = n0.occurrence as i32;
+            let mut muted = n0.muted;
+            let mut rel_start: i32 = 0;
+            let mut rel_dur: i32 = 0;
+            let mut rel_key: i32 = 0;
+            let mut rel_vel: i32 = 0;
+            let mut rel_prob: f32 = 0.0;
+
+            ui.label(egui::RichText::new("Timing / Mute").size(11.0).strong().color(T.text_bright));
+            if mixed_start || mixed_dur || mixed_key || mixed_vel || mixed_muted {
+                ui.label(egui::RichText::new("Selección múltiple: valores mixed. Usa controles absolutos o relativos.").size(10.0).color(T.text_dim));
+            }
+            let mut any = false;
+            any |= ui.add(egui::DragValue::new(&mut start).range(0..=1_000_000).prefix("Start ")).changed();
+            any |= ui.add(egui::DragValue::new(&mut dur).range(1..=1_000_000).prefix("Length ")).changed();
+            any |= ui.add(egui::DragValue::new(&mut key).range(0..=127).prefix("Key ")).changed();
+            any |= ui.add(egui::DragValue::new(&mut vel).range(1..=127).prefix("Velocity ")).changed();
+            any |= ui.checkbox(&mut muted, "Muted").changed();
+            if any {
+                for &i in &sel {
+                    if let Some(n) = notes.get_mut(i) {
+                        n.tick_start = start.max(0) as u32;
+                        n.tick_dur = dur.max(1) as u32;
+                        n.note = key.clamp(0, 127) as u8;
+                        n.vel = vel.clamp(1, 127) as u8;
+                        n.muted = muted;
+                    }
+                }
+                changed = true;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Relativo").size(10.0).color(T.text_dim));
+                let rs = ui.add(egui::DragValue::new(&mut rel_start).range(-960..=960).prefix("ΔStart ")).changed();
+                let rd = ui.add(egui::DragValue::new(&mut rel_dur).range(-960..=960).prefix("ΔLen ")).changed();
+                let rk = ui.add(egui::DragValue::new(&mut rel_key).range(-24..=24).prefix("ΔKey ")).changed();
+                let rv = ui.add(egui::DragValue::new(&mut rel_vel).range(-64..=64).prefix("ΔVel ")).changed();
+                if rs || rd || rk || rv {
+                    for &i in &sel {
+                        if let Some(n) = notes.get_mut(i) {
+                            if rs { n.tick_start = n.tick_start.saturating_add_signed(rel_start).max(0); }
+                            if rd { n.tick_dur = (n.tick_dur as i32 + rel_dur).max(1) as u32; }
+                            if rk { n.note = (n.note as i32 + rel_key).clamp(0, 127) as u8; }
+                            if rv { n.vel = (n.vel as i32 + rel_vel).clamp(1, 127) as u8; }
+                        }
+                    }
+                    changed = true;
+                }
+            });
+            ui.separator();
+            ui.label(egui::RichText::new("Operadores / Expresión").size(11.0).strong().color(T.text_bright));
+            if mixed_ch || mixed_prob || mixed_occ {
+                ui.label(egui::RichText::new(format!("Mixed: ch={} prob={} occ={}", mixed_ch, mixed_prob, mixed_occ)).size(10.0).color(T.text_dim));
+            }
+            let mut op_changed = false;
+            op_changed |= ui.add(egui::DragValue::new(&mut ch).range(0..=15).prefix("Channel ")).changed();
+            op_changed |= ui.add(egui::Slider::new(&mut prob, 0.0..=1.0).text("Chance")).changed();
+            op_changed |= ui.add(egui::DragValue::new(&mut occ).range(0..=4).prefix("Occurrence ")).on_hover_text("0=siempre, 1-4=repetición N en ciclo de 4").changed();
+            let rel_p = ui.add(egui::DragValue::new(&mut rel_prob).range(-1.0..=1.0).speed(0.01).prefix("ΔChance ")).changed();
+            if op_changed {
+                for &i in &sel {
+                    if let Some(n) = notes.get_mut(i) {
+                        n.channel = ch.clamp(0, 15) as u8;
+                        n.probability = prob.clamp(0.0, 1.0);
+                        n.occurrence = occ.clamp(0, 4) as u8;
+                    }
+                }
+                changed = true;
+            }
+            if rel_p {
+                for &i in &sel {
+                    if let Some(n) = notes.get_mut(i) { n.probability = (n.probability + rel_prob).clamp(0.0, 1.0); }
+                }
+                changed = true;
+            }
+        }
+
+        ui.separator();
+        ui.label(egui::RichText::new("Funciones").size(11.0).strong().color(T.text_bright));
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("Legato").clicked() { changed |= Self::notes_make_legato(&mut notes, &sel); }
+            if ui.small_button("Reverse").clicked() { changed |= Self::notes_reverse(&mut notes, &sel); }
+            if ui.small_button("Rev Pattern").clicked() { changed |= Self::notes_reverse_pattern(&mut notes, &sel); }
+            if ui.small_button("Scale 50%").clicked() { changed |= Self::notes_scale(&mut notes, &sel, 0.5, false); }
+            if ui.small_button("Scale 200%").clicked() { changed |= Self::notes_scale(&mut notes, &sel, 2.0, false); }
+            if ui.small_button("Each 50%").clicked() { changed |= Self::notes_scale(&mut notes, &sel, 0.5, true); }
+            if ui.small_button("Each 200%").clicked() { changed |= Self::notes_scale(&mut notes, &sel, 2.0, true); }
+            if ui.small_button("+1 st").clicked() { changed |= Self::notes_transpose(&mut notes, &sel, 1); }
+            if ui.small_button("-1 st").clicked() { changed |= Self::notes_transpose(&mut notes, &sel, -1); }
+            if ui.small_button("+12").clicked() { changed |= Self::notes_transpose(&mut notes, &sel, 12); }
+            if ui.small_button("-12").clicked() { changed |= Self::notes_transpose(&mut notes, &sel, -12); }
+        });
+
+        if changed {
+            shared.edit(|st| {
+                if let Some(tr) = st.tracks.get_mut(t) {
+                    if let Some(Some(c)) = tr.clips.get_mut(s) { c.midi_notes = notes; }
+                }
+            });
+            shared.sync_midi(t, s);
+        }
+    }
+
+    fn note_targets(notes: &[MidiNote], sel: &[usize]) -> Vec<usize> {
+        if sel.is_empty() { (0..notes.len()).collect() } else { sel.to_vec() }
+    }
+    fn notes_make_legato(notes: &mut [MidiNote], sel: &[usize]) -> bool {
+        let mut idx = Self::note_targets(notes, sel);
+        idx.sort_by_key(|&i| notes[i].tick_start);
+        let mut changed = false;
+        for w in 0..idx.len().saturating_sub(1) {
+            let i = idx[w]; let j = idx[w + 1];
+            let next_start = notes[j].tick_start;
+            if next_start > notes[i].tick_start {
+                let new_dur = next_start - notes[i].tick_start;
+                if notes[i].tick_dur != new_dur { notes[i].tick_dur = new_dur.max(1); changed = true; }
+            }
+        }
+        changed
+    }
+    fn notes_reverse(notes: &mut [MidiNote], sel: &[usize]) -> bool {
+        let idx = Self::note_targets(notes, sel);
+        if idx.len() < 2 { return false; }
+        let min = idx.iter().map(|&i| notes[i].tick_start).min().unwrap_or(0);
+        let max = idx.iter().map(|&i| notes[i].tick_start + notes[i].tick_dur).max().unwrap_or(0);
+        for &i in &idx {
+            let end = notes[i].tick_start + notes[i].tick_dur;
+            notes[i].tick_start = min + (max - end);
+        }
+        true
+    }
+    fn notes_reverse_pattern(notes: &mut [MidiNote], sel: &[usize]) -> bool {
+        let idx = Self::note_targets(notes, sel);
+        if idx.len() < 2 { return false; }
+        let mut starts: Vec<u32> = idx.iter().map(|&i| notes[i].tick_start).collect();
+        starts.sort_unstable();
+        starts.reverse();
+        for (k, &i) in idx.iter().enumerate() { notes[i].tick_start = starts[k]; }
+        true
+    }
+    fn notes_scale(notes: &mut [MidiNote], sel: &[usize], factor: f32, each: bool) -> bool {
+        let idx = Self::note_targets(notes, sel);
+        if idx.is_empty() { return false; }
+        let min = idx.iter().map(|&i| notes[i].tick_start).min().unwrap_or(0) as f32;
+        for &i in &idx {
+            let n = &mut notes[i];
+            if each {
+                n.tick_dur = ((n.tick_dur as f32 * factor).round().max(1.0)) as u32;
+            } else {
+                let rel = n.tick_start as f32 - min;
+                n.tick_start = (min + rel * factor).round().max(0.0) as u32;
+                n.tick_dur = ((n.tick_dur as f32 * factor).round().max(1.0)) as u32;
+            }
+        }
+        true
+    }
+    fn notes_transpose(notes: &mut [MidiNote], sel: &[usize], semis: i32) -> bool {
+        let idx = Self::note_targets(notes, sel);
+        let mut changed = false;
+        for &i in &idx {
+            let n = &mut notes[i];
+            let nn = (n.note as i32 + semis).clamp(0, 127) as u8;
+            if nn != n.note { n.note = nn; changed = true; }
+        }
+        changed
+    }
+
     /// Contenido del inspector de Clip Launch: clip + EQ + plugin CLAP + parámetros.
     ///
     /// Recibe `ui` en vez de crear su propio SidePanel, para poder vivir dentro
@@ -2502,13 +2715,21 @@ impl SessionView {
                 }
             }
             ui.separator();
-            if let Some((_ct, _cs)) = sel {
+            if track_focus {
+                ui.label(egui::RichText::new(format!("Pista: {}", track_name)).size(14.0).strong().color(T.text_bright));
+                ui.label(egui::RichText::new("Selecciona un clip para ver sus parámetros.").size(11.0).color(T.text_dim));
+            } else if let Some((_ct, _cs)) = sel {
                 let clip = { shared.state.lock().unwrap().tracks.get(t).and_then(|tr| tr.clips.get(s)).cloned().flatten() };
                 if let Some(mut c) = clip {
                     let mut changed = false;
+                    ui.label(egui::RichText::new("Clip").size(11.0).strong().color(T.text_bright));
                     ui.horizontal(|ui| {
                         ui.label("Nombre");
                         changed |= ui.text_edit_singleline(&mut c.name).changed();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Mute");
+                        changed |= ui.checkbox(&mut c.muted, "Silenciado").changed();
                     });
                     ui.horizontal(|ui| {
                         ui.label("Loop (compases)");
@@ -2551,63 +2772,85 @@ impl SessionView {
                         if let FollowAction::JumpTo(n) = c.follow_action {
                             let max = lanzadera_core::MAX_SCENES as i32 - 1;
                             let mut dest = n as i32;
-                            if ui.add(egui::DragValue::new(&mut dest)
-                                .range(0..=max).speed(0.2).prefix("→ escena ")).changed()
-                            {
+                            if ui.add(egui::DragValue::new(&mut dest).range(0..=max).speed(0.2).prefix("→ escena ")).changed() {
                                 c.follow_action = FollowAction::JumpTo(dest.clamp(0, max) as u8);
                                 changed = true;
                             }
                         }
                     });
-                    changed |= ui.add(egui::Slider::new(&mut c.probability, 0.0..=1.0).text("Probabilidad")).changed();
-                    ui.separator();
-                // C2: vista de ondas del clip (picos del loader + playhead).
-                if c.audio_path.is_some() || !c.midi_notes.is_empty() {
-                    if let Some(sd) = shared.samples.load(t, s)
-                        .filter(|sd| sd.peaks.iter().any(|&p| p > 0.0005) || c.midi_notes.is_empty()) {
-                        let lt = (c.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32).max(1);
-                        let head = if shared.rt.active_scene(t) == Some(s as u8) {
-                            Some((shared.rt.playhead(t) as f32 / lt as f32).clamp(0.0, 1.0))
-                        } else { None };
-                        let ch = sd.channels.max(1) as usize;
-                        let frames = sd.data.len() / ch;
-                        let secs = frames as f32 / sd.sample_rate.max(1) as f32;
-                        let pmax = sd.peaks.iter().fold(0.0f32, |a, &b| a.max(b));
-                        let fallback;
-                        let peaks: &[f32] = if pmax > 0.0 { &sd.peaks } else {
-                            fallback = crate::waveform::overview_from_samples(&sd.data, ch, 256);
-                            &fallback
-                        };
-                        crate::waveform::view(ui, peaks, 72.0, head);
-                        ui.label(egui::RichText::new(format!(
-                            "{:.2} s · {} ch · {} muestras · pico {:.2}",
-                            secs, ch, frames, pmax)).size(9.0).color(T.text_dim));
+
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Random / Seed").size(11.0).strong().color(T.text_bright));
+                    ui.horizontal(|ui| {
+                        ui.label("Seed");
+                        let mut seed = c.seed as i64;
+                        if ui.add(egui::DragValue::new(&mut seed).range(0..=i64::MAX).prefix("#")).changed() {
+                            c.seed = seed.max(0) as u64;
+                            changed = true;
+                        }
+                    });
+                    ui.label(egui::RichText::new("Seed afecta chance de notas MIDI en reproducción. Shuffle/Accent son globales en Groove; fades/crossfades de Arranger no aplican literal aquí.").size(9.0).color(T.text_dim));
+                    if c.probability < 1.0 {
+                        ui.label(egui::RichText::new("Legacy: clip probability detectada; migra a Chance de notas.").size(10.0).color(T.accent_hot));
+                        if ui.small_button("Aplicar prob. clip a notas").clicked() {
+                            for n in &mut c.midi_notes { n.probability *= c.probability; }
+                            c.probability = 1.0;
+                            changed = true;
+                        }
                     }
-                }
-                // Clip MIDI (o audio mudo): envolvente de las notas.
-                if !c.midi_notes.is_empty() {
-                    let audio_ok = shared.samples.load(t, s)
-                        .map(|sd| sd.peaks.iter().any(|&p| p > 0.0005))
-                        .unwrap_or(false);
-                    if !audio_ok {
-                        let lt = (c.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32).max(1);
-                        let head = if shared.rt.active_scene(t) == Some(s as u8) {
-                            Some((shared.rt.playhead(t) as f32 / lt as f32).clamp(0.0, 1.0))
-                        } else { None };
-                        let pk = crate::waveform::overview_from_notes(&c.midi_notes, lt, 256);
-                        crate::waveform::view(ui, &pk, 72.0, head);
-                        ui.label(egui::RichText::new(format!("MIDI · {} notas", c.midi_notes.len()))
-                            .size(9.0).color(T.text_dim));
+
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Audio / MIDI").size(11.0).strong().color(T.text_bright));
+                    // C2: vista de ondas del clip (picos del loader + playhead).
+                    if c.audio_path.is_some() || !c.midi_notes.is_empty() {
+                        if let Some(sd) = shared.samples.load(t, s)
+                            .filter(|sd| sd.peaks.iter().any(|&p| p > 0.0005) || c.midi_notes.is_empty()) {
+                            let lt = (c.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32).max(1);
+                            let head = if shared.rt.active_scene(t) == Some(s as u8) {
+                                Some((shared.rt.playhead(t) as f32 / lt as f32).clamp(0.0, 1.0))
+                            } else { None };
+                            let ch = sd.channels.max(1) as usize;
+                            let frames = sd.data.len() / ch;
+                            let secs = frames as f32 / sd.sample_rate.max(1) as f32;
+                            let pmax = sd.peaks.iter().fold(0.0f32, |a, &b| a.max(b));
+                            let fallback;
+                            let peaks: &[f32] = if pmax > 0.0 { &sd.peaks } else {
+                                fallback = crate::waveform::overview_from_samples(&sd.data, ch, 256);
+                                &fallback
+                            };
+                            crate::waveform::view(ui, peaks, 72.0, head);
+                            ui.label(egui::RichText::new(format!(
+                                "{:.2} s · {} ch · {} muestras · pico {:.2}",
+                                secs, ch, frames, pmax)).size(9.0).color(T.text_dim));
+                        }
                     }
-                }
+                    // Clip MIDI (o audio mudo): envolvente de las notas.
+                    if !c.midi_notes.is_empty() {
+                        let audio_ok = shared.samples.load(t, s)
+                            .map(|sd| sd.peaks.iter().any(|&p| p > 0.0005))
+                            .unwrap_or(false);
+                        if !audio_ok {
+                            let lt = (c.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32).max(1);
+                            let head = if shared.rt.active_scene(t) == Some(s as u8) {
+                                Some((shared.rt.playhead(t) as f32 / lt as f32).clamp(0.0, 1.0))
+                            } else { None };
+                            let pk = crate::waveform::overview_from_notes(&c.midi_notes, lt, 256);
+                            crate::waveform::view(ui, &pk, 72.0, head);
+                            ui.label(egui::RichText::new(format!("MIDI · {} notas", c.midi_notes.len()))
+                                .size(9.0).color(T.text_dim));
+                        }
+                    }
                     if let Some(p) = &c.audio_path {
                         ui.label(egui::RichText::new(format!("🎵 {}", trunc(p, 26))).size(10.0).color(T.text_dim));
                     }
-                    if ui.button("📂 Cargar audio…").clicked() { open_modal = Some((t, s, c.audio_path.clone())); }
-                    if c.audio_path.is_some() && ui.button("✂ Editar muestra").clicked() {
-                        self.sample_editor.open_for(t, s);
-                    }
-                    if ui.button("🎹 Piano Roll").clicked() { open_roll = Some((t, s)); }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("📂 Cargar audio…").clicked() { open_modal = Some((t, s, c.audio_path.clone())); }
+                        if c.audio_path.is_some() && ui.button("✂ Editar muestra").clicked() {
+                            self.sample_editor.open_for(t, s);
+                        }
+                        if ui.button("🎹 Piano Roll").clicked() { open_roll = Some((t, s)); }
+                    });
+                    ui.label(egui::RichText::new("C3 adaptado: sin Arranger literal. Loop/Seed/Chance se aplican al modelo launcher de Lanzadera.").size(9.0).color(T.text_dim));
                     if changed { clip_edit = Some((t, s, c)); }
                 } else {
                     ui.label("Slot vacío — crea un clip o arrastra un WAV.");
@@ -5307,7 +5550,7 @@ impl SessionView {
                     InspectorFocus::GroovePad
                     | InspectorFocus::GrooveMixer
                     | InspectorFocus::GrooveStep => true,
-                    InspectorFocus::Clip | InspectorFocus::Track => false,
+                    InspectorFocus::Clip | InspectorFocus::Track | InspectorFocus::Note => false,
                     _ => self.windows.groove_machine_visible,
                 };
                 if groove_focused {
@@ -5332,6 +5575,8 @@ impl SessionView {
                             }
                         }
                     }
+                } else if self.inspector_focus == InspectorFocus::Note {
+                    self.inspector_note_body(ui, shared);
                 } else {
                     // Contexto Clip Launch: inspector completo (clip, EQ, plugin
                     // CLAP y sus parámetros), no solo etiquetas de transporte.

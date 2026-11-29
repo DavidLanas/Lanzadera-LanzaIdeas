@@ -56,6 +56,7 @@ fn snapshot_clip(c: &Clip) -> ClipSnapshot {
         peaks: crate::waveform::overview_from_notes(&c.midi_notes,
             c.loop_bars.max(1) as u32 * lanzadera_core::TICKS_PER_BAR as u32, 64),
         follow_icon: follow_icon(&c.follow_action),
+        muted: c.muted,
     }
 }
 
