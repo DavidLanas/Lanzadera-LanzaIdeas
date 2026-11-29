@@ -82,8 +82,8 @@ impl PluginEvents {
     }
 
     #[inline]
-    pub fn note_off(&mut self, frame: u32, note: u8, ch: u8) {
-        self.push(PluginEv { frame, kind: EvKind::NoteOff, a: note, b: 0, c: ch, id: 0, plain: 0.0 });
+    pub fn note_off(&mut self, frame: u32, note: u8, vel: u8, ch: u8) {
+        self.push(PluginEv { frame, kind: EvKind::NoteOff, a: note, b: vel, c: ch, id: 0, plain: 0.0 });
     }
 
     /// Mensaje MIDI de 3 bytes crudo (pitch bend, CC, etc).
@@ -119,7 +119,7 @@ pub fn flush_clap(q: &PluginEvents, out: &mut clack_host::events::io::EventBuffe
             }
             EvKind::NoteOff => {
                 let p = Pckn::new(0u16, e.c as u16, e.a as u16, e.a as u32);
-                let _ = out.push(&NoteOffEvent::new(e.frame, p, 0.0));
+                let _ = out.push(&NoteOffEvent::new(e.frame, p, e.b as f64 / 127.0));
             }
             EvKind::Midi3 => {
                 let _ = out.push(&MidiEvent::new(e.frame, 0u16, [e.a, e.b, e.c]));

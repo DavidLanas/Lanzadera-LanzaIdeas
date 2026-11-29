@@ -77,6 +77,8 @@ pub struct Clip {
 }
 
 fn default_probability() -> f32 { 1.0 }
+fn default_release_vel() -> u8 { 64 }
+fn default_gain() -> f32 { 1.0 }
 
 impl Default for Clip {
     fn default() -> Self {
@@ -116,6 +118,24 @@ pub struct MidiNote {
     /// Mute de nota: se conserva en el editor pero no suena en reproducción.
     #[serde(default)]
     pub muted: bool,
+    /// Velocidad de release (0-127). 64 = neutro/estándar.
+    #[serde(default = "default_release_vel")]
+    pub release_vel: u8,
+    /// Ganancia por nota (1.0 = neutro). Reservado para expresión/lane futura.
+    #[serde(default = "default_gain")]
+    pub gain: f32,
+    /// Paneo por nota (-1.0 izq, 0 centro, 1.0 der). Reservado para expresión/lane futura.
+    #[serde(default)]
+    pub pan: f32,
+    /// Pitch fino en cents (-4800..4800). Reservado para expresión/lane futura.
+    #[serde(default)]
+    pub pitch_cents: f32,
+    /// Timbre/MPE (-1.0..1.0). Reservado para expresión/lane futura.
+    #[serde(default)]
+    pub timbre: f32,
+    /// Pressure/MPE (0.0..1.0). Reservado para expresión/lane futura.
+    #[serde(default)]
+    pub pressure: f32,
 }
 
 #[cfg(test)]

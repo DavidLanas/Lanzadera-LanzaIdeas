@@ -2464,19 +2464,32 @@ impl SessionView {
             let mixed_prob = mixed(|a,b| (a.probability-b.probability).abs()>0.0001);
             let mixed_occ = mixed(|a,b| a.occurrence!=b.occurrence);
             let mixed_muted = mixed(|a,b| a.muted!=b.muted);
+            let mixed_rel = mixed(|a,b| a.release_vel!=b.release_vel);
+            let mixed_gain = mixed(|a,b| (a.gain-b.gain).abs()>0.0001);
+            let mixed_pan = mixed(|a,b| (a.pan-b.pan).abs()>0.0001);
+            let mixed_pitch = mixed(|a,b| (a.pitch_cents-b.pitch_cents).abs()>0.0001);
+            let mixed_timbre = mixed(|a,b| (a.timbre-b.timbre).abs()>0.0001);
+            let mixed_pressure = mixed(|a,b| (a.pressure-b.pressure).abs()>0.0001);
 
             let mut start = n0.tick_start as i32;
             let mut dur = n0.tick_dur as i32;
             let mut key = n0.note as i32;
             let mut vel = n0.vel as i32;
+            let mut rel_vel_note = n0.release_vel as i32;
             let mut ch = n0.channel as i32;
             let mut prob = n0.probability;
             let mut occ = n0.occurrence as i32;
             let mut muted = n0.muted;
+            let mut gain = n0.gain;
+            let mut pan = n0.pan;
+            let mut pitch_cents = n0.pitch_cents;
+            let mut timbre = n0.timbre;
+            let mut pressure = n0.pressure;
             let mut rel_start: i32 = 0;
             let mut rel_dur: i32 = 0;
             let mut rel_key: i32 = 0;
             let mut rel_vel: i32 = 0;
+            let mut rel_rel_vel: i32 = 0;
             let mut rel_prob: f32 = 0.0;
 
             ui.label(egui::RichText::new("Timing / Mute").size(11.0).strong().color(T.text_bright));
@@ -2496,6 +2509,7 @@ impl SessionView {
                         n.tick_dur = dur.max(1) as u32;
                         n.note = key.clamp(0, 127) as u8;
                         n.vel = vel.clamp(1, 127) as u8;
+                        n.release_vel = rel_vel_note.clamp(0, 127) as u8;
                         n.muted = muted;
                     }
                 }
@@ -2507,13 +2521,15 @@ impl SessionView {
                 let rd = ui.add(egui::DragValue::new(&mut rel_dur).range(-960..=960).prefix("ΔLen ")).changed();
                 let rk = ui.add(egui::DragValue::new(&mut rel_key).range(-24..=24).prefix("ΔKey ")).changed();
                 let rv = ui.add(egui::DragValue::new(&mut rel_vel).range(-64..=64).prefix("ΔVel ")).changed();
-                if rs || rd || rk || rv {
+                let rrv = ui.add(egui::DragValue::new(&mut rel_rel_vel).range(-64..=64).prefix("ΔRel ")).changed();
+                if rs || rd || rk || rv || rrv {
                     for &i in &sel {
                         if let Some(n) = notes.get_mut(i) {
                             if rs { n.tick_start = n.tick_start.saturating_add_signed(rel_start).max(0); }
                             if rd { n.tick_dur = (n.tick_dur as i32 + rel_dur).max(1) as u32; }
                             if rk { n.note = (n.note as i32 + rel_key).clamp(0, 127) as u8; }
                             if rv { n.vel = (n.vel as i32 + rel_vel).clamp(1, 127) as u8; }
+                            if rrv { n.release_vel = (n.release_vel as i32 + rel_rel_vel).clamp(0, 127) as u8; }
                         }
                     }
                     changed = true;
@@ -2524,17 +2540,36 @@ impl SessionView {
             if mixed_ch || mixed_prob || mixed_occ {
                 ui.label(egui::RichText::new(format!("Mixed: ch={} prob={} occ={}", mixed_ch, mixed_prob, mixed_occ)).size(10.0).color(T.text_dim));
             }
+            ui.label(egui::RichText::new("Expresión por nota (modelo preparado; lanes/audio avanzado en B3)").size(9.0).color(T.text_dim));
             let mut op_changed = false;
             op_changed |= ui.add(egui::DragValue::new(&mut ch).range(0..=15).prefix("Channel ")).changed();
             op_changed |= ui.add(egui::Slider::new(&mut prob, 0.0..=1.0).text("Chance")).changed();
             op_changed |= ui.add(egui::DragValue::new(&mut occ).range(0..=4).prefix("Occurrence ")).on_hover_text("0=siempre, 1-4=repetición N en ciclo de 4").changed();
             let rel_p = ui.add(egui::DragValue::new(&mut rel_prob).range(-1.0..=1.0).speed(0.01).prefix("ΔChance ")).changed();
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Expr. avanzadas (persisten; playback/lane B3 pendiente)").size(10.0).color(T.text_dim));
+            let gain_r = ui.add(egui::DragValue::new(&mut gain).range(0.0..=2.0).speed(0.01).prefix("Gain "));
+            let pan_r = ui.add(egui::Slider::new(&mut pan, -1.0..=1.0).text("Pan"));
+            let pitch_r = ui.add(egui::DragValue::new(&mut pitch_cents).range(-4800.0..=4800.0).speed(1.0).suffix(" ct").prefix("Pitch "));
+            let timbre_r = ui.add(egui::Slider::new(&mut timbre, -1.0..=1.0).text("Timbre"));
+            let pressure_r = ui.add(egui::Slider::new(&mut pressure, 0.0..=1.0).text("Pressure"));
+            let gain_r = if mixed_gain { gain_r.on_hover_text("Mixed") } else { gain_r };
+            let pan_r = if mixed_pan { pan_r.on_hover_text("Mixed") } else { pan_r };
+            let pitch_r = if mixed_pitch { pitch_r.on_hover_text("Mixed") } else { pitch_r };
+            let timbre_r = if mixed_timbre { timbre_r.on_hover_text("Mixed") } else { timbre_r };
+            let pressure_r = if mixed_pressure { pressure_r.on_hover_text("Mixed") } else { pressure_r };
+            op_changed |= gain_r.changed() || pan_r.changed() || pitch_r.changed() || timbre_r.changed() || pressure_r.changed();
             if op_changed {
                 for &i in &sel {
                     if let Some(n) = notes.get_mut(i) {
                         n.channel = ch.clamp(0, 15) as u8;
                         n.probability = prob.clamp(0.0, 1.0);
                         n.occurrence = occ.clamp(0, 4) as u8;
+                        n.gain = gain.clamp(0.0, 2.0);
+                        n.pan = pan.clamp(-1.0, 1.0);
+                        n.pitch_cents = pitch_cents.clamp(-4800.0, 4800.0);
+                        n.timbre = timbre.clamp(-1.0, 1.0);
+                        n.pressure = pressure.clamp(0.0, 1.0);
                     }
                 }
                 changed = true;

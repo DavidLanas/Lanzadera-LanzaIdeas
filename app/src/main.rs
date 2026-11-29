@@ -245,6 +245,7 @@ impl eframe::App for LanzaderaApp {
             let note = lanzadera_core::MidiNote {
                 tick_start: n.tick, tick_dur: n.dur, note: n.note, vel: n.vel,
                 channel: 0, occurrence: 0, probability: 1.0, muted: false,
+                release_vel: 64, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0,
             };
             match groups.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, v)) => v.push(note),

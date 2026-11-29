@@ -94,7 +94,7 @@ fn json_roundtrip_conserva_el_clip() {
     s.set_clip(1, 3, Clip {
         name: "Verso".into(), color: [10, 200, 30], probability: 0.75,
         loop_bars: 4, loop_count: 2, follow_action: FollowAction::Next,
-        midi_notes: vec![MidiNote { tick_start: 0, tick_dur: 240, note: 36, vel: 100, channel: 0, occurrence: 0, probability: 1.0, muted: false }],
+        midi_notes: vec![MidiNote { tick_start: 0, tick_dur: 240, note: 36, vel: 100, channel: 0, occurrence: 0, probability: 1.0, muted: false, release_vel: 64, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0 }],
         ..Default::default()
     });
     let back = SessionState::from_json(&s.to_json()).unwrap();

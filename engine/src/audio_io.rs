@@ -486,7 +486,7 @@ impl Renderer {
             // lo aplica PluginEvents internamente.
             match msg {
                 MidiMsg::On { note, vel, ch } => self.pev[t].note_on(frame, note, vel, ch),
-                MidiMsg::Off { note, ch } => self.pev[t].note_off(frame, note, ch),
+                MidiMsg::Off { note, vel, ch } => self.pev[t].note_off(frame, note, vel, ch),
             }
             return;
         }
@@ -827,7 +827,7 @@ impl Renderer {
                             if self.sustain_down[t] && !self.has_plugin(t) {
                                 self.sustained[t][(note & 0x7F) as usize] = true;
                             } else {
-                                self.note(t, f as u32, MidiMsg::Off { note, ch: 0 });
+                                self.note(t, f as u32, MidiMsg::Off { note, vel: 64, ch: 0 });
                             }
                             if rec_live_midi && t == audio.rec_track as usize {
                                 let now = self.rec_tick(audio, t);

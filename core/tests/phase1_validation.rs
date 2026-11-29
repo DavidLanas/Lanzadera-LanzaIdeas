@@ -3,8 +3,6 @@
 
 use lanzadera_core::*;
 
-fn clip(q: Quantize) -> Clip { Clip { quantize: q, ..Default::default() } }
-
 #[test]
 fn clip_muted_no_lanza_en_ui_state() {
     let mut s = SessionState::default();
@@ -34,6 +32,7 @@ fn migracion_clip_probability_a_notas_es_determinista() {
         probability: 0.5,
         midi_notes: vec![MidiNote {
             tick_start: 0, tick_dur: 120, note: 60, vel: 100, channel: 0, occurrence: 0, probability: 0.8, muted: false,
+            release_vel: 64, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0,
         }],
         ..Default::default()
     });

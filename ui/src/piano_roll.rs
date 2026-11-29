@@ -45,6 +45,9 @@ pub enum RollMode { Draw, Select, Cut, Knife }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NoteColorMode { Clip, Velocity, Channel, PitchClass }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NoteLane { Velocity, Release, Gain, Pan, Pitch, Timbre, Pressure }
+
 #[derive(Clone)]
 struct MoveDrag { resize: bool, start_x: f32, start_y: f32,
     orig: Vec<(usize, u32, u32, u8)> }
@@ -66,6 +69,7 @@ pub struct PianoRoll {
     pub window_size: Option<egui::Vec2>,
     pub audition: bool,
     pub note_color: NoteColorMode,
+    pub note_lane: NoteLane,
     pub quant_amount: f32,
     pub quant_end_amount: f32,
     pub humanize_amt: f32,
@@ -86,7 +90,7 @@ impl Default for PianoRoll {
             quant: 120, sel: Vec::new(), follow_head: false,
             drag: None, band: None, h_scroll_offset: 0.0,
             focus_notes_on_open: false, note_clipboard: Vec::new(),
-            window_pos: None, window_size: None, audition: false, note_color: NoteColorMode::Clip,
+            window_pos: None, window_size: None, audition: false, note_color: NoteColorMode::Clip, note_lane: NoteLane::Velocity,
             quant_amount: 1.0, quant_end_amount: 0.0, humanize_amt: 0.25, humanize_vel: 0.0, quick_chance: 1.0, quick_occurrence: 0, quick_channel: 0, pending_loop_bars: None,
             audition_note: None, time_drag: None, time_selection: None }
     }
@@ -98,6 +102,10 @@ impl PianoRoll {
         self.sel.clear(); self.drag = None; self.band = None;
         self.focus_notes_on_open = true;
     }
+
+    pub fn selected_note_indices(&self) -> &[usize] { &self.sel }
+    pub fn clear_selection(&mut self) { self.sel.clear(); }
+    pub fn select_note(&mut self, idx: usize) { self.sel = vec![idx]; }
 
     pub fn show(&mut self, ctx: &egui::Context, shared: &SessionShared) {
         if !self.open { return; }
@@ -111,13 +119,17 @@ impl PianoRoll {
         let mut changed = false;
         let mut close = false;
 
-        ctx.input(|i| {
-            if i.key_pressed(Key::D) { self.mode = RollMode::Draw; }
-            if i.key_pressed(Key::S) { self.mode = RollMode::Select; }
-            if i.key_pressed(Key::C) { self.mode = RollMode::Cut; }
-            if i.key_pressed(Key::K) { self.mode = RollMode::Knife; }
-            if i.key_pressed(Key::A) && i.modifiers.ctrl {
-                self.sel = (0..notes.len()).collect();
+        let wants_text = ctx.wants_keyboard_input();
+        let (copy_ev, cut_ev, paste_ev, dup_ev, del_ev, undo_k, redo_k) = ctx.input_mut(|i| {
+            let cmd = i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt;
+            if !wants_text {
+                if !cmd && i.key_pressed(Key::D) { self.mode = RollMode::Draw; }
+                if !cmd && i.key_pressed(Key::S) { self.mode = RollMode::Select; }
+                if !cmd && i.key_pressed(Key::C) { self.mode = RollMode::Cut; }
+                if !cmd && i.key_pressed(Key::K) { self.mode = RollMode::Knife; }
+                if i.key_pressed(Key::A) && i.modifiers.command {
+                    self.sel = (0..notes.len()).collect();
+                }
             }
             if i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0 {
                 let factor = if i.raw_scroll_delta.y > 0.0 { 1.12 } else { 1.0 / 1.12 };
@@ -191,22 +203,35 @@ impl PianoRoll {
                 let w_notes = (loop_ticks as f32 * self.px_per_tick).max(300.0);
                 let h_keys = self.n_rows as f32 * self.row_h;
                 let h_vel = 56.0;
+                let ruler_h = 18.0;
 
                 ui.horizontal(|ui| {
-                    let (krect, _) = ui.allocate_exact_size(vec2(KEY_W, h_keys + h_vel + 6.0), Sense::hover());
-                    self.paint_keyboard(ui, krect.with_max_y(krect.top() + h_keys));
+                    let (krect, _) = ui.allocate_exact_size(vec2(KEY_W, h_keys + h_vel + ruler_h + 8.0), Sense::hover());
+                    let krect_keys = krect.with_min_y(krect.top() + ruler_h).with_max_y(krect.top() + ruler_h + h_keys);
+                    let kresp = ui.interact(krect_keys, egui::Id::new(("roll_kbd", t, s)), Sense::click());
+                    self.paint_keyboard(ui, krect_keys, &notes);
+                    if kresp.clicked() {
+                        if let Some(pos) = kresp.interact_pointer_pos() {
+                            let key = self.key_at_full(krect_keys, pos.y);
+                            self.sel = notes.iter().enumerate().filter_map(|(i, n)| (n.note == key).then_some(i)).collect();
+                        }
+                    }
 
                     let scroll_id = egui::Id::new(("roll_hscroll", t, s));
                     egui::ScrollArea::horizontal().id_source(scroll_id)
                         .scroll_offset([self.h_scroll_offset, 0.0].into()).show(ui, |ui| {
                         ui.vertical(|ui| {
+                            let (rrect, rresp) = ui.allocate_exact_size(vec2(w_notes, ruler_h), Sense::click_and_drag());
+                            self.paint_ruler(ui, rrect, loop_ticks);
+                            self.interact_ruler(&rresp, rrect, &mut notes, loop_ticks);
+
                             egui::ScrollArea::vertical()
                                 .id_source(egui::Id::new(("roll_vscroll", t, s)))
                                 .max_height(h_keys).show(ui, |ui| {
                                 let h_full = 128.0 * self.row_h;
                                 let (rect, resp) = ui.allocate_exact_size(vec2(w_notes, h_full), Sense::click_and_drag());
                                 self.paint_notes(ui, rect, &notes, loop_ticks, t, s, shared);
-                                changed |= self.interact_notes(&resp, rect, &mut notes, loop_ticks);
+                                changed |= self.interact_notes(&resp, rect, &mut notes, loop_ticks, shared);
                                 self.paint_band_rect(ui, rect);
                             });
                             let (vrect, vresp) = ui.allocate_exact_size(vec2(w_notes, h_vel), Sense::click_and_drag());
@@ -340,6 +365,18 @@ impl PianoRoll {
                         ui.selectable_value(&mut self.note_color, NoteColorMode::Velocity, "Velocity");
                         ui.selectable_value(&mut self.note_color, NoteColorMode::Channel, "Channel");
                         ui.selectable_value(&mut self.note_color, NoteColorMode::PitchClass, "Pitch class");
+                    });
+                egui::ComboBox::from_id_source("note_lane").selected_text(match self.note_lane {
+                        NoteLane::Velocity=>"Lane: Vel", NoteLane::Release=>"Lane: Release", NoteLane::Gain=>"Lane: Gain",
+                        NoteLane::Pan=>"Lane: Pan", NoteLane::Pitch=>"Lane: Pitch", NoteLane::Timbre=>"Lane: Timbre", NoteLane::Pressure=>"Lane: Pressure",
+                    }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Velocity, "Velocity");
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Release, "Release Velocity");
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Gain, "Gain");
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Pan, "Pan");
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Pitch, "Pitch (cents)");
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Timbre, "Timbre");
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Pressure, "Pressure");
                     });
                 ui.separator();
                 ui.add(egui::DragValue::new(&mut self.quick_chance).range(0.0..=1.0).speed(0.01).prefix("Chance ")).on_hover_text("Chance para notas seleccionadas");
@@ -621,7 +658,8 @@ impl PianoRoll {
                     } else {
                         let start = ((tk / q as f32).floor() as u32 * q).min(loop_ticks.saturating_sub(1));
                         notes.push(MidiNote { tick_start: start, tick_dur: q, note: key,
-                            vel: 100, channel: 0, occurrence: 0, probability: 1.0, muted: false });
+                            vel: 100, channel: 0, occurrence: 0, probability: 1.0, muted: false,
+                            release_vel: 64, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0 });
                         self.sel = vec![notes.len() - 1]; changed = true;
                     }
                 }
@@ -747,12 +785,15 @@ impl PianoRoll {
             if y + self.row_h < rect.top() || y > rect.bottom() { continue; }
             let black = is_black(key);
             let c_note = key % 12 == 0;
+            let has_note = notes.iter().any(|n| n.note == key);
+            let selected_pitch = self.sel.iter().filter_map(|&i| notes.get(i)).any(|n| n.note == key);
             if black {
                 let r = Rect::from_min_size(pos2(rect.left() + 1.0, y + 1.0), vec2(rect.width() * 0.62, self.row_h - 2.0));
-                p.rect_filled(r, Rounding::same(2.0), Color32::from_rgb(20, 22, 28));
+                let bg = if selected_pitch { T.accent.gamma_multiply(0.7) } else if has_note { Color32::from_rgb(45, 48, 58) } else { Color32::from_rgb(20, 22, 28) };
+                p.rect_filled(r, Rounding::same(2.0), bg);
                 p.rect_stroke(r, Rounding::same(2.0), Stroke::new(1.0, Color32::from_rgb(52, 56, 66)));
             } else {
-                let bg = if c_note { Color32::from_rgb(210, 214, 220) } else { Color32::from_rgb(188, 192, 200) };
+                let bg = if selected_pitch { T.accent.gamma_multiply(0.45) } else if has_note { Color32::from_rgb(170, 205, 180) } else if c_note { Color32::from_rgb(210, 214, 220) } else { Color32::from_rgb(188, 192, 200) };
                 p.rect_filled(Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), self.row_h)), Rounding::ZERO, bg);
                 p.line_segment([pos2(rect.left(), y + self.row_h), pos2(rect.right(), y + self.row_h)],
                     Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 28)));
@@ -800,22 +841,52 @@ impl PianoRoll {
         let track_col = shared.state.lock().unwrap_or_else(|e| e.into_inner())
             .tracks.get(t).map(|tr| Color32::from_rgb(tr.color[0], tr.color[1], tr.color[2]))
             .unwrap_or(T.accent);
+        let label = match self.note_lane {
+            NoteLane::Velocity => "Velocity", NoteLane::Release => "Release Velocity", NoteLane::Gain => "Gain",
+            NoteLane::Pan => "Pan", NoteLane::Pitch => "Pitch (cents)", NoteLane::Timbre => "Timbre", NoteLane::Pressure => "Pressure",
+        };
+        let mid = rect.center().y;
+        if matches!(self.note_lane, NoteLane::Pan | NoteLane::Pitch | NoteLane::Timbre) {
+            p.line_segment([pos2(rect.left(), mid), pos2(rect.right(), mid)], Stroke::new(1.0, Color32::from_rgb(70, 74, 84)));
+        }
         for (i, n) in notes.iter().enumerate() {
             let x = rect.left() + n.tick_start as f32 * px;
             if x < rect.left() - 4.0 || x > rect.right() { continue; }
-            let h = (n.vel as f32 / 127.0) * (rect.height() - 10.0);
-            let selected = self.sel.contains(&i);
-            let col = if selected {
-                Color32::from_rgb(track_col.r().saturating_add(70), track_col.g().saturating_add(70), track_col.b().saturating_add(70))
-            } else {
-                track_col.gamma_multiply(0.9)
+            let val01 = match self.note_lane {
+                NoteLane::Velocity => n.vel as f32 / 127.0,
+                NoteLane::Release => n.release_vel as f32 / 127.0,
+                NoteLane::Gain => (n.gain / 2.0).clamp(0.0, 1.0),
+                NoteLane::Pan => ((n.pan + 1.0) * 0.5).clamp(0.0, 1.0),
+                NoteLane::Pitch => ((n.pitch_cents / 4800.0) * 0.5 + 0.5).clamp(0.0, 1.0),
+                NoteLane::Timbre => ((n.timbre + 1.0) * 0.5).clamp(0.0, 1.0),
+                NoteLane::Pressure => n.pressure.clamp(0.0, 1.0),
             };
-            let bar = Rect::from_min_size(pos2(x, rect.bottom() - 4.0 - h), vec2(4.0, h.max(1.0)));
-            p.rect_filled(bar, Rounding::same(1.0), col);
-            p.circle_filled(pos2(x + 2.0, bar.top()), 2.0, col);
+            let selected = self.sel.contains(&i);
+            let base_col = match self.note_lane {
+                NoteLane::Velocity => track_col,
+                NoteLane::Release => Color32::from_rgb(180, 140, 255),
+                NoteLane::Gain => Color32::from_rgb(120, 220, 150),
+                NoteLane::Pan => Color32::from_rgb(120, 190, 255),
+                NoteLane::Pitch => Color32::from_rgb(255, 180, 120),
+                NoteLane::Timbre => Color32::from_rgb(255, 120, 180),
+                NoteLane::Pressure => Color32::from_rgb(255, 220, 120),
+            };
+            let col = if selected {
+                Color32::from_rgb(base_col.r().saturating_add(40), base_col.g().saturating_add(40), base_col.b().saturating_add(40))
+            } else { base_col.gamma_multiply(0.9) };
+            let y = rect.bottom() - 4.0 - val01 * (rect.height() - 10.0);
+            if matches!(self.note_lane, NoteLane::Pan | NoteLane::Pitch | NoteLane::Timbre) {
+                let top = y.min(mid);
+                let bot = y.max(mid);
+                p.rect_filled(Rect::from_min_max(pos2(x, top), pos2(x + 4.0, bot.max(top + 1.0))), Rounding::same(1.0), col);
+            } else {
+                let h = val01 * (rect.height() - 10.0);
+                p.rect_filled(Rect::from_min_size(pos2(x, rect.bottom() - 4.0 - h), vec2(4.0, h.max(1.0))), Rounding::same(1.0), col);
+            }
+            p.circle_filled(pos2(x + 2.0, y), 2.0, col);
         }
         p.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP,
-            "Velocity", FontId::proportional(9.0), T.text_dim);
+            label, FontId::proportional(9.0), T.text_dim);
     }
 
     fn interact_velocity(&mut self, resp: &egui::Response, rect: Rect,
@@ -827,8 +898,17 @@ impl PianoRoll {
         let hit = notes.iter().position(|n| tk >= n.tick_start as f32
             && tk < (n.tick_start + n.tick_dur.max(1)) as f32);
         if let Some(i) = hit {
-            let v = ((rect.bottom() - 3.0 - pos.y) / (rect.height() - 6.0)).clamp(0.0, 1.0);
-            notes[i].vel = (v * 127.0).round() as u8;
+            let v01 = ((rect.bottom() - 3.0 - pos.y) / (rect.height() - 6.0)).clamp(0.0, 1.0);
+            let n = &mut notes[i];
+            match self.note_lane {
+                NoteLane::Velocity => n.vel = (v01 * 127.0).round().clamp(1.0, 127.0) as u8,
+                NoteLane::Release => n.release_vel = (v01 * 127.0).round().clamp(0.0, 127.0) as u8,
+                NoteLane::Gain => n.gain = (v01 * 2.0).clamp(0.0, 2.0),
+                NoteLane::Pan => n.pan = (v01 * 2.0 - 1.0).clamp(-1.0, 1.0),
+                NoteLane::Pitch => n.pitch_cents = ((v01 * 2.0 - 1.0) * 4800.0).clamp(-4800.0, 4800.0),
+                NoteLane::Timbre => n.timbre = (v01 * 2.0 - 1.0).clamp(-1.0, 1.0),
+                NoteLane::Pressure => n.pressure = v01.clamp(0.0, 1.0),
+            }
             self.sel = vec![i];
             return true;
         }

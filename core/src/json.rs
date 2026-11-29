@@ -85,6 +85,7 @@ mod tests {
             c.probability = 0.5;
             c.midi_notes.push(crate::MidiNote {
                 tick_start: 0, tick_dur: 120, note: 60, vel: 100, channel: 0, occurrence: 0, probability: 0.8, muted: false,
+                release_vel: 64, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0,
             });
         }
         let j = st.to_json();
