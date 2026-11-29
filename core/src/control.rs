@@ -82,6 +82,8 @@ pub enum ControlCmd {
     /// Crea un clip vacío en el slot si está libre (no pisa contenido).
     /// `bars` = longitud del loop en compases.
     CreateClip { track: u8, scene: u8, bars: u8 },
+    /// Cambia la página de remote controls del device activo en la pista seleccionada.
+    RemotePageDelta { delta: i8 },
 }
 
 const OP_LAUNCH_CLIP: u32 = 1;
@@ -125,6 +127,7 @@ const OP_SET_GROOVE_MASTER: u32 = 38;
 const OP_SET_GROOVE_FX_PITCH: u32 = 39;
 const OP_SET_GROOVE_FX_FILTER: u32 = 40;
 const OP_SET_GROOVE_FX_PERFORM: u32 = 41;
+const OP_REMOTE_PAGE_DELTA: u32 = 42;
 
 #[inline] fn pack_unit(v: f32) -> u32 { (v.clamp(0.0, 1.0) * 16383.0).round() as u32 }
 #[inline] fn unpack_unit(v: u32) -> f32 { v as f32 / 16383.0 }
@@ -178,6 +181,7 @@ impl ControlCmd {
             ControlCmd::ToggleMetronome => (OP_TOGGLE_METRONOME, 0, 0, 0, false, false),
             ControlCmd::CreateClip { track, scene, bars } => (OP_CREATE_CLIP, track, scene,
                 bars as u32, track == TRACK_CURSOR, scene == SCENE_CURSOR),
+            ControlCmd::RemotePageDelta { delta } => (OP_REMOTE_PAGE_DELTA, 0, 0, pack_delta(delta), false, false),
         };
         let a5 = if tc { 0 } else { a.min(31) } as u32;
         let b5 = if sc { 0 } else { b.min(31) } as u32;
@@ -235,6 +239,7 @@ impl ControlCmd {
             OP_LIVE_PAD_ON => ControlCmd::LivePadOn { pad: a, vel: (v & 0x7F) as u8 },
             OP_LIVE_PAD_OFF => ControlCmd::LivePadOff { pad: a },
             OP_CREATE_CLIP => ControlCmd::CreateClip { track, scene, bars: v.min(255) as u8 },
+            OP_REMOTE_PAGE_DELTA => ControlCmd::RemotePageDelta { delta: unpack_delta(v) },
             _ => return None,
         })
     }

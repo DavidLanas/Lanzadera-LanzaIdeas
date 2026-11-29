@@ -409,14 +409,17 @@ impl KeyLabBridge {
                 // Toggle como setPadsBank del script: repetir vuelve a NOTES.
                 NOTE_METRO => self.pads_bank = if self.pads_bank == PadsBank::Scenes { PadsBank::Notes } else { PadsBank::Scenes },
                 NOTE_PUNCH => self.pads_bank = if self.pads_bank == PadsBank::Clips { PadsBank::Notes } else { PadsBank::Clips },
-                // SHIFT + ◄► navega la pista seleccionada (no el banco).
+                // SHIFT + ◄: alterna pestaña Mixer/DEVICE.
                 NOTE_ENC_LEFT => {
-                    emit(ControlCmd::SelectTrack { delta: -1 });
-                    self.reset_cursor_pickup();
+                    if let Some(h) = &self.host {
+                        h.mixer_device_tab_toggle.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
+                // SHIFT + ►: abrir GUI nativa del plugin activo.
                 NOTE_ENC_RIGHT => {
-                    emit(ControlCmd::SelectTrack { delta: 1 });
-                    self.reset_cursor_pickup();
+                    if let Some(h) = &self.host {
+                        h.plugin_gui_toggle.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 _ => {}
             }
@@ -430,13 +433,10 @@ impl KeyLabBridge {
             // LOOP: para la pista seleccionada (el launcher no tiene
             // loop de arranger, así que el botón queda libre).
             NOTE_LOOP => emit(ControlCmd::StopClip { track: TRACK_CURSOR }),
-            // ◄► = banco de 8 pistas en los modos de mezcla; en Device navega pista.
+            // ◄►: en modo Device cambian página de macros; en otros modos conservan comportamiento.
             NOTE_ENC_LEFT | NOTE_ENC_RIGHT => {
                 let d: i16 = if note == NOTE_ENC_RIGHT { 1 } else { -1 };
-                // Con los pads en CLIPS o SCENES las flechas mueven el banco
-                // de ESCENAS (columnas del grid), no el de pistas.
                 if matches!(self.pads_bank, PadsBank::Scenes | PadsBank::Clips) {
-                    // Con los pads en SCENES, las flechas mueven ese banco.
                     let max_bank = ((lanzadera_core::MAX_SCENES - 1) / 8 * 8) as i16;
                     let next = (self.scene_bank as i16 + d * 8).clamp(0, max_bank) as u8;
                     if next != self.scene_bank {
@@ -459,8 +459,8 @@ impl KeyLabBridge {
                         );
                     }
                 } else {
-                    emit(ControlCmd::SelectTrack { delta: d as i8 });
-                    self.reset_cursor_pickup();
+                    // Modo Device: las flechas cambian página de macros, no pista.
+                    emit(ControlCmd::RemotePageDelta { delta: d as i8 });
                 }
             }
             NOTE_RWD => emit(ControlCmd::SelectScene { delta: -1 }),

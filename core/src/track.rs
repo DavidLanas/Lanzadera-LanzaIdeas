@@ -3,6 +3,7 @@
 //! Pista del launcher: clips + canal de mezcla (estilo consola Vibez).
 use serde::{Deserialize, Serialize};
 use crate::{Clip, MAX_SCENES};
+use crate::remote::DeviceRemoteControls;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackKind { Instrument, Audio, Return, Master }
@@ -23,9 +24,14 @@ impl PluginKind {
     }
 }
 
+fn default_slot_uid() -> u64 { 0 }
+
 /// Plugin dentro de una cadena de pista (Note FX o FX). Orden de inserción = orden de señal.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginSlot {
+    /// Identidad estable del slot dentro del proyecto (para remote controls/macros).
+    #[serde(default = "default_slot_uid")]
+    pub slot_uid: u64,
     pub path: String,
     #[serde(default)]
     pub id: Option<String>,
@@ -34,6 +40,12 @@ pub struct PluginSlot {
     pub state: Option<String>,
     #[serde(default)]
     pub bypass: bool,
+}
+
+impl PluginSlot {
+    pub fn new(slot_uid: u64, path: String) -> Self {
+        Self { slot_uid, path, id: None, state: None, bypass: false }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -103,6 +115,9 @@ pub struct Track {
     pub note_fx_chain: Vec<PluginSlot>,
     #[serde(default)]
     pub fx_chain: Vec<PluginSlot>,
+    /// Remote controls / macro pages por dispositivo de esta pista.
+    #[serde(default)]
+    pub remote_controls: DeviceRemoteControls,
     /// Suma L+R en ambos lados (para una entrada mono grabada en un solo canal).
     #[serde(default)]
     pub mono: bool,
@@ -151,8 +166,42 @@ impl Default for Track {
             fx_state: None,
             note_fx_chain: Vec::new(),
             fx_chain: Vec::new(),
+            remote_controls: DeviceRemoteControls::default(),
             mono: false,
             input_channel: 0,
         }
+    }
+}
+
+impl Track {
+    /// Sincroniza contenedores de remote controls con la cadena actual de dispositivos.
+    pub fn next_plugin_slot_uid(&mut self) -> u64 {
+        let mut max_uid = 0u64;
+        for s in self.note_fx_chain.iter().chain(self.fx_chain.iter()) {
+            max_uid = max_uid.max(s.slot_uid);
+        }
+        max_uid.saturating_add(1).max(1)
+    }
+
+    pub fn ensure_plugin_slot_uids(&mut self) {
+        let mut used: Vec<u64> = self.note_fx_chain.iter().chain(self.fx_chain.iter())
+            .map(|s| s.slot_uid).filter(|&u| u != 0).collect();
+        let mut next = used.iter().copied().max().unwrap_or(0).saturating_add(1).max(1);
+        for s in self.note_fx_chain.iter_mut().chain(self.fx_chain.iter_mut()) {
+            if s.slot_uid == 0 || used.iter().filter(|&&u| u == s.slot_uid).count() > 1 {
+                while used.contains(&next) { next = next.saturating_add(1); }
+                s.slot_uid = next;
+                used.push(next);
+                next = next.saturating_add(1);
+            }
+        }
+    }
+
+    pub fn sync_remote_controls(&mut self) {
+        self.ensure_plugin_slot_uids();
+        let has_instrument = self.kind == TrackKind::Instrument;
+        let note_uids: Vec<u64> = self.note_fx_chain.iter().map(|s| s.slot_uid).collect();
+        let fx_uids: Vec<u64> = self.fx_chain.iter().map(|s| s.slot_uid).collect();
+        self.remote_controls.sync_devices(has_instrument, &note_uids, &fx_uids);
     }
 }

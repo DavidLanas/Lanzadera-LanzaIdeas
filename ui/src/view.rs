@@ -24,6 +24,9 @@ pub enum BrowserTarget { Instrument, NoteFx, Fx }
 /// Pestaña del browser global integrado.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BrowserTab { Files, Instruments, NoteFx, Fx }
+/// Pestañas de la ventana Mixer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MixerWindowTab { Mixer, Device }
 /// Pestañas de la ventana de Preferencias.
 #[derive(Clone, Copy, PartialEq)]
 pub enum PrefsTab { Plugins, Midi, Audio, Apariencia }
@@ -150,6 +153,7 @@ pub enum InspectorFocus {
     None,
     Clip,
     Track,
+    Note,
     GroovePad,
     GrooveMixer,
     GrooveStep,
@@ -280,6 +284,7 @@ pub struct SessionView {
     pub browser_target: BrowserTarget,
     pub browser_kinds: std::collections::HashMap<(String, String), lanzadera_core::PluginKind>,
     pub browser_show_all: bool,
+    pub mixer_tab: MixerWindowTab,
     pub plugin_windows: PluginWindows,
     pub pending_native_gui: Vec<usize>,
     pub groove_sequencer_open: bool,
@@ -387,6 +392,7 @@ impl Default for SessionView {
             browser_target: BrowserTarget::Instrument,
             browser_kinds: std::collections::HashMap::new(),
             browser_show_all: false,
+            mixer_tab: MixerWindowTab::Mixer,
             plugin_windows: PluginWindows::default(),
             pending_native_gui: Vec::new(),
             groove_sequencer_open: false,
@@ -454,6 +460,17 @@ impl SessionView {
                 4 => self.windows.mixer_visible = !self.windows.mixer_visible,
                 _ => {}
             }
+        }
+        if shared.mixer_device_tab_toggle.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.windows.mixer_visible = true;
+            self.mixer_tab = match self.mixer_tab {
+                MixerWindowTab::Mixer => MixerWindowTab::Device,
+                MixerWindowTab::Device => MixerWindowTab::Mixer,
+            };
+        }
+        if shared.plugin_gui_toggle.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            let t = shared.state.lock().unwrap().selected_track;
+            lanzadera_engine::clap_gui::request_toggle(t);
         }
 
         // ── 4B.2: refrescar el snapshot de Groove Machine solo si cambió ──
@@ -2275,6 +2292,195 @@ impl SessionView {
             });
     }
 
+    fn mixer_device_tab(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
+        use lanzadera_core::remote::{DeviceRef, RemoteCmd, REMOTE_SLOTS_PER_PAGE};
+
+        let (track, track_name) = {
+            let st = shared.state.lock().unwrap();
+            let t = st.selected_track.min(st.tracks.len().saturating_sub(1));
+            let name = st.tracks.get(t).map(|tr| tr.name.clone()).unwrap_or_else(|| format!("Pista {}", t + 1));
+            (t, name)
+        };
+
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("DEVICE").size(11.0).strong().color(T.accent_gold));
+            ui.label(egui::RichText::new(format!("· {}", track_name)).size(10.0).color(T.text_dim));
+            ui.separator();
+            if ui.small_button("↻ Sync").clicked() {
+                shared.edit(|st| { if let Some(tr) = st.tracks.get_mut(track) { tr.sync_remote_controls(); } });
+            }
+        });
+        ui.add_space(4.0);
+
+        let snapshot = {
+            let st = shared.state.lock().unwrap();
+            let Some(tr) = st.tracks.get(track) else { return; };
+            let active = tr.remote_controls.active_device.or_else(|| tr.remote_controls.containers.first().map(|c| c.device));
+            let containers = tr.remote_controls.containers.iter().map(|c| {
+                let label = match c.device {
+                    DeviceRef::Instrument => "Instrument".to_string(),
+                    DeviceRef::NoteFx { slot_uid } => format!("Note FX #{slot_uid}"),
+                    DeviceRef::Fx { slot_uid } => format!("FX #{slot_uid}"),
+                };
+                (c.device, label, c.active_page, c.pages.clone(), c.params.clone())
+            }).collect::<Vec<_>>();
+            (active, containers)
+        };
+
+        let (active_device, containers) = snapshot;
+        if containers.is_empty() {
+            ui.label(egui::RichText::new("No hay dispositivos en esta pista. Carga instrumento/FX o sincroniza.").size(11.0).color(T.text_dim));
+            return;
+        }
+
+        let active_device = active_device.unwrap_or(containers[0].0);
+        ui.horizontal_wrapped(|ui| {
+            for (dev, label, _, _, _) in &containers {
+                let selected = *dev == active_device;
+                if ui.selectable_label(selected, label).clicked() {
+                    shared.queue_remote_cmd(RemoteCmd::SetActiveDevice { track, device: *dev });
+                }
+            }
+        });
+        ui.separator();
+
+        let Some((_, _label, active_page, pages, params)) = containers.into_iter().find(|(d, _, _, _, _)| *d == active_device) else { return; };
+        let page_idx = active_page.min(pages.len().saturating_sub(1));
+        let Some(page) = pages.get(page_idx).cloned() else { return; };
+
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Page").size(10.0).color(T.text_dim));
+            // Botones fijos delante de las páginas: al añadir páginas no se desplazan.
+            if ui.small_button("+").on_hover_text("Añadir página").clicked() {
+                shared.queue_remote_cmd(RemoteCmd::AddPage { track, device: active_device });
+            }
+            if ui.small_button("−").on_hover_text("Eliminar página activa (mínimo 1)").clicked() {
+                shared.queue_remote_cmd(RemoteCmd::RemovePage { track, device: active_device, page: page_idx });
+            }
+            ui.separator();
+            for (i, p) in pages.iter().enumerate() {
+                if ui.selectable_label(i == page_idx, trunc(&p.name, 10)).clicked() {
+                    shared.queue_remote_cmd(RemoteCmd::SetActivePage { track, device: active_device, page: i });
+                }
+            }
+        });
+        ui.add_space(6.0);
+
+        egui::ScrollArea::vertical().id_source(("mixer_device_tab", track, format!("{:?}", active_device), page_idx)).show(ui, |ui| {
+            ui.label(egui::RichText::new("MACROS").size(11.0).strong().color(T.text_bright));
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
+                for slot in 0..REMOTE_SLOTS_PER_PAGE {
+                    let s = &page.slots[slot];
+                    let mut value = s.value;
+                    let mut macro_name = if s.name.trim().is_empty() {
+                        format!("Macro {}", slot + 1)
+                    } else {
+                        s.name.clone()
+                    };
+                    ui.vertical(|ui| {
+                        ui.set_width(64.0);
+                        let name_edit = ui.add(
+                            egui::TextEdit::singleline(&mut macro_name)
+                                .desired_width(62.0)
+                                .font(egui::TextStyle::Small),
+                        ).on_hover_text("Nombre de la macro (editable)");
+                        if name_edit.changed() {
+                            shared.queue_remote_cmd(RemoteCmd::SetMacroName {
+                                track, device: active_device, page: page_idx, slot,
+                                name: macro_name.clone(),
+                            });
+                        }
+                        if widgets::knob(ui, &mut value, 0.0, 1.0, 0.5, &format!("M{}", slot + 1)) {
+                            shared.queue_remote_cmd(RemoteCmd::SetMacroValue { track, device: active_device, page: page_idx, slot, value });
+                        }
+                        ui.label(egui::RichText::new(format!("{:.0}%", value * 100.0)).size(9.0).color(T.text_dim).monospace());
+                    });
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("PARÁMETROS").size(11.0).strong().color(T.text_bright));
+            ui.add_space(2.0);
+            if params.is_empty() {
+                ui.label(egui::RichText::new("Sin catálogo de parámetros para este dispositivo.").size(10.0).color(T.text_dim));
+            } else {
+                // Máximo 10 knobs por fila, aprovechando todo el ancho disponible.
+                for row in params.iter().take(64).collect::<Vec<_>>().chunks(10) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                        for (pid, pname, pval) in row {
+                            let label = if pname.trim().is_empty() { trunc(pid, 10) } else { trunc(pname, 10) };
+                            let mut v = (*pval).clamp(0.0, 1.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(64.0);
+                                let changed = widgets::knob(ui, &mut v, 0.0, 1.0, 0.5, &label);
+                                ui.label(egui::RichText::new(format!("{:.0}%", v * 100.0)).size(9.0).color(T.text_dim).monospace());
+                                ui.menu_button("Map ▾", |ui| {
+                                    ui.label(egui::RichText::new("Mapear a Macro").size(9.0).color(T.text_dim));
+                                    for m in 0..REMOTE_SLOTS_PER_PAGE {
+                                        let macro_name = page.slots.get(m).and_then(|s| {
+                                            if s.name.trim().is_empty() { None } else { Some(trunc(&s.name, 12)) }
+                                        }).unwrap_or_else(|| format!("Macro {}", m + 1));
+                                        if ui.button(format!("M{} · {}", m + 1, macro_name)).clicked() {
+                                            let param_name = if pname.trim().is_empty() {
+                                                (*pid).clone()
+                                            } else {
+                                                pname.clone()
+                                            };
+                                            // Por defecto la macro toma el nombre del parámetro mapeado;
+                                            // el usuario puede editarlo después en el campo de texto.
+                                            shared.queue_remote_cmd(RemoteCmd::SetMacroName {
+                                                track, device: active_device, page: page_idx, slot: m,
+                                                name: param_name,
+                                            });
+                                            shared.queue_remote_cmd(RemoteCmd::AddOrUpdateMapping {
+                                                track, device: active_device, page: page_idx, slot: m,
+                                                mapping: lanzadera_core::remote::MacroMapping::new(lanzadera_core::remote::ParamTarget {
+                                                    device: active_device, param_id: (*pid).clone(),
+                                                }),
+                                            });
+                                            ui.close_menu();
+                                        }
+                                    }
+                                });
+                                if changed {
+                                    shared.queue_plugin_param_by_id(lanzadera_core::remote::RemoteParamUpdate {
+                                        track, device: active_device, param_id: (*pid).clone(), value: v,
+                                    });
+                                }
+                            });
+                        }
+                    });
+                }
+                if params.len() > 64 {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(format!("… {} parámetros más", params.len() - 64)).size(9.0).color(T.text_dim));
+                }
+            }
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.label(egui::RichText::new("MAPPINGS POR MACRO").size(10.0).color(T.text_dim));
+            for (slot_idx, slot) in page.slots.iter().enumerate() {
+                if slot.mappings.is_empty() { continue; }
+                let macro_name = if slot.name.trim().is_empty() { format!("Macro {}", slot_idx + 1) } else { trunc(&slot.name, 12) };
+                ui.label(egui::RichText::new(format!("M{} · {}", slot_idx + 1, macro_name)).size(9.0).color(T.accent));
+                for m in &slot.mappings {
+                    ui.label(egui::RichText::new(format!("  {} · {:.2}-{:.2}", trunc(&m.target.param_id, 20), m.min, m.max)).size(9.0).color(T.text_dim));
+                }
+            }
+            if page.slots.iter().all(|s| s.mappings.is_empty()) {
+                ui.label(egui::RichText::new("Sin mappings.").size(10.0).color(T.text_dim));
+            }
+        });
+
+        shared.drain_remote_cmds();
+    }
+
     fn strip(&mut self, ui: &mut egui::Ui, shared: &SessionShared, track: Option<usize>,
              audio_on: bool, cmds: &mut Vec<ControlCmd>) {
         let (name, mut vol, mut pan, mute, solo, arm, selected) = match track {
@@ -2493,7 +2699,7 @@ impl SessionView {
             let mut rel_prob: f32 = 0.0;
 
             ui.label(egui::RichText::new("Timing / Mute").size(11.0).strong().color(T.text_bright));
-            if mixed_start || mixed_dur || mixed_key || mixed_vel || mixed_muted {
+            if mixed_start || mixed_dur || mixed_key || mixed_vel || mixed_rel || mixed_muted {
                 ui.label(egui::RichText::new("Selección múltiple: valores mixed. Usa controles absolutos o relativos.").size(10.0).color(T.text_dim));
             }
             let mut any = false;
@@ -2501,6 +2707,9 @@ impl SessionView {
             any |= ui.add(egui::DragValue::new(&mut dur).range(1..=1_000_000).prefix("Length ")).changed();
             any |= ui.add(egui::DragValue::new(&mut key).range(0..=127).prefix("Key ")).changed();
             any |= ui.add(egui::DragValue::new(&mut vel).range(1..=127).prefix("Velocity ")).changed();
+            let rel_resp = ui.add(egui::DragValue::new(&mut rel_vel_note).range(0..=127).prefix("Release Vel "));
+            let rel_resp = if mixed_rel { rel_resp.on_hover_text("Mixed") } else { rel_resp };
+            any |= rel_resp.changed();
             any |= ui.checkbox(&mut muted, "Muted").changed();
             if any {
                 for &i in &sel {
@@ -2540,25 +2749,44 @@ impl SessionView {
             if mixed_ch || mixed_prob || mixed_occ {
                 ui.label(egui::RichText::new(format!("Mixed: ch={} prob={} occ={}", mixed_ch, mixed_prob, mixed_occ)).size(10.0).color(T.text_dim));
             }
-            ui.label(egui::RichText::new("Expresión por nota (modelo preparado; lanes/audio avanzado en B3)").size(9.0).color(T.text_dim));
+            ui.label(egui::RichText::new("Expresión por nota (knobs analógicos)").size(9.0).color(T.text_dim));
             let mut op_changed = false;
             op_changed |= ui.add(egui::DragValue::new(&mut ch).range(0..=15).prefix("Channel ")).changed();
-            op_changed |= ui.add(egui::Slider::new(&mut prob, 0.0..=1.0).text("Chance")).changed();
             op_changed |= ui.add(egui::DragValue::new(&mut occ).range(0..=4).prefix("Occurrence ")).on_hover_text("0=siempre, 1-4=repetición N en ciclo de 4").changed();
             let rel_p = ui.add(egui::DragValue::new(&mut rel_prob).range(-1.0..=1.0).speed(0.01).prefix("ΔChance ")).changed();
             ui.add_space(4.0);
-            ui.label(egui::RichText::new("Expr. avanzadas (persisten; playback/lane B3 pendiente)").size(10.0).color(T.text_dim));
-            let gain_r = ui.add(egui::DragValue::new(&mut gain).range(0.0..=2.0).speed(0.01).prefix("Gain "));
-            let pan_r = ui.add(egui::Slider::new(&mut pan, -1.0..=1.0).text("Pan"));
-            let pitch_r = ui.add(egui::DragValue::new(&mut pitch_cents).range(-4800.0..=4800.0).speed(1.0).suffix(" ct").prefix("Pitch "));
-            let timbre_r = ui.add(egui::Slider::new(&mut timbre, -1.0..=1.0).text("Timbre"));
-            let pressure_r = ui.add(egui::Slider::new(&mut pressure, 0.0..=1.0).text("Pressure"));
-            let gain_r = if mixed_gain { gain_r.on_hover_text("Mixed") } else { gain_r };
-            let pan_r = if mixed_pan { pan_r.on_hover_text("Mixed") } else { pan_r };
-            let pitch_r = if mixed_pitch { pitch_r.on_hover_text("Mixed") } else { pitch_r };
-            let timbre_r = if mixed_timbre { timbre_r.on_hover_text("Mixed") } else { timbre_r };
-            let pressure_r = if mixed_pressure { pressure_r.on_hover_text("Mixed") } else { pressure_r };
-            op_changed |= gain_r.changed() || pan_r.changed() || pitch_r.changed() || timbre_r.changed() || pressure_r.changed();
+
+            let expr_knob = |ui: &mut egui::Ui, label: &str, value: &mut f32, min: f32, max: f32, default: f32, display: String, mixed: bool| -> bool {
+                let mut changed = false;
+                ui.vertical(|ui| {
+                    ui.set_width(54.0);
+                    if widgets::knob(ui, value, min, max, default, label) { changed = true; }
+                    let resp = ui.label(egui::RichText::new(display).size(9.0).color(T.text_bright).monospace());
+                    if mixed { resp.on_hover_text("Mixed"); }
+                });
+                changed
+            };
+            let prob_disp = format!("{:.0}%", prob * 100.0);
+            let gain_disp = format!("{:.2}×", gain);
+            let pan_disp = format!("{:+.2}", pan);
+            let pitch_disp = format!("{:+.0}ct", pitch_cents);
+            let timbre_disp = format!("{:+.2}", timbre);
+            let pressure_disp = format!("{:.2}", pressure);
+            // Dos filas fijas de 3 knobs, independientes del ancho del inspector.
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    op_changed |= expr_knob(ui, "Chance", &mut prob, 0.0, 1.0, 1.0, prob_disp, mixed_prob);
+                    op_changed |= expr_knob(ui, "Gain", &mut gain, 0.0, 2.0, 1.0, gain_disp, mixed_gain);
+                    op_changed |= expr_knob(ui, "Pan", &mut pan, -1.0, 1.0, 0.0, pan_disp, mixed_pan);
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    op_changed |= expr_knob(ui, "Pitch", &mut pitch_cents, -4800.0, 4800.0, 0.0, pitch_disp, mixed_pitch);
+                    op_changed |= expr_knob(ui, "Timbre", &mut timbre, -1.0, 1.0, 0.0, timbre_disp, mixed_timbre);
+                    op_changed |= expr_knob(ui, "Press", &mut pressure, 0.0, 1.0, 0.0, pressure_disp, mixed_pressure);
+                });
+            });
             if op_changed {
                 for &i in &sel {
                     if let Some(n) = notes.get_mut(i) {
@@ -2906,171 +3134,173 @@ impl SessionView {
                     shared.edit(|st| { if let Some(tr) = st.tracks.get_mut(t) { tr.mono = m; } });
                 }
             }
-            let (has_audio_clip, has_input, cur, nfx_chain, fx_chain) = {
-                let st = shared.state.lock().unwrap();
-                let tr = st.tracks.get(t);
-                let has_audio_clip = tr.map(|tr| tr.clips.iter().flatten().any(|c| c.audio_path.is_some())).unwrap_or(false);
-                let has_input = tr.and_then(|tr| tr.input_device.as_ref()).map(|d| !d.trim().is_empty()).unwrap_or(false);
-                let cur = tr.and_then(|tr| tr.plugin_path.clone());
-                let nfx = tr.map(|tr| tr.note_fx_chain.clone()).unwrap_or_default();
-                let fx = tr.map(|tr| tr.fx_chain.clone()).unwrap_or_default();
-                (has_audio_clip, has_input, cur, nfx, fx)
-            };
-            let audio_locked = has_audio_clip || has_input;
-            if audio_locked {
-                ui.label(egui::RichText::new("FX de pista (audio/entrada)").size(12.0).strong().color(T.text_bright));
-                ui.label(egui::RichText::new("Pista con audio o entrada analógica/mic: instrumento MIDI y Note FX bloqueados; solo FX.").size(10.0).color(T.text_dim));
-            } else {
-                ui.label(egui::RichText::new("Instrumento · Note FX · FX").size(12.0).strong().color(T.text_bright));
-            }
-            if !lanzadera_engine::CLAP_ENABLED {
-                ui.label(egui::RichText::new("Compila con --features clap").size(10.0).color(T.text_dim));
-            }
-            if let Some(p) = &cur {
-                ui.label(egui::RichText::new(format!("🔌 {}", trunc(p, 24))).size(10.0).color(T.accent));
-            }
-            if !audio_locked {
-                ui.horizontal_wrapped(|ui| {
-                    let (has_gui, gui_open) = lanzadera_engine::clap_gui::state(t);
-                    let label = if gui_open { "🖥 Cerrar interfaz" } else { "🖥 Interfaz" };
-                    if ui.add_enabled(has_gui, egui::Button::new(label)).clicked() {
-                        lanzadera_engine::clap_gui::request_toggle(t);
-                    }
-                    if lanzadera_engine::CLAP_ENABLED && ui.button("🔍 CLAP").on_hover_text("Elegir instrumento CLAP").clicked() {
-                        self.windows.browser_visible = true;
-                        self.browser_tab = BrowserTab::Instruments;
-                        self.browser_target = BrowserTarget::Instrument;
-                        self.browser_mode = BrowserMode::Clap;
-                        self.browser_show_all = false;
-                        self.browser_list = None;
-                    }
-                    if lanzadera_engine::VST3_ENABLED && ui.button("🔍 VST3").on_hover_text("Elegir instrumento VST3").clicked() {
-                        self.windows.browser_visible = true;
-                        self.browser_tab = BrowserTab::Instruments;
-                        self.browser_target = BrowserTarget::Instrument;
-                        self.browser_mode = BrowserMode::Vst3;
-                        self.browser_show_all = false;
-                        self.browser_list = None;
-                    }
-                    if cur.is_some() && ui.small_button("✕").on_hover_text("Quitar instrumento (vuelve al sinte interno)").clicked() {
-                        plugin_clear = Some(t);
-                    }
-                });
-            } else if cur.is_some() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("Instrumento MIDI presente en pista de audio/entrada.").size(10.0).color(T.clip_rec));
-                    if ui.small_button("Quitar instrumento").clicked() { plugin_clear = Some(t); }
-                });
-            }
-            // Note FX y FX de la pista seleccionada: CADENAS de inserts (Paso 2).
-            let chain_specs: Vec<(BrowserTarget, &str, &Vec<lanzadera_core::track::PluginSlot>)> = if audio_locked {
-                vec![(BrowserTarget::Fx, "FX", &fx_chain)]
-            } else {
-                vec![(BrowserTarget::NoteFx, "Note FX", &nfx_chain), (BrowserTarget::Fx, "FX", &fx_chain)]
-            };
-            for (target, lbl, chain) in chain_specs {
-                egui::Frame::none()
-                    .fill(T.panel_raised)
-                    .rounding(egui::Rounding::same(6.0))
-                    .stroke(egui::Stroke::new(1.0, T.strip_border))
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(lbl).size(11.0).strong().color(T.text_bright));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if !chain.is_empty() && ui.small_button("🗑").on_hover_text("Vaciar la cadena").clicked() {
-                                    if target == BrowserTarget::NoteFx { shared.set_note_fx(t, None, None); }
-                                    else { shared.set_fx(t, None, None); }
-                                }
-                                if ui.button(format!("＋ {}", lbl)).on_hover_text("Añadir plugin a la cadena").clicked() {
-                                    self.windows.browser_visible = true;
-                                    self.browser_tab = match target {
-                                        BrowserTarget::NoteFx => BrowserTab::NoteFx,
-                                        BrowserTarget::Fx => BrowserTab::Fx,
-                                        BrowserTarget::Instrument => BrowserTab::Instruments,
-                                    };
-                                    self.browser_target = target;
-                                    self.browser_mode = if lanzadera_engine::CLAP_ENABLED { BrowserMode::Clap } else { BrowserMode::Vst3 };
-                                    self.browser_show_all = false;
-                                    self.browser_list = None;
-                                }
-                            });
-                        });
-                        ui.add_space(4.0);
-                        if chain.is_empty() {
-                            egui::Frame::none()
-                                .fill(T.bg.gamma_multiply(0.85))
-                                .rounding(egui::Rounding::same(4.0))
-                                .stroke(egui::Stroke::new(1.0, T.strip_border.gamma_multiply(0.7)))
-                                .inner_margin(egui::vec2(8.0, 6.0))
-                                .show(ui, |ui| {
-                                    ui.label(egui::RichText::new("Slot vacío — añade un plugin").size(10.0).color(T.text_dim));
-                                });
+            if track_focus {
+                let (has_audio_clip, has_input, cur, nfx_chain, fx_chain) = {
+                    let st = shared.state.lock().unwrap();
+                    let tr = st.tracks.get(t);
+                    let has_audio_clip = tr.map(|tr| tr.clips.iter().flatten().any(|c| c.audio_path.is_some())).unwrap_or(false);
+                    let has_input = tr.and_then(|tr| tr.input_device.as_ref()).map(|d| !d.trim().is_empty()).unwrap_or(false);
+                    let cur = tr.and_then(|tr| tr.plugin_path.clone());
+                    let nfx = tr.map(|tr| tr.note_fx_chain.clone()).unwrap_or_default();
+                    let fx = tr.map(|tr| tr.fx_chain.clone()).unwrap_or_default();
+                    (has_audio_clip, has_input, cur, nfx, fx)
+                };
+                let audio_locked = has_audio_clip || has_input;
+                if audio_locked {
+                    ui.label(egui::RichText::new("FX de pista (audio/entrada)").size(12.0).strong().color(T.text_bright));
+                    ui.label(egui::RichText::new("Pista con audio o entrada analógica/mic: instrumento MIDI y Note FX bloqueados; solo FX.").size(10.0).color(T.text_dim));
+                } else {
+                    ui.label(egui::RichText::new("Instrumento · Note FX · FX").size(12.0).strong().color(T.text_bright));
+                }
+                if !lanzadera_engine::CLAP_ENABLED {
+                    ui.label(egui::RichText::new("Compila con --features clap").size(10.0).color(T.text_dim));
+                }
+                if let Some(p) = &cur {
+                    ui.label(egui::RichText::new(format!("🔌 {}", trunc(p, 24))).size(10.0).color(T.accent));
+                }
+                if !audio_locked {
+                    ui.horizontal_wrapped(|ui| {
+                        let (has_gui, gui_open) = lanzadera_engine::clap_gui::state(t);
+                        let label = if gui_open { "🖥 Cerrar interfaz" } else { "🖥 Interfaz" };
+                        if ui.add_enabled(has_gui, egui::Button::new(label)).clicked() {
+                            lanzadera_engine::clap_gui::request_toggle(t);
                         }
-                        for (i, slot) in chain.iter().enumerate() {
-                            let stem = std::path::Path::new(&slot.path)
-                                .file_stem().and_then(|x| x.to_str()).unwrap_or(&slot.path).to_string();
-                            let slot_fill = if slot.bypass {
-                                T.bg
-                            } else {
-                                Color32::from_rgb(
-                                    T.panel.r().saturating_add(12),
-                                    T.panel.g().saturating_add(12),
-                                    T.panel.b().saturating_add(14),
-                                )
-                            };
-                            let slot_stroke = if slot.bypass { T.strip_border.gamma_multiply(0.7) } else { T.accent.gamma_multiply(0.35) };
-                            egui::Frame::none()
-                                .fill(slot_fill)
-                                .rounding(egui::Rounding::same(4.0))
-                                .stroke(egui::Stroke::new(1.0, slot_stroke))
-                                .inner_margin(egui::vec2(6.0, 4.0))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let gui_id = if target == BrowserTarget::NoteFx {
-                                            lanzadera_engine::clap_gui::nfx_gui_id(t, i)
-                                        } else {
-                                            lanzadera_engine::clap_gui::fx_gui_id(t, i)
-                                        };
-                                        let (has_gui, gui_open) = lanzadera_engine::clap_gui::state(gui_id);
-                                        if ui.add_enabled(has_gui, egui::Button::new(if gui_open { "🖥 Cerrar" } else { "🖥" })
-                                            .min_size(vec2(26.0, 18.0)))
-                                            .on_hover_text(if has_gui { "Abrir o cerrar la interfaz de este plugin" } else { "Sin interfaz: al pulsar verás aviso" })
-                                            .clicked()
-                                        {
-                                            lanzadera_engine::clap_gui::request_toggle(gui_id);
-                                        }
-                                        let mut by = slot.bypass;
-                                        if ui.checkbox(&mut by, "").on_hover_text("Bypass (se aplica al reiniciar el audio)").changed() {
-                                            let tt = target;
-                                            shared.edit(|st| {
-                                                if let Some(tr) = st.tracks.get_mut(t) {
-                                                    let chain = if tt == BrowserTarget::NoteFx { &mut tr.note_fx_chain } else { &mut tr.fx_chain };
-                                                    if let Some(sl) = chain.get_mut(i) { sl.bypass = by; }
-                                                }
-                                            });
-                                            shared.audio_restart.store(true, std::sync::atomic::Ordering::Relaxed);
-                                        }
-                                        let name_col = if slot.bypass { T.text_dim } else { T.text_bright };
-                                        ui.label(egui::RichText::new(trunc(&stem, 18)).size(10.0).color(name_col));
-                                        if slot.state.is_some() {
-                                            ui.label(egui::RichText::new("●").size(9.0).color(T.accent_green))
-                                                .on_hover_text("Con parámetros guardados");
-                                        }
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if ui.small_button("✕").on_hover_text("Quitar de la cadena").clicked() {
-                                                if target == BrowserTarget::NoteFx { shared.remove_note_fx(t, i); }
-                                                else { shared.remove_fx(t, i); }
-                                            }
-                                        });
-                                    });
-                                });
-                            ui.add_space(2.0);
+                        if lanzadera_engine::CLAP_ENABLED && ui.button("🔍 CLAP").on_hover_text("Elegir instrumento CLAP").clicked() {
+                            self.windows.browser_visible = true;
+                            self.browser_tab = BrowserTab::Instruments;
+                            self.browser_target = BrowserTarget::Instrument;
+                            self.browser_mode = BrowserMode::Clap;
+                            self.browser_show_all = false;
+                            self.browser_list = None;
+                        }
+                        if lanzadera_engine::VST3_ENABLED && ui.button("🔍 VST3").on_hover_text("Elegir instrumento VST3").clicked() {
+                            self.windows.browser_visible = true;
+                            self.browser_tab = BrowserTab::Instruments;
+                            self.browser_target = BrowserTarget::Instrument;
+                            self.browser_mode = BrowserMode::Vst3;
+                            self.browser_show_all = false;
+                            self.browser_list = None;
+                        }
+                        if cur.is_some() && ui.small_button("✕").on_hover_text("Quitar instrumento (vuelve al sinte interno)").clicked() {
+                            plugin_clear = Some(t);
                         }
                     });
-                ui.add_space(4.0);
+                } else if cur.is_some() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new("Instrumento MIDI presente en pista de audio/entrada.").size(10.0).color(T.clip_rec));
+                        if ui.small_button("Quitar instrumento").clicked() { plugin_clear = Some(t); }
+                    });
+                }
+                // Note FX y FX de la pista seleccionada: CADENAS de inserts (Paso 2).
+                let chain_specs: Vec<(BrowserTarget, &str, &Vec<lanzadera_core::track::PluginSlot>)> = if audio_locked {
+                    vec![(BrowserTarget::Fx, "FX", &fx_chain)]
+                } else {
+                    vec![(BrowserTarget::NoteFx, "Note FX", &nfx_chain), (BrowserTarget::Fx, "FX", &fx_chain)]
+                };
+                for (target, lbl, chain) in chain_specs {
+                    egui::Frame::none()
+                        .fill(T.panel_raised)
+                        .rounding(egui::Rounding::same(6.0))
+                        .stroke(egui::Stroke::new(1.0, T.strip_border))
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(lbl).size(11.0).strong().color(T.text_bright));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if !chain.is_empty() && ui.small_button("🗑").on_hover_text("Vaciar la cadena").clicked() {
+                                        if target == BrowserTarget::NoteFx { shared.set_note_fx(t, None, None); }
+                                        else { shared.set_fx(t, None, None); }
+                                    }
+                                    if ui.button(format!("＋ {}", lbl)).on_hover_text("Añadir plugin a la cadena").clicked() {
+                                        self.windows.browser_visible = true;
+                                        self.browser_tab = match target {
+                                            BrowserTarget::NoteFx => BrowserTab::NoteFx,
+                                            BrowserTarget::Fx => BrowserTab::Fx,
+                                            BrowserTarget::Instrument => BrowserTab::Instruments,
+                                        };
+                                        self.browser_target = target;
+                                        self.browser_mode = if lanzadera_engine::CLAP_ENABLED { BrowserMode::Clap } else { BrowserMode::Vst3 };
+                                        self.browser_show_all = false;
+                                        self.browser_list = None;
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                            if chain.is_empty() {
+                                egui::Frame::none()
+                                    .fill(T.bg.gamma_multiply(0.85))
+                                    .rounding(egui::Rounding::same(4.0))
+                                    .stroke(egui::Stroke::new(1.0, T.strip_border.gamma_multiply(0.7)))
+                                    .inner_margin(egui::vec2(8.0, 6.0))
+                                    .show(ui, |ui| {
+                                        ui.label(egui::RichText::new("Slot vacío — añade un plugin").size(10.0).color(T.text_dim));
+                                    });
+                            }
+                            for (i, slot) in chain.iter().enumerate() {
+                                let stem = std::path::Path::new(&slot.path)
+                                    .file_stem().and_then(|x| x.to_str()).unwrap_or(&slot.path).to_string();
+                                let slot_fill = if slot.bypass {
+                                    T.bg
+                                } else {
+                                    Color32::from_rgb(
+                                        T.panel.r().saturating_add(12),
+                                        T.panel.g().saturating_add(12),
+                                        T.panel.b().saturating_add(14),
+                                    )
+                                };
+                                let slot_stroke = if slot.bypass { T.strip_border.gamma_multiply(0.7) } else { T.accent.gamma_multiply(0.35) };
+                                egui::Frame::none()
+                                    .fill(slot_fill)
+                                    .rounding(egui::Rounding::same(4.0))
+                                    .stroke(egui::Stroke::new(1.0, slot_stroke))
+                                    .inner_margin(egui::vec2(6.0, 4.0))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let gui_id = if target == BrowserTarget::NoteFx {
+                                                lanzadera_engine::clap_gui::nfx_gui_id(t, i)
+                                            } else {
+                                                lanzadera_engine::clap_gui::fx_gui_id(t, i)
+                                            };
+                                            let (has_gui, gui_open) = lanzadera_engine::clap_gui::state(gui_id);
+                                            if ui.add_enabled(has_gui, egui::Button::new(if gui_open { "🖥 Cerrar" } else { "🖥" })
+                                                .min_size(vec2(26.0, 18.0)))
+                                                .on_hover_text(if has_gui { "Abrir o cerrar la interfaz de este plugin" } else { "Sin interfaz: al pulsar verás aviso" })
+                                                .clicked()
+                                            {
+                                                lanzadera_engine::clap_gui::request_toggle(gui_id);
+                                            }
+                                            let mut by = slot.bypass;
+                                            if ui.checkbox(&mut by, "").on_hover_text("Bypass (se aplica al reiniciar el audio)").changed() {
+                                                let tt = target;
+                                                shared.edit(|st| {
+                                                    if let Some(tr) = st.tracks.get_mut(t) {
+                                                        let chain = if tt == BrowserTarget::NoteFx { &mut tr.note_fx_chain } else { &mut tr.fx_chain };
+                                                        if let Some(sl) = chain.get_mut(i) { sl.bypass = by; }
+                                                    }
+                                                });
+                                                shared.audio_restart.store(true, std::sync::atomic::Ordering::Relaxed);
+                                            }
+                                            let name_col = if slot.bypass { T.text_dim } else { T.text_bright };
+                                            ui.label(egui::RichText::new(trunc(&stem, 18)).size(10.0).color(name_col));
+                                            if slot.state.is_some() {
+                                                ui.label(egui::RichText::new("●").size(9.0).color(T.accent_green))
+                                                    .on_hover_text("Con parámetros guardados");
+                                            }
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if ui.small_button("✕").on_hover_text("Quitar de la cadena").clicked() {
+                                                    if target == BrowserTarget::NoteFx { shared.remove_note_fx(t, i); }
+                                                    else { shared.remove_fx(t, i); }
+                                                }
+                                            });
+                                        });
+                                    });
+                                ui.add_space(2.0);
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
+                ui.separator();
             }
-            ui.separator();
             ui.label(egui::RichText::new(format!("EQ · Pista {}", t + 1)).size(12.0));
             ui.label(egui::RichText::new("Rueda sobre MID = Q (campana) · drag horizontal = freq")
                 .size(9.0).color(T.text_dim));
@@ -3085,9 +3315,12 @@ impl SessionView {
             let mut eq_changed = false;
             // Curva ProQ-style completa (Q + freq persistentes).
             eq_changed |= eq_view::curve_full(ui, &mut eq_p);
-            eq_changed |= ui.add(egui::Slider::new(&mut eq_p.lo, -15.0..=15.0).text("Low")).changed();
-            eq_changed |= ui.add(egui::Slider::new(&mut eq_p.mid, -15.0..=15.0).text("Mid")).changed();
-            eq_changed |= ui.add(egui::Slider::new(&mut eq_p.hi, -15.0..=15.0).text("High")).changed();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                eq_changed |= widgets::knob(ui, &mut eq_p.lo, -15.0, 15.0, 0.0, "Low");
+                eq_changed |= widgets::knob(ui, &mut eq_p.mid, -15.0, 15.0, 0.0, "Mid");
+                eq_changed |= widgets::knob(ui, &mut eq_p.hi, -15.0, 15.0, 0.0, "High");
+            });
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("Mid {:.0} Hz  Q={:.2}", eq_p.mid_f, eq_p.mid_q))
                     .size(10.0).color(T.text_dim));
@@ -3137,27 +3370,6 @@ impl SessionView {
                 .clicked()
             {
                 shared.apply_control(ControlCmd::ToggleArm { track: t as u8 });
-            }
-
-            // ── Parámetros del plugin CLAP (Fase 3G) ──
-            let params = { shared.state.lock().unwrap().tracks.get(t).map(|tr| tr.plugin_params.clone()).unwrap_or_default() };
-            if !params.is_empty() {
-                ui.separator();
-                ui.label(egui::RichText::new("Parámetros del plugin").size(12.0).strong());
-                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                    for (i, (_id, name, value)) in params.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let mut v = *value;
-                            if ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false)).changed() {
-                                // Actualizamos estado visual y encolamos el cambio al RT.
-                                shared.set_plugin_param(t, i, v);
-                                shared.queue_plugin_param(t, i, v);
-                            }
-                            ui.label(egui::RichText::new(trunc(name, 12)).size(10.0));
-                            ui.label(egui::RichText::new(format!("{:.2}", v)).size(9.0).color(T.text_dim));
-                        });
-                    }
-                });
             }
         }
         if let Some((t, s, c)) = clip_edit { shared.edit(|st| st.set_clip(t, s, c)); }
@@ -4383,11 +4595,12 @@ impl SessionView {
                     fn gm_knob(ui: &mut egui::Ui, label: &str, v: &mut i32, suffix: &str) -> bool {
                         let mut changed = false;
                         ui.vertical(|ui| {
-                            ui.set_width(72.0);
-                            ui.label(egui::RichText::new(label).size(9.0).color(T.text_dim));
-                            let mut f = *v as f32;
-                            let r = ui.add(egui::Slider::new(&mut f, 0.0..=100.0).show_value(false));
-                            if r.changed() { *v = f.round().clamp(0.0, 100.0) as i32; changed = true; }
+                            ui.set_width(56.0);
+                            let mut f = *v as f32 / 100.0;
+                            if widgets::knob(ui, &mut f, 0.0, 1.0, 0.0, label) {
+                                *v = (f * 100.0).round().clamp(0.0, 100.0) as i32;
+                                changed = true;
+                            }
                             ui.label(egui::RichText::new(format!("{}{}", *v, suffix)).size(9.0).color(T.text_bright).monospace());
                         });
                         changed
@@ -4432,18 +4645,15 @@ impl SessionView {
                         (st.groove_fx_pitch, st.groove_fx_filter, st.groove_fx_perform)
                     };
                     let mut cmds: Vec<ControlCmd> = Vec::new();
-                    ui.label(egui::RichText::new("PITCH").size(9.0).color(T.text_dim));
-                    let r = ui.add(egui::Slider::new(&mut fx_pitch, 0.0..=1.0).show_value(false));
-                    if r.changed() { cmds.push(ControlCmd::SetGrooveFxPitch { value: fx_pitch }); }
-                    if r.double_clicked() { cmds.push(ControlCmd::SetGrooveFxPitch { value: 0.5 }); }
-                    ui.label(egui::RichText::new("MOD").size(9.0).color(T.text_dim));
-                    let r = ui.add(egui::Slider::new(&mut fx_filter, 0.0..=1.0).show_value(false));
-                    if r.changed() { cmds.push(ControlCmd::SetGrooveFxFilter { value: fx_filter }); }
-                    if r.double_clicked() { cmds.push(ControlCmd::SetGrooveFxFilter { value: 0.5 }); }
-                    ui.label(egui::RichText::new("PERFORM").size(9.0).color(T.text_dim));
-                    let r = ui.add(egui::Slider::new(&mut fx_perform, 0.0..=1.0).show_value(false));
-                    if r.changed() { cmds.push(ControlCmd::SetGrooveFxPerform { value: fx_perform }); }
-                    if r.double_clicked() { cmds.push(ControlCmd::SetGrooveFxPerform { value: 0.0 }); }
+                    if widgets::knob(ui, &mut fx_pitch, 0.0, 1.0, 0.5, "PITCH") {
+                        cmds.push(ControlCmd::SetGrooveFxPitch { value: fx_pitch });
+                    }
+                    if widgets::knob(ui, &mut fx_filter, 0.0, 1.0, 0.5, "MOD") {
+                        cmds.push(ControlCmd::SetGrooveFxFilter { value: fx_filter });
+                    }
+                    if widgets::knob(ui, &mut fx_perform, 0.0, 1.0, 0.0, "PERFORM") {
+                        cmds.push(ControlCmd::SetGrooveFxPerform { value: fx_perform });
+                    }
                     for c in cmds { shared.apply_control(c); }
                 });
             });
@@ -4641,8 +4851,12 @@ impl SessionView {
             ui.add_sized(vec2(90.0, 18.0), egui::Slider::new(&mut self.groove_sample_zoom, 1.0..=64.0).logarithmic(true).show_value(false));
             if ui.button("Ver todo").clicked() { self.groove_sample_zoom = 1.0; self.groove_sample_scroll = 0.0; }
             ui.separator();
-            ui.label("Gain");
-            ui.add_sized(vec2(110.0, 18.0), egui::Slider::new(&mut self.groove_sample_gain_db, -24.0..=24.0).suffix(" dB"));
+            ui.vertical(|ui| {
+                ui.set_width(52.0);
+                widgets::knob(ui, &mut self.groove_sample_gain_db, -24.0, 24.0, 0.0, "Gain");
+                ui.label(egui::RichText::new(format!("{:+.1} dB", self.groove_sample_gain_db))
+                    .size(9.0).color(T.text_dim).monospace());
+            });
             if ui.button("Aplicar").clicked() { op = Some(SampleOp::Gain((10.0f32).powf(self.groove_sample_gain_db / 20.0))); }
             if ui.button("Norm").clicked() { op = Some(SampleOp::Normalize); }
             if ui.button("Rev").clicked() { op = Some(SampleOp::Reverse); }
@@ -5635,14 +5849,14 @@ impl SessionView {
     fn mixer_window(&mut self, ctx: &egui::Context, shared: &Arc<SessionShared>, audio_on: bool) {
         let mut open = self.windows.mixer_visible;
         let apply_layout = self.window_layout_apply_frames > 0;
-        let default_sz = egui::vec2(900.0, 260.0);
+        let default_sz = egui::vec2(900.0, 280.0);
         let saved_sz = self.windows.mixer_size.filter(|s| s.x > 100.0 && s.y > 100.0);
 
         let mut win = egui::Window::new("🎚 Mixer")
             .open(&mut open)
             .constrain(false)
             .max_size([8000.0, 8000.0])
-            .min_size([420.0, 160.0])
+            .min_size([420.0, 180.0])
             .resizable(true)
             .frame(Self::window_frame());
         if apply_layout {
@@ -5654,7 +5868,15 @@ impl SessionView {
             if let Some(p) = self.windows.mixer_pos { win = win.default_pos(p); }
         }
         let resp = win.show(ctx, |ui| {
-            self.mixer(ui, shared, audio_on);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.mixer_tab, MixerWindowTab::Mixer, "Mixer");
+                ui.selectable_value(&mut self.mixer_tab, MixerWindowTab::Device, "DEVICE");
+            });
+            ui.separator();
+            match self.mixer_tab {
+                MixerWindowTab::Mixer => self.mixer(ui, shared, audio_on),
+                MixerWindowTab::Device => self.mixer_device_tab(ui, shared),
+            }
         });
         if resp.is_some() {
             let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("🎚 Mixer")));
@@ -5726,18 +5948,26 @@ impl SessionView {
 
         // ── Groove: swing / acento / humanize / densidad ──
         ui.label(egui::RichText::new("Groove").color(T.accent).size(12.0));
-        if ui.add(egui::Slider::new(&mut p.swing, 0..=100).text("Swing %")).changed() {
-            shared.groove.set_swing(p.swing);
-        }
-        if ui.add(egui::Slider::new(&mut p.accent, 0..=100).text("Acento %")).changed() {
-            shared.groove.set_accent(p.accent);
-        }
-        if ui.add(egui::Slider::new(&mut p.human, 0..=100).text("Humanize %")).changed() {
-            shared.groove.set_human(p.human);
-        }
-        if ui.add(egui::Slider::new(&mut p.density, 0..=100).text("Densidad %")).changed() {
-            shared.groove.set_density(p.density);
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            let knob_i = |ui: &mut egui::Ui, label: &str, v: &mut i32| -> bool {
+                let mut changed = false;
+                ui.vertical(|ui| {
+                    ui.set_width(56.0);
+                    let mut f = *v as f32 / 100.0;
+                    if widgets::knob(ui, &mut f, 0.0, 1.0, 0.0, label) {
+                        *v = (f * 100.0).round().clamp(0.0, 100.0) as i32;
+                        changed = true;
+                    }
+                    ui.label(egui::RichText::new(format!("{}%", *v)).size(9.0).color(T.text_bright).monospace());
+                });
+                changed
+            };
+            if knob_i(ui, "Swing", &mut p.swing) { shared.groove.set_swing(p.swing); }
+            if knob_i(ui, "Accent", &mut p.accent) { shared.groove.set_accent(p.accent); }
+            if knob_i(ui, "Human", &mut p.human) { shared.groove.set_human(p.human); }
+            if knob_i(ui, "Density", &mut p.density) { shared.groove.set_density(p.density); }
+        });
 
         ui.separator();
 
@@ -5862,12 +6092,23 @@ impl SessionView {
         ui.heading(format!("Pad {} · {}", pad_idx + 1, PIECES[PAD_ORDER[pad_idx]].name));
         ui.separator();
 
-        // ── Parámetros del pad (locales hasta conectar KitShared) ──
-        ui.label(egui::RichText::new("Gain").color(T.text_dim).size(11.0));
-        ui.add(egui::Slider::new(&mut self.groove_pad_gain[pad_idx], 0.0..=2.0).text(""));
-        ui.label(egui::RichText::new("Pan").color(T.text_dim).size(11.0));
-        ui.add(egui::Slider::new(&mut self.groove_pad_pan[pad_idx], -1.0..=1.0).text(""));
-        ui.checkbox(&mut self.groove_pad_mute[pad_idx], "Mute");
+        // ── Parámetros del pad (knobs analógicos) ──
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+            ui.vertical(|ui| {
+                ui.set_width(54.0);
+                widgets::knob(ui, &mut self.groove_pad_gain[pad_idx], 0.0, 2.0, 1.0, "Gain");
+                ui.label(egui::RichText::new(format!("{:.2}×", self.groove_pad_gain[pad_idx]))
+                    .size(9.0).color(T.text_dim).monospace());
+            });
+            ui.vertical(|ui| {
+                ui.set_width(54.0);
+                widgets::knob(ui, &mut self.groove_pad_pan[pad_idx], -1.0, 1.0, 0.0, "Pan");
+                ui.label(egui::RichText::new(format!("{:+.2}", self.groove_pad_pan[pad_idx]))
+                    .size(9.0).color(T.text_dim).monospace());
+            });
+            ui.checkbox(&mut self.groove_pad_mute[pad_idx], "Mute");
+        });
 
         ui.separator();
 
@@ -5901,18 +6142,30 @@ impl SessionView {
 
         ui.separator();
 
-        // ── Límites: RAM y duración ──
+        // ── Límites: RAM y duración (knobs analógicos) ──
         let mut cap = g.bank_cap as i32;
-        ui.label(egui::RichText::new("Muestras por pad (RAM)").color(T.text_dim).size(11.0));
-        if ui.add(egui::Slider::new(&mut cap, 8..=128)).changed() {
-            g.set_bank_cap(cap as usize);
-        }
-
         let mut maxlen = g.max_len_ms as i32;
-        ui.label(egui::RichText::new("Duración máxima (ms) — excluye loops").color(T.text_dim).size(11.0));
-        if ui.add(egui::Slider::new(&mut maxlen, 0..=8000).text("ms")).changed() {
-            g.set_max_len_ms(maxlen.max(0) as u32);
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+            ui.vertical(|ui| {
+                ui.set_width(58.0);
+                let mut f = cap as f32;
+                if widgets::knob(ui, &mut f, 8.0, 128.0, 16.0, "RAM") {
+                    cap = f.round().clamp(8.0, 128.0) as i32;
+                    g.set_bank_cap(cap as usize);
+                }
+                ui.label(egui::RichText::new(format!("{}", cap)).size(9.0).color(T.text_dim).monospace());
+            });
+            ui.vertical(|ui| {
+                ui.set_width(58.0);
+                let mut f = maxlen as f32;
+                if widgets::knob(ui, &mut f, 0.0, 8000.0, 0.0, "Max ms") {
+                    maxlen = f.round().clamp(0.0, 8000.0) as i32;
+                    g.set_max_len_ms(maxlen.max(0) as u32);
+                }
+                ui.label(egui::RichText::new(format!("{}", maxlen)).size(9.0).color(T.text_dim).monospace());
+            });
+        });
         ui.label(egui::RichText::new("0 = sin límite · ~1500-2000 ms deja solo one-shots")
             .color(T.text_dim).size(9.0));
 
@@ -6053,18 +6306,28 @@ impl SessionView {
         let kit = _shared.kit.clone();
         let cfg = kit.snapshot_cfg();
         let c = cfg[pad].clone();
-        let mut gain_db = (c.gain_linear() - 1.0) * 12.0; // 0 dB por defecto
-        if ui.add(egui::Slider::new(&mut gain_db, -60.0..=12.0)
-            .text("Gain (dB)").suffix(" dB")).changed() {
-            let lin = (10.0f32).powf(gain_db / 20.0);
-            kit.set_gain(pad, (lin * 1000.0).round() as u16);
-        }
-
-        let mut pan = c.pan_norm();
-        if ui.add(egui::Slider::new(&mut pan, -1.0..=1.0)
-            .text("Pan").suffix("")).changed() {
-            kit.set_pan(pad, (pan * 1000.0).round() as i16);
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(12.0, 6.0);
+            ui.vertical(|ui| {
+                ui.set_width(64.0);
+                let gain_lin = c.gain_linear();
+                let mut gain_norm = (gain_lin / 2.0).clamp(0.0, 1.0);
+                if widgets::knob(ui, &mut gain_norm, 0.0, 1.0, 0.5, "Gain") {
+                    let lin = gain_norm * 2.0;
+                    kit.set_gain(pad, (lin.clamp(0.0, 2.0) * 1000.0).round() as u16);
+                }
+                let db = if gain_lin <= 0.0001 { "-inf".to_string() } else { format!("{:+.1}dB", 20.0 * gain_lin.log10()) };
+                ui.label(egui::RichText::new(db).size(9.0).color(T.text_dim).monospace());
+            });
+            ui.vertical(|ui| {
+                ui.set_width(64.0);
+                let mut pan = c.pan_norm();
+                if widgets::knob(ui, &mut pan, -1.0, 1.0, 0.0, "Pan") {
+                    kit.set_pan(pad, (pan.clamp(-1.0, 1.0) * 1000.0).round() as i16);
+                }
+                ui.label(egui::RichText::new(format!("{:+.0}", pan * 100.0)).size(9.0).color(T.text_dim).monospace());
+            });
+        });
 
         ui.horizontal(|ui| {
             let mut mute = c.mute;
@@ -6240,11 +6503,25 @@ impl SessionView {
             let mut range = i32::from(param[idx].range);
             let mut prob = i32::from(param[idx].prob);
             let mut dirty = false;
-            ui.horizontal(|ui| {
-                if ui.add(egui::Slider::new(&mut base, 0..=1000).text("base")).changed() { dirty = true; }
-                if ui.add(egui::Slider::new(&mut range, 0..=1000).text("rango")).changed() { dirty = true; }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                let int_knob = |ui: &mut egui::Ui, label: &str, v: &mut i32| -> bool {
+                    let mut changed = false;
+                    ui.vertical(|ui| {
+                        ui.set_width(48.0);
+                        let mut f = *v as f32 / 1000.0;
+                        if widgets::knob(ui, &mut f, 0.0, 1.0, 0.0, label) {
+                            *v = (f * 1000.0).round().clamp(0.0, 1000.0) as i32;
+                            changed = true;
+                        }
+                        ui.label(egui::RichText::new(format!("{}", *v)).size(9.0).color(T.text_dim).monospace());
+                    });
+                    changed
+                };
+                dirty |= int_knob(ui, "base", &mut base);
+                dirty |= int_knob(ui, "rango", &mut range);
+                dirty |= int_knob(ui, "prob‰", &mut prob);
             });
-            if ui.add(egui::Slider::new(&mut prob, 0..=1000).text("prob ‰")).changed() { dirty = true; }
             if dirty {
                 param[idx] = ParamCfg {
                     base: base.clamp(0, 1000) as u16,

@@ -12,6 +12,7 @@ pub mod config;
 pub mod session;
 pub mod audio_state;
 pub mod control;
+pub mod remote;
 pub mod schedule;
 pub mod spsc;
 pub mod json;
@@ -22,6 +23,7 @@ pub use scene::Scene;
 pub use session::{SessionState, FORMAT_VERSION};
 pub use audio_state::{ClipAudioRef, ClipMeta, SessionAudio, TrackAudio};
 pub use control::{ControlCmd, SCENE_CURSOR, TRACK_CURSOR};
+pub use remote::{DeviceRef, DeviceRemoteControls, MacroMapping, MacroSlot, MidiLearnBinding, ParamTarget, RemoteCmd, RemoteControlPage, RemoteParamUpdate};
 pub use schedule::TripleBuffer;
 pub use spsc::Spsc;
 

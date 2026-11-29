@@ -102,6 +102,7 @@ fn render_top_bar(ui: &mut Ui, t: &TransportSnapshot, a: &mut ClipGridActions) {
         if ui.small_button("Q4").clicked() { a.set_quantize = Some(4); }
         if ui.small_button("Q1").clicked() { a.set_quantize = Some(1); }
         if ui.button("+ Escena").on_hover_text("Añadir escena al final").clicked() { a.add_scene = true; }
+        if ui.button("- Escena").on_hover_text("Eliminar escena seleccionada (o la última)").clicked() { a.remove_scene = Some(usize::MAX); }
         if t.rec_queued {
             let c = 4_i32 - (t.beat_in_bar as i32 % 4);
             ui.label(RichText::new(format!("● REC {}", c)).color(theme::RED).strong());
@@ -124,7 +125,7 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
         rect.left_center() + Vec2::new(6.0, 0.0),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(theme::FONT_BASE),
+        crate::theme::semibold_font(theme::FONT_LARGE),
         theme::TEXT_COLOR,
     );
 
@@ -166,10 +167,10 @@ fn track_header(ui: &mut Ui, t: &TrackSnapshot, track_idx: usize, w: f32, h: f32
     );
 
     p.text(
-        Pos2::new(outer.left() + 10.0, outer.top() + 8.0),
+        Pos2::new(outer.left() + 10.0, outer.top() + 6.0),
         Align2::LEFT_TOP,
         &t.name,
-        FontId::proportional(theme::FONT_MEDIUM),
+        crate::theme::semibold_font(theme::FONT_LARGE),
         theme::TEXT_COLOR,
     );
 
@@ -271,7 +272,7 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
 
     let track_tint = Color32::from_rgb(t.color[0], t.color[1], t.color[2]);
-    let bg = if !has_clip {
+    let mut bg = if !has_clip {
         // Celda vacía: tinte sutil del color de pista sobre fondo oscuro.
         Color32::from_rgb(
             24u8.saturating_add((track_tint.r() as u16 / 14) as u8),
@@ -452,6 +453,7 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
             a.create_clip = Some((ti, si));
         }
     } else if clicked {
+        ui.ctx().memory_mut(|m| { if let Some(id) = m.focused() { m.surrender_focus(id); } });
         if let Some(pos) = resp.interact_pointer_pos() {
             if btn.contains(pos) {
                 if has_clip {

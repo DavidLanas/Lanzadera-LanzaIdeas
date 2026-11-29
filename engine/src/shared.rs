@@ -70,6 +70,12 @@ pub struct SessionShared {
     pub rec_rx: RecRing,
     pub rt: Arc<RtStore>,
     pub load_queue: Arc<Mutex<VecDeque<LoadRequest>>>,
+    /// Comandos estructurales de remote controls/macros (no RT).
+    pub remote_queue: Mutex<VecDeque<RemoteCmd>>,
+    /// Cambios de parámetros por ID nativo hacia el callback de audio.
+    pub param_rx: ParamQueue,
+    /// MIDI learn armado: (track, device, page, slot). El siguiente DeviceParam lo captura.
+    pub remote_learn: Mutex<Option<(usize, DeviceRef, usize, usize)>>,
     pub loader_stop: AtomicBool,
     /// La UI pide reiniciar el stream (cambio de plugins CLAP).
     pub audio_restart: AtomicBool,
@@ -104,6 +110,10 @@ pub struct SessionShared {
     /// Petición de toggle de ventana desde el hardware: 255=ninguna,
     /// 0=ClipLaunch 1=GrooveMachine 2=Inspector 3=Browser 4=Mixer
     pub mk3_win_req: AtomicU8,
+    /// Toggle pestaña Mixer/DEVICE desde hardware (KeyLab Shift+◄).
+    pub mixer_device_tab_toggle: AtomicBool,
+    /// Toggle GUI nativa del plugin activo desde hardware (KeyLab Shift+►).
+    pub plugin_gui_toggle: AtomicBool,
     /// Celda/pad de Groove Machine seleccionado (0..24), compartido UI ↔ MK3.
     pub groove_sel_pad: AtomicU8,
     /// Modo del encoder tras SWING: 0=NAV 1=Shuffle 2=Accent 3=Human 4=Density
@@ -181,6 +191,9 @@ impl SessionShared {
             rec_rx: RecRing::new(),
             rt: Arc::new(RtStore::new()),
             load_queue: Arc::new(Mutex::new(VecDeque::new())),
+            remote_queue: Mutex::new(VecDeque::new()),
+            param_rx: ParamQueue::default(),
+            remote_learn: Mutex::new(None),
             loader_stop: AtomicBool::new(false),
             audio_restart: AtomicBool::new(false),
             caja_sched: groove_sched.clone(),
@@ -199,6 +212,8 @@ impl SessionShared {
             mk3_mode_req: AtomicU8::new(255),
             window_flags: AtomicU8::new(0b00101),
             mk3_win_req: AtomicU8::new(255),
+            mixer_device_tab_toggle: AtomicBool::new(false),
+            plugin_gui_toggle: AtomicBool::new(false),
             groove_sel_pad: AtomicU8::new(0),
             mk3_swing_mode: AtomicU8::new(0),
             mk3_bar_req: AtomicU8::new(255),
@@ -377,18 +392,45 @@ impl SessionShared {
     }
 
     /// Asigna (o quita con None) el plugin CLAP de una pista y pide reinicio.
-    /// Setea el valor de un parámetro del plugin (0-1) y pide reinicio
-    /// para que el audio aplique el cambio (los plugins CLAP requieren
-    /// que los parámetros se escriban antes de activate, o vía evento
-    /// en el callback de process — esto último se implementa en 3H).
+    /// Setea el valor de un parámetro del instrumento (0-1) y sincroniza catálogo remoto.
     pub fn set_plugin_param(&self, t: usize, idx: usize, value: f32) {
+        let v = value.clamp(0.0, 1.0);
         self.edit(|st| {
             if let Some(tr) = st.tracks.get_mut(t) {
-                if let Some((_, _, v)) = tr.plugin_params.get_mut(idx) {
-                    *v = value.clamp(0.0, 1.0);
+                if let Some((id, _, pv)) = tr.plugin_params.get_mut(idx) {
+                    *pv = v;
+                    let id = id.clone();
+                    if let Some(c) = tr.remote_controls.container_mut(lanzadera_core::remote::DeviceRef::Instrument) {
+                        if let Some((_, _, cv)) = c.params.iter_mut().find(|(pid, _, _)| pid == &id) {
+                            *cv = v;
+                        }
+                    }
                 }
             }
         });
+    }
+
+    /// Setea un parámetro por DeviceRef+param_id (lista lateral / UI DEVICE).
+    /// Actualiza catálogo de estado y encola aplicación al audio.
+    pub fn set_remote_param_value(&self, track: usize, device: DeviceRef, param_id: String, value: f32) {
+        let v = value.clamp(0.0, 1.0);
+        let should_queue = self.edit(|st| {
+            let Some(tr) = st.tracks.get_mut(track) else { return false; };
+            tr.sync_remote_controls();
+            let Some(c) = tr.remote_controls.container_mut(device) else { return false; };
+            if let Some((_, _, pv)) = c.params.iter_mut().find(|(id, _, _)| id == &param_id) {
+                *pv = v;
+            }
+            if device == DeviceRef::Instrument {
+                if let Some((_, _, pv)) = tr.plugin_params.iter_mut().find(|(id, _, _)| id == &param_id) {
+                    *pv = v;
+                }
+            }
+            true
+        });
+        if should_queue {
+            self.queue_plugin_param_by_id(RemoteParamUpdate { track, device, param_id, value: v });
+        }
     }
 
     /// Añade un plugin a la cadena Note FX (o la vacía con path=None). Reinicia el audio.
@@ -396,9 +438,13 @@ impl SessionShared {
         self.edit(|st| {
             if let Some(tr) = st.tracks.get_mut(t) {
                 match path {
-                    Some(p) => tr.note_fx_chain.push(lanzadera_core::track::PluginSlot {
-                        path: p, id, state: None, bypass: false,
-                    }),
+                    Some(p) => {
+                        tr.ensure_plugin_slot_uids();
+                        let uid = tr.next_plugin_slot_uid();
+                        tr.note_fx_chain.push(lanzadera_core::track::PluginSlot {
+                            slot_uid: uid, path: p, id, state: None, bypass: false,
+                        });
+                    }
                     None => tr.note_fx_chain.clear(),
                 }
             }
@@ -420,9 +466,13 @@ impl SessionShared {
         self.edit(|st| {
             if let Some(tr) = st.tracks.get_mut(t) {
                 match path {
-                    Some(p) => tr.fx_chain.push(lanzadera_core::track::PluginSlot {
-                        path: p, id, state: None, bypass: false,
-                    }),
+                    Some(p) => {
+                        tr.ensure_plugin_slot_uids();
+                        let uid = tr.next_plugin_slot_uid();
+                        tr.fx_chain.push(lanzadera_core::track::PluginSlot {
+                            slot_uid: uid, path: p, id, state: None, bypass: false,
+                        });
+                    }
                     None => tr.fx_chain.clear(),
                 }
             }
@@ -924,15 +974,19 @@ impl SessionShared {
         for tr in s.tracks.iter_mut() {
             if tr.note_fx_chain.is_empty() {
                 if let Some(p) = tr.note_fx_path.take() {
+                    tr.ensure_plugin_slot_uids();
+                    let uid = tr.next_plugin_slot_uid();
                     tr.note_fx_chain.push(lanzadera_core::track::PluginSlot {
-                        path: p, id: tr.note_fx_id.take(), state: tr.note_fx_state.take(), bypass: false,
+                        slot_uid: uid, path: p, id: tr.note_fx_id.take(), state: tr.note_fx_state.take(), bypass: false,
                     });
                 }
             }
             if tr.fx_chain.is_empty() {
                 if let Some(p) = tr.fx_path.take() {
+                    tr.ensure_plugin_slot_uids();
+                    let uid = tr.next_plugin_slot_uid();
                     tr.fx_chain.push(lanzadera_core::track::PluginSlot {
-                        path: p, id: tr.fx_id.take(), state: tr.fx_state.take(), bypass: false,
+                        slot_uid: uid, path: p, id: tr.fx_id.take(), state: tr.fx_state.take(), bypass: false,
                     });
                 }
             }
@@ -1220,8 +1274,16 @@ impl SessionShared {
     pub fn set_plugin_params(&self, t: usize, params: Vec<(String, String, f32)>) {
         self.edit(|st| {
             if let Some(tr) = st.tracks.get_mut(t) {
-                tr.plugin_params = params;
+                tr.plugin_params = params.clone();
             }
+            st.set_remote_device_params(t, lanzadera_core::remote::DeviceRef::Instrument, params);
+        });
+    }
+
+    /// Publica catálogo de parámetros de un dispositivo de cadena (Note FX / FX).
+    pub fn set_chain_plugin_params(&self, t: usize, device: lanzadera_core::remote::DeviceRef, params: Vec<(String, String, f32)>) {
+        self.edit(|st| {
+            st.set_remote_device_params(t, device, params);
         });
     }
 
@@ -1234,5 +1296,85 @@ impl SessionShared {
             value,
         };
         let _ = self.live_rx.push(cmd.encode());
+    }
+
+    /// Encola un comando estructural de remote controls (aplicar desde UI/control thread).
+    pub fn queue_remote_cmd(&self, cmd: RemoteCmd) {
+        if let Ok(mut q) = self.remote_queue.lock() { q.push_back(cmd); }
+    }
+
+    /// Aplica comandos remotos pendientes y encola updates de parámetros al audio.
+    pub fn drain_remote_cmds(&self) {
+        let cmds: Vec<RemoteCmd> = {
+            let Ok(mut q) = self.remote_queue.lock() else { return; };
+            q.drain(..).collect()
+        };
+        if cmds.is_empty() { return; }
+        let mut updates: Vec<RemoteParamUpdate> = Vec::new();
+        self.edit(|st| {
+            for cmd in cmds {
+                updates.extend(st.apply_remote_cmd(cmd));
+            }
+        });
+        for u in updates {
+            self.queue_plugin_param_by_id(u);
+        }
+    }
+
+    /// Resuelve un update de remote control y lo envía al audio.
+    /// Instrumento: usa el camino existente por param_idx (compat).
+    /// Note FX / FX: encola mensaje por ID nativo en param_rx.
+    pub fn queue_plugin_param_by_id(&self, upd: RemoteParamUpdate) {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let track = upd.track.min(st.tracks.len().saturating_sub(1));
+        let Some(tr) = st.tracks.get(track) else { return; };
+        let value = upd.value.clamp(0.0, 1.0);
+        match &upd.device {
+            DeviceRef::Instrument => {
+                if tr.kind != lanzadera_core::TrackKind::Instrument { return; }
+                let Some(idx) = tr.plugin_params.iter().position(|(id, _, _)| id == &upd.param_id) else { return; };
+                drop(st);
+                self.set_plugin_param(track, idx, value);
+                self.queue_plugin_param(track, idx, value);
+            }
+            DeviceRef::NoteFx { slot_uid } => {
+                let Some(slot) = tr.note_fx_chain.iter().position(|s| &s.slot_uid == slot_uid) else { return; };
+                let Ok(pid) = upd.param_id.parse::<u32>() else { return; };
+                drop(st);
+                self.edit(|st| {
+                    let Some(tr) = st.tracks.get_mut(track) else { return; };
+                    if let Some(c) = tr.remote_controls.container_mut(DeviceRef::NoteFx { slot_uid: *slot_uid }) {
+                        if let Some((_, _, pv)) = c.params.iter_mut().find(|(id, _, _)| id == &upd.param_id) { *pv = value; }
+                    }
+                });
+                let _ = self.param_rx.push(ParamMsg {
+                    track: track as u8,
+                    dev_kind: ParamDevKind::NoteFx as u8,
+                    slot: slot.min(255) as u8,
+                    _pad: 0,
+                    param_id: pid,
+                    value_bits: value.to_bits(),
+                });
+            }
+            DeviceRef::Fx { slot_uid } => {
+                let Some(slot) = tr.fx_chain.iter().position(|s| &s.slot_uid == slot_uid) else { return; };
+                let Ok(pid) = upd.param_id.parse::<u32>() else { return; };
+                drop(st);
+                self.edit(|st| {
+                    let Some(tr) = st.tracks.get_mut(track) else { return; };
+                    if let Some(c) = tr.remote_controls.container_mut(DeviceRef::Fx { slot_uid: *slot_uid }) {
+                        if let Some((_, _, pv)) = c.params.iter_mut().find(|(id, _, _)| id == &upd.param_id) { *pv = value; }
+                    }
+                });
+                let _ = self.param_rx.push(ParamMsg {
+                    track: track as u8,
+                    dev_kind: ParamDevKind::Fx as u8,
+                    slot: slot.min(255) as u8,
+                    _pad: 0,
+                    param_id: pid,
+                    value_bits: value.to_bits(),
+                });
+            }
+        }
     }
 }

@@ -5,6 +5,7 @@
 //! de timing en tiempo real (Fase 2 reconcilia vía resync).
 use serde::{Deserialize, Serialize};
 use crate::control::{ControlCmd, SCENE_CURSOR, TRACK_CURSOR};
+use crate::remote::{macro_param_updates, DeviceRef, RemoteCmd, RemoteParamUpdate};
 use crate::{Clip, ClipState, LaunchMode, Quantize, Scene, Track, TrackKind, MAX_SCENES, MAX_TRACKS, TICKS_PER_BAR};
 
 fn default_follow_playhead() -> bool { true }
@@ -142,7 +143,7 @@ impl Default for SessionState {
             [231, 76, 60], [230, 126, 34], [241, 196, 15], [46, 204, 113],
             [26, 188, 156], [52, 152, 219], [155, 89, 182], [236, 100, 170],
         ];
-        SessionState {
+        let mut st = SessionState {
             tracks: (0..8).map(|i| Track {
                 name: format!("Pista {}", i + 1),
                 color: PALETTE[i % 8],
@@ -186,7 +187,9 @@ impl Default for SessionState {
             window_layout: WindowLayoutState::default(),
             overdub: false,
             rec_seq: 0,
-        }
+        };
+        st.sync_remote_controls();
+        st
     }
 }
 
@@ -195,6 +198,13 @@ fn clamp_idx(v: i32, len: usize) -> usize {
 }
 
 impl SessionState {
+    /// Sincroniza contenedores de remote controls con la cadena actual de cada pista.
+    pub fn sync_remote_controls(&mut self) {
+        for tr in &mut self.tracks {
+            tr.sync_remote_controls();
+        }
+    }
+
     /// Resuelve el sentinela TRACK_CURSOR a la pista seleccionada.
     pub fn resolve_track(&self, t: u8) -> usize {
         let idx = if t == TRACK_CURSOR { self.selected_track } else { t as usize };
@@ -539,6 +549,8 @@ impl SessionState {
             }
             // Fase 4: el motor de Caja consume estos comandos.
             ControlCmd::CajaPattern { .. } | ControlCmd::CajaStep { .. } | ControlCmd::CajaBpm { .. } => {}
+            // Remote page cycling se resuelve en SessionShared con acceso a remote controls.
+            ControlCmd::RemotePageDelta { .. } => {}
         }
     }
 }
@@ -578,6 +590,142 @@ impl SessionState {
     pub fn set_clip(&mut self, t: usize, s: usize, c: Clip) {
         if let Some(tr) = self.tracks.get_mut(t) {
             if let Some(slot) = tr.clips.get_mut(s) { *slot = Some(c); }
+        }
+    }
+
+    /// Actualiza el catálogo de parámetros asignables para un dispositivo.
+    /// Preserva valores ya conocidos por param_id para no pisar ediciones en vivo.
+    pub fn set_remote_device_params(&mut self, track: usize, device: DeviceRef, params: Vec<(String, String, f32)>) {
+        let Some(tr) = self.tracks.get_mut(track) else { return; };
+        tr.sync_remote_controls();
+        let Some(c) = tr.remote_controls.container_mut(device) else { return; };
+        let mut merged = Vec::with_capacity(params.len());
+        for (id, name, mut value) in params {
+            if let Some((_, _, old)) = c.params.iter().find(|(pid, _, _)| pid == &id) {
+                value = *old;
+            }
+            merged.push((id, name, value));
+        }
+        c.params = merged;
+    }
+
+    /// Aplica un comando estructural de remote controls. Devuelve updates de parámetros.
+    pub fn apply_remote_cmd(&mut self, cmd: RemoteCmd) -> Vec<RemoteParamUpdate> {
+        match cmd {
+            RemoteCmd::SetMacroValue { track, device, page, slot, value } => {
+                let Some(tr) = self.tracks.get_mut(track) else { return Vec::new(); };
+                tr.sync_remote_controls();
+                let Some(container) = tr.remote_controls.container_mut(device) else { return Vec::new(); };
+                let Some(p) = container.pages.get_mut(page) else { return Vec::new(); };
+                let Some(slt) = p.slots.get_mut(slot) else { return Vec::new(); };
+                slt.value = value.clamp(0.0, 1.0);
+                macro_param_updates(track, slt)
+            }
+            RemoteCmd::AddPage { track, device } => {
+                if let Some(tr) = self.tracks.get_mut(track) {
+                    tr.sync_remote_controls();
+                    let pid = tr.remote_controls.alloc_id();
+                    if let Some(c) = tr.remote_controls.container_mut(device) {
+                        let name = format!("Page {}", c.pages.len() + 1);
+                        c.pages.push(crate::remote::RemoteControlPage::new(pid, name));
+                        c.active_page = c.pages.len().saturating_sub(1);
+                    }
+                }
+                Vec::new()
+            }
+            RemoteCmd::RemovePage { track, device, page } => {
+                if let Some(tr) = self.tracks.get_mut(track) {
+                    tr.sync_remote_controls();
+                    if let Some(c) = tr.remote_controls.container_mut(device) {
+                        if c.pages.len() > 1 && page < c.pages.len() {
+                            c.pages.remove(page);
+                            c.active_page = c.active_page.min(c.pages.len().saturating_sub(1));
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            RemoteCmd::RenamePage { track, device, page, name } => {
+                if let Some(tr) = self.tracks.get_mut(track) {
+                    if let Some(c) = tr.remote_controls.container_mut(device) {
+                        if let Some(p) = c.pages.get_mut(page) { p.name = name; }
+                    }
+                }
+                Vec::new()
+            }
+            RemoteCmd::SetMacroName { track, device, page, slot, name } => {
+                if let Some(tr) = self.tracks.get_mut(track) {
+                    if let Some(c) = tr.remote_controls.container_mut(device) {
+                        if let Some(p) = c.pages.get_mut(page) {
+                            if let Some(s) = p.slots.get_mut(slot) { s.name = name; }
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            RemoteCmd::AddOrUpdateMapping { track, device, page, slot, mapping } => {
+                if let Some(tr) = self.tracks.get_mut(track) {
+                    if let Some(c) = tr.remote_controls.container_mut(device) {
+                        if let Some(p) = c.pages.get_mut(page) {
+                            if let Some(s) = p.slots.get_mut(slot) {
+                                let mut m = mapping;
+                                m.min = m.min.clamp(0.0, 1.0);
+                                m.max = m.max.clamp(0.0, 1.0);
+                                s.add_or_update_mapping(m);
+                                return macro_param_updates(track, s);
+                            }
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            RemoteCmd::RemoveMapping { track, device, page, slot, target } => {
+                if let Some(tr) = self.tracks.get_mut(track) {
+                    if let Some(c) = tr.remote_controls.container_mut(device) {
+                        if let Some(p) = c.pages.get_mut(page) {
+                            if let Some(s) = p.slots.get_mut(slot) { s.remove_mapping(&target); }
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            RemoteCmd::ClearMappings { track, device, page, slot } => {
+                if let Some(tr) = self.tracks.get_mut(track) {
+                    if let Some(c) = tr.remote_controls.container_mut(device) {
+                        if let Some(p) = c.pages.get_mut(page) {
+                            if let Some(s) = p.slots.get_mut(slot) { s.mappings.clear(); }
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            RemoteCmd::SetMidiBinding { track, device, page, slot, binding } => {
+                if let Some(tr) = self.tracks.get_mut(track) {
+                    if let Some(c) = tr.remote_controls.container_mut(device) {
+                        if let Some(p) = c.pages.get_mut(page) {
+                            if let Some(s) = p.slots.get_mut(slot) { s.midi_binding = binding; }
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            RemoteCmd::SetActiveDevice { track, device } => {
+                if let Some(tr) = self.tracks.get_mut(track) {
+                    tr.sync_remote_controls();
+                    if tr.remote_controls.container_ref(device).is_some() {
+                        tr.remote_controls.active_device = Some(device);
+                    }
+                }
+                Vec::new()
+            }
+            RemoteCmd::SetActivePage { track, device, page } => {
+                if let Some(tr) = self.tracks.get_mut(track) {
+                    if let Some(c) = tr.remote_controls.container_mut(device) {
+                        if page < c.pages.len() { c.active_page = page; }
+                    }
+                }
+                Vec::new()
+            }
         }
     }
 }

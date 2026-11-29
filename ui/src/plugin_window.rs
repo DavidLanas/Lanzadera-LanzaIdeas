@@ -146,7 +146,7 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
                         .spacing([6.0, 3.0])
                         .min_col_width(0.0)
                         .show(ui, |ui| {
-                            for (idx, (_id, name, value)) in params.iter().enumerate() {
+                            for (_idx, (_id, name, value)) in params.iter().enumerate() {
                                 if !filter.is_empty() && !filter_match(name, &filter) { continue; }
                                 ui.label(RichText::new(trunc(name, 18)).size(10.0).color(T.text_dim));
                                 let mut v = *value;
@@ -154,12 +154,14 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
                                     .show_value(false);
                                     
                                 if ui.add_sized([160.0, 16.0], slider).changed() {
-                                    shared.queue_plugin_param(t, idx, v);
+                                    let pid = _id.clone();
+                                    shared.set_remote_param_value(t, lanzadera_core::remote::DeviceRef::Instrument, pid, v);
                                 }
                                 ui.label(RichText::new(format!("{:.3}", v))
                                     .size(9.0).color(T.text_dim).font(FontId::monospace(9.0)));
                                 if ui.small_button("↺").on_hover_text("Resetear").clicked() {
-                                    shared.queue_plugin_param(t, idx, 0.5);
+                                    let pid = _id.clone();
+                                    shared.set_remote_param_value(t, lanzadera_core::remote::DeviceRef::Instrument, pid, 0.5);
                                 }
                                 ui.end_row();
                             }

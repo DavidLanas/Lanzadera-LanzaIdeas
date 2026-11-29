@@ -93,7 +93,51 @@ pub const T: Theme = Theme {
     transport_bg:   Color32::from_rgb(23, 24, 29),      // near #17181D
 };
 
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let candidates: &[(&str, &[&str])] = &[
+        ("inter_regular", &[
+            "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+            "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+            "/usr/share/fonts/inter/Inter-Regular.otf",
+        ]),
+        ("inter_semibold", &[
+            "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
+            "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf",
+            "/usr/share/fonts/inter/Inter-SemiBold.otf",
+        ]),
+        ("inter_bold", &[
+            "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
+            "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
+            "/usr/share/fonts/inter/Inter-Bold.otf",
+        ]),
+    ];
+    let mut loaded_regular = false;
+    let mut loaded_semibold = false;
+    for (name, paths) in candidates {
+        if let Some(bytes) = paths.iter().find_map(|p| std::fs::read(p).ok()) {
+            fonts.font_data.insert((*name).to_owned(), egui::FontData::from_owned(bytes));
+            if *name == "inter_regular" { loaded_regular = true; }
+            if *name == "inter_semibold" || *name == "inter_bold" { loaded_semibold = true; }
+        }
+    }
+    if loaded_regular {
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "inter_regular".to_owned());
+    }
+    if loaded_semibold {
+        let bold_name = if fonts.font_data.contains_key("inter_bold") { "inter_bold" } else { "inter_semibold" };
+        fonts.families.insert(egui::FontFamily::Name("semibold".into()), vec![bold_name.to_owned(), "inter_regular".to_owned()]);
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "inter_regular".to_owned());
+    }
+    ctx.set_fonts(fonts);
+}
+
+pub fn semibold_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("semibold".into()))
+}
+
 pub fn apply(ctx: &egui::Context) {
+    install_fonts(ctx);
     let mut v = egui::Visuals::dark();
     v.panel_fill = T.bg;
     v.window_fill = T.panel;
@@ -125,5 +169,9 @@ pub fn apply(ctx: &egui::Context) {
     s.spacing.button_padding = vec2(8.0, 4.0);
     s.spacing.indent = 12.0;
     s.spacing.interact_size.y = 24.0;
+    s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(13.5));
+    s.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
+    s.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
+    s.text_styles.insert(egui::TextStyle::Heading, crate::theme::semibold_font(17.0));
     ctx.set_style(s);
 }
