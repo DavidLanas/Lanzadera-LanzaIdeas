@@ -59,6 +59,9 @@ pub struct Vst3Slot {
     /// Mapa nota MIDI -> NoteId VST3 para asociar NoteExpr al note-on real.
     /// Necesario porque VST3 note expressions van dirigidas por NoteId, no por pitch.
     note_ids: [Option<NoteId>; 128],
+    /// Tipos de note expression que el plugin anuncia. Si no anuncia ninguno,
+    /// se asume soporte permisivo (fallback) para no perder expresiones.
+    note_expr_supported: [bool; 5],
 }
 
 /// Carpetas estándar de VST3 (para mostrarlas en Preferencias).
@@ -261,6 +264,7 @@ pub fn load(path: &str, sample_rate: u32, max_frames: u32)
 
     let params = describe_params(&plugin);
     let has_editor = plugin.has_editor();
+    let note_expr_supported = probe_note_expr_support(&plugin);
 
     plugin.start_processing()
         .map_err(|e| format!("start_processing: {}", err_chain(&e)))?;
@@ -270,6 +274,7 @@ pub fn load(path: &str, sample_rate: u32, max_frames: u32)
         buffers, params, is_instrument, name, has_editor,
         pending: Vec::with_capacity(MAX_PLUGIN_EVENTS * 2),
         note_ids: [None; 128],
+        note_expr_supported,
     })
 }
 
@@ -331,6 +336,16 @@ fn lock_for_audio(m: &Mutex<Plugin>) -> Option<std::sync::MutexGuard<'_, Plugin>
     }
 }
 
+fn note_expr_idx(kind: NoteExprKind) -> usize {
+    match kind {
+        NoteExprKind::Volume => 0,
+        NoteExprKind::Pan => 1,
+        NoteExprKind::Tuning => 2,
+        NoteExprKind::Brightness => 3,
+        NoteExprKind::Pressure => 4,
+    }
+}
+
 fn vst3_note_expr(kind: NoteExprKind, value: f64) -> Option<(Vst3NoteExprType, f64)> {
     let (ty, norm) = match kind {
         NoteExprKind::Volume => (Vst3NoteExprType::Volume, value.clamp(0.0, 1.0)),
@@ -344,8 +359,25 @@ fn vst3_note_expr(kind: NoteExprKind, value: f64) -> Option<(Vst3NoteExprType, f
     Some((ty, norm))
 }
 
+fn probe_note_expr_support(plugin: &Plugin) -> [bool; 5] {
+    let Ok(list) = plugin.note_expressions() else { return [true; 5] };
+    if list.is_empty() { return [true; 5]; }
+    let mut supported = [false; 5];
+    for e in list {
+        match e.kind {
+            Vst3NoteExprType::Volume => supported[0] = true,
+            Vst3NoteExprType::Pan => supported[1] = true,
+            Vst3NoteExprType::Tuning => supported[2] = true,
+            Vst3NoteExprType::Brightness => supported[3] = true,
+            Vst3NoteExprType::Expression => supported[4] = true,
+            _ => {}
+        }
+    }
+    if supported.iter().any(|&s| s) { supported } else { [true; 5] }
+}
+
 /// Traduce un evento de la cola neutral y lo entrega al plugin.
-fn deliver(plugin: &mut Plugin, note_ids: &mut [Option<NoteId>; 128], ev: &PluginEv) {
+fn deliver(plugin: &mut Plugin, note_ids: &mut [Option<NoteId>; 128], note_expr_supported: &[bool; 5], ev: &PluginEv) {
     let frame = ev.frame as i32;
     match ev.kind {
         EvKind::NoteOn => {
@@ -399,6 +431,7 @@ fn deliver(plugin: &mut Plugin, note_ids: &mut [Option<NoteId>; 128], ev: &Plugi
                 4 => NoteExprKind::Pressure,
                 _ => return,
             };
+            if !note_expr_supported[note_expr_idx(kind)] { return; }
             if let Some((ty, norm)) = vst3_note_expr(kind, ev.plain) {
                 let _ = plugin.send_note_expression_at(id, ty, norm, frame);
             }
@@ -458,9 +491,9 @@ pub fn process(slot: &mut Vst3Slot, events: &[PluginEv], frames: usize, in_l: &[
         }
     }
 
-    for e in slot.pending.iter() { deliver(&mut plugin, &mut slot.note_ids, e); }
+    for e in slot.pending.iter() { deliver(&mut plugin, &mut slot.note_ids, &slot.note_expr_supported, e); }
     slot.pending.clear();
-    for e in events { deliver(&mut plugin, &mut slot.note_ids, e); }
+    for e in events { deliver(&mut plugin, &mut slot.note_ids, &slot.note_expr_supported, e); }
     plugin.process_bus_audio(&mut slot.buffers).is_ok()
 }
 
