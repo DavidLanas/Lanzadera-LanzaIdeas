@@ -184,4 +184,37 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c); // distinta seed debería cambiar resultado (probabilístico pero muy probable)
     }
+
+    #[test]
+    fn note_on_lleva_expresiones_y_off_lleva_release_vel() {
+        let mut n = note(0, 60, 100, 1.0, 0, false);
+        n.release_vel = 96;
+        n.gain = 0.75;
+        n.pan = -0.25;
+        n.pitch_cents = 33.0;
+        n.timbre = 0.5;
+        n.pressure = 0.8;
+        let data = Arc::new(MidiNoteData { notes: vec![n] });
+        let mut v = MidiVoice::new_with_seed(data, 480, 0, 1);
+        let mut out = MidiOut::new();
+        v.advance(0, 480, &mut out);
+        let on = (0..out.len).find_map(|i| match out.msgs[i] {
+            MidiMsg::On { note, vel, ch, gain, pan, pitch_cents, timbre, pressure } => Some((note, vel, ch, gain, pan, pitch_cents, timbre, pressure)),
+            _ => None,
+        }).expect("note on");
+        assert_eq!((on.0, on.1, on.2), (60, 100, 0));
+        assert!((on.3 - 0.75).abs() < 0.0001);
+        assert!((on.4 + 0.25).abs() < 0.0001);
+        assert!((on.5 - 33.0).abs() < 0.0001);
+        assert!((on.6 - 0.5).abs() < 0.0001);
+        assert!((on.7 - 0.8).abs() < 0.0001);
+
+        let mut off_out = MidiOut::new();
+        v.advance(120, 480, &mut off_out);
+        let off = (0..off_out.len).find_map(|i| match off_out.msgs[i] {
+            MidiMsg::Off { note, vel, ch } => Some((note, vel, ch)),
+            _ => None,
+        }).expect("note off");
+        assert_eq!(off, (60, 96, 0));
+    }
 }

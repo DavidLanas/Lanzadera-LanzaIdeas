@@ -46,3 +46,29 @@ fn migracion_clip_probability_a_notas_es_determinista() {
     assert!((ca.midi_notes[0].probability - 0.4).abs() < 0.0001);
     assert_eq!(ca.midi_notes[0].probability, cb.midi_notes[0].probability);
 }
+
+#[test]
+fn midi_note_expresiones_serde_roundtrip_y_defaults() {
+    let n = MidiNote {
+        tick_start: 10, tick_dur: 240, note: 61, vel: 90, channel: 1, occurrence: 0, probability: 1.0, muted: false,
+        release_vel: 96, gain: 0.8, pan: -0.25, pitch_cents: 33.0, timbre: 0.4, pressure: 0.7,
+    };
+    let j = serde_json::to_string(&n).unwrap();
+    let back: MidiNote = serde_json::from_str(&j).unwrap();
+    assert_eq!(back.release_vel, 96);
+    assert!((back.gain - 0.8).abs() < 0.0001);
+    assert!((back.pan + 0.25).abs() < 0.0001);
+    assert!((back.pitch_cents - 33.0).abs() < 0.0001);
+    assert!((back.timbre - 0.4).abs() < 0.0001);
+    assert!((back.pressure - 0.7).abs() < 0.0001);
+
+    // Compat: notas antiguas sin campos nuevos cargan defaults neutrales.
+    let old = r#"{"tick_start":0,"tick_dur":120,"note":60,"vel":100,"channel":0}"#;
+    let old_n: MidiNote = serde_json::from_str(old).unwrap();
+    assert_eq!(old_n.release_vel, 64);
+    assert!((old_n.gain - 1.0).abs() < 0.0001);
+    assert_eq!(old_n.pan, 0.0);
+    assert_eq!(old_n.pitch_cents, 0.0);
+    assert_eq!(old_n.timbre, 0.0);
+    assert_eq!(old_n.pressure, 0.0);
+}
