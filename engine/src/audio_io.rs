@@ -474,6 +474,20 @@ impl Renderer {
         false
     }
 
+    fn push_note_expr(&mut self, t: usize, frame: u32, note: u8, ch: u8, gain: f32, pan: f32, pitch_cents: f32, timbre: f32, pressure: f32) {
+        #[cfg(feature = "clap")]
+        {
+            use crate::plugin_events::NoteExprKind;
+            if (gain - 1.0).abs() > 0.0001 { self.pev[t].note_expr(frame, note, ch, NoteExprKind::Volume, (gain.max(0.0001) as f64).ln() * 20.0 / std::f64::consts::LN_10); }
+            if pan.abs() > 0.0001 { self.pev[t].note_expr(frame, note, ch, NoteExprKind::Pan, ((pan.clamp(-1.0, 1.0) as f64) + 1.0) * 0.5); }
+            if pitch_cents.abs() > 0.01 { self.pev[t].note_expr(frame, note, ch, NoteExprKind::Tuning, (pitch_cents as f64) / 100.0); }
+            if timbre.abs() > 0.0001 { self.pev[t].note_expr(frame, note, ch, NoteExprKind::Brightness, ((timbre.clamp(-1.0, 1.0) as f64) + 1.0) * 0.5); }
+            if pressure.abs() > 0.0001 { self.pev[t].note_expr(frame, note, ch, NoteExprKind::Pressure, pressure.clamp(0.0, 1.0) as f64); }
+        }
+        #[cfg(not(feature = "clap"))]
+        let _ = (t, frame, note, ch, gain, pan, pitch_cents, timbre, pressure);
+    }
+
     /// Nota hacia el plugin (evento time-stamped) o hacia el sinte interno.
     fn note(&mut self, t: usize, frame: u32, msg: MidiMsg) {
         let _ = frame; // solo se usa con la feature clap
@@ -485,13 +499,16 @@ impl Renderer {
             // Cola neutral: aqui ya no hay tipos de clack. El tope de eventos
             // lo aplica PluginEvents internamente.
             match msg {
-                MidiMsg::On { note, vel, ch } => self.pev[t].note_on(frame, note, vel, ch),
+                MidiMsg::On { note, vel, ch, gain, pan, pitch_cents, timbre, pressure } => {
+                    self.pev[t].note_on(frame, note, vel, ch);
+                    self.push_note_expr(t, frame, note, ch, gain, pan, pitch_cents, timbre, pressure);
+                }
                 MidiMsg::Off { note, vel, ch } => self.pev[t].note_off(frame, note, vel, ch),
             }
             return;
         }
         match msg {
-            MidiMsg::On { note, vel, .. } => self.synth.note_on(t as u8, note, vel),
+            MidiMsg::On { note, vel, ch, gain, pan, pitch_cents, timbre, pressure } => self.synth.note_on_ex(t as u8, note, vel, ch, gain, pan, pitch_cents, timbre, pressure),
             MidiMsg::Off { note, .. } => self.synth.note_off(t as u8, note),
         }
     }
@@ -811,7 +828,7 @@ impl Renderer {
                             let t = (track as usize).min(n - 1);
                             // Si la nota estaba retenida por el pedal, se re-ataca limpia.
                             self.sustained[t][(note & 0x7F) as usize] = false;
-                            self.note(t, f as u32, MidiMsg::On { note, vel, ch: 0 });
+                            self.note(t, f as u32, MidiMsg::On { note, vel, ch: 0, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0 });
                             if rec_live_midi && t == audio.rec_track as usize {
                                 let tick = self.rec_tick(audio, t);
                                 if let Some(slot) = self.rec_pending.iter_mut().find(|s| s.is_none()) {
@@ -863,7 +880,7 @@ impl Renderer {
                                     for nn in 0..128usize {
                                         if self.sustained[t][nn] {
                                             self.sustained[t][nn] = false;
-                                            self.note(t, f as u32, MidiMsg::Off { note: nn as u8, ch: 0 });
+                                            self.note(t, f as u32, MidiMsg::Off { note: nn as u8, vel: 64, ch: 0 });
                                         }
                                     }
                                 }
@@ -923,7 +940,7 @@ impl Renderer {
             for t in 0..n {
                 let mut l = 0.0f32;
                 let mut r = 0.0f32;
-                if !self.has_plugin(t) { l = self.synth.track_sum(t); r = l; }
+                if !self.has_plugin(t) { let (sl, sr) = self.synth.track_sum(t); l = sl; r = sr; }
                 if let Some(sd) = &self.voices[t].audio {
                     if let (Some(a), Some(pos)) = (self.engine.active(t), self.engine.phase_frames(t)) {
                         let ch = sd.channels.max(1) as usize;

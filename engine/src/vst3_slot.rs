@@ -354,7 +354,17 @@ fn deliver(plugin: &mut Plugin, ev: &PluginEv) {
         EvKind::Param => {
             let _ = plugin.set_parameter_at(ev.id, ev.plain.clamp(0.0, 1.0), frame);
         }
+        EvKind::NoteExpr => {
+            // VST3: note expression mapping not implemented yet; ignore safely.
+            // (CLAP path handles NoteExpr via NoteExpressionEvent.)
+        }
     }
+}
+
+/// Setea un parámetro normalizado (0..1) desde el hilo de audio con try_lock.
+pub fn set_param_normalized(slot: &mut Vst3Slot, param_id: u32, norm: f32) -> bool {
+    let Some(mut plugin) = lock_for_audio(&slot.plugin) else { return false; };
+    plugin.set_parameter_at(param_id, norm.clamp(0.0, 1.0) as f64, 0).is_ok()
 }
 
 /// Procesa UN bloque: entrega eventos + `process_bus_audio`. RT-safe (sin

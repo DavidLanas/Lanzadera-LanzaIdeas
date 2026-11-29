@@ -13,7 +13,12 @@
 pub const MAX_PLUGIN_EVENTS: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EvKind { NoteOn, NoteOff, Midi3, Param }
+pub enum EvKind { NoteOn, NoteOff, Midi3, Param, NoteExpr }
+
+/// Subtipos de expresión por nota (neutro en cola; traducidos por formato).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NoteExprKind { Volume = 0, Pan = 1, Tuning = 2, Brightness = 3, Pressure = 4 }
 
 #[derive(Clone, Copy)]
 pub struct PluginEv {
@@ -97,6 +102,12 @@ impl PluginEvents {
     pub fn param(&mut self, frame: u32, id: u32, plain: f64) {
         self.push(PluginEv { frame, kind: EvKind::Param, a: 0, b: 0, c: 0, id, plain });
     }
+
+    /// Expresión por nota: `a=note, b=channel, c=NoteExprKind, plain=value`.
+    #[inline]
+    pub fn note_expr(&mut self, frame: u32, note: u8, ch: u8, kind: NoteExprKind, value: f64) {
+        self.push(PluginEv { frame, kind: EvKind::NoteExpr, a: note, b: ch, c: kind as u8, id: 0, plain: value });
+    }
 }
 
 /// Unico punto que conoce el formato CLAP. Vuelca la cola neutral en el
@@ -104,7 +115,7 @@ impl PluginEvents {
 /// se generaron los eventos (CLAP exige orden temporal).
 #[cfg(feature = "clap")]
 pub fn flush_clap(q: &PluginEvents, out: &mut clack_host::events::io::EventBuffer) {
-    use clack_host::events::event_types::{MidiEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent};
+    use clack_host::events::event_types::{MidiEvent, NoteExpressionEvent, NoteExpressionType, NoteOffEvent, NoteOnEvent, ParamValueEvent};
     use clack_host::events::{Match, Pckn};
     use clack_host::prelude::ClapId;
 
@@ -135,6 +146,18 @@ pub fn flush_clap(q: &PluginEvents, out: &mut clack_host::events::io::EventBuffe
                     ));
                 }
             }
+            EvKind::NoteExpr => {
+                let Some(kind) = (match e.c {
+                    0 => Some(NoteExpressionType::Volume),
+                    1 => Some(NoteExpressionType::Pan),
+                    2 => Some(NoteExpressionType::Tuning),
+                    3 => Some(NoteExpressionType::Brightness),
+                    4 => Some(NoteExpressionType::Pressure),
+                    _ => None,
+                }) else { continue; };
+                let p = Pckn::new(0u16, e.b as u16, e.a as u16, e.a as u32);
+                let _ = out.push(&NoteExpressionEvent::new(e.frame, p, kind, e.plain));
+            }
         }
     }
 }
@@ -154,7 +177,8 @@ pub fn read_clap(src: &clack_host::events::io::EventBuffer, dst: &mut PluginEven
             }
             Some(CoreEventSpace::NoteOff(n)) => {
                 let p = n.pckn();
-                dst.note_off(n.header().time(), p.raw_key().clamp(0, 127) as u8, p.raw_channel().clamp(0, 15) as u8);
+                let vel = ((n.velocity() * 127.0).round() as i32).clamp(0, 127) as u8;
+                dst.note_off(n.header().time(), p.raw_key().clamp(0, 127) as u8, vel, p.raw_channel().clamp(0, 15) as u8);
             }
             Some(CoreEventSpace::Midi(m)) => {
                 let d = m.data();

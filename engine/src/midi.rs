@@ -10,7 +10,7 @@ pub struct MidiNoteData { pub notes: Vec<MidiNote> }
 
 #[derive(Clone, Copy, Debug)]
 pub enum MidiMsg {
-    On { note: u8, vel: u8, ch: u8 },
+    On { note: u8, vel: u8, ch: u8, gain: f32, pan: f32, pitch_cents: f32, timbre: f32, pressure: f32 },
     Off { note: u8, vel: u8, ch: u8 },
 }
 
@@ -101,7 +101,7 @@ impl MidiVoice {
             } else if let Some(h) = self.held.iter_mut().find(|h| h.0 == 255) {
                 *h = (n.note, n.channel, n.tick_dur.max(1), rel);
             }
-            out.push(MidiMsg::On { note: n.note, vel: n.vel, ch: n.channel });
+            out.push(MidiMsg::On { note: n.note, vel: n.vel, ch: n.channel, gain: n.gain, pan: n.pan, pitch_cents: n.pitch_cents, timbre: n.timbre, pressure: n.pressure });
         }
     }
 
