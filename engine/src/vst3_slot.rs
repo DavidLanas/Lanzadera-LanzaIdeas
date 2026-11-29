@@ -18,13 +18,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use vst3_host::{
     audio::BusAudioBuffers,
-    midi::{MidiChannel, MidiEvent},
+    midi::{MidiChannel, MidiEvent, NoteExpressionType as Vst3NoteExprType, NoteId},
     plugin::Plugin,
     simple,
     PluginWindow,
 };
 
-use crate::plugin_events::{EvKind, PluginEv, MAX_PLUGIN_EVENTS};
+use crate::plugin_events::{EvKind, NoteExprKind, PluginEv, MAX_PLUGIN_EVENTS};
 
 /// (ruta, nombre) de un plugin VST3 encontrado por `scan`.
 pub type Vst3Ref = (String, String);
@@ -56,6 +56,9 @@ pub struct Vst3Slot {
     /// ese bloque (evita notas colgadas por un NoteOff perdido). Capacidad
     /// fija reservada en `load`: sin alloc en RT.
     pending: Vec<PluginEv>,
+    /// Mapa nota MIDI -> NoteId VST3 para asociar NoteExpr al note-on real.
+    /// Necesario porque VST3 note expressions van dirigidas por NoteId, no por pitch.
+    note_ids: [Option<NoteId>; 128],
 }
 
 /// Carpetas estándar de VST3 (para mostrarlas en Preferencias).
@@ -266,6 +269,7 @@ pub fn load(path: &str, sample_rate: u32, max_frames: u32)
         plugin: Arc::new(Mutex::new(plugin)),
         buffers, params, is_instrument, name, has_editor,
         pending: Vec::with_capacity(MAX_PLUGIN_EVENTS * 2),
+        note_ids: [None; 128],
     })
 }
 
@@ -327,15 +331,45 @@ fn lock_for_audio(m: &Mutex<Plugin>) -> Option<std::sync::MutexGuard<'_, Plugin>
     }
 }
 
+fn vst3_note_expr(kind: NoteExprKind, value: f64) -> Option<(Vst3NoteExprType, f64)> {
+    let (ty, norm) = match kind {
+        NoteExprKind::Volume => (Vst3NoteExprType::Volume, value.clamp(0.0, 1.0)),
+        NoteExprKind::Pan => (Vst3NoteExprType::Pan, (value * 0.5 + 0.5).clamp(0.0, 1.0)),
+        // VST3 tuning is normalized 0..1 bipolar; map +/- 2400 cents to full range.
+        NoteExprKind::Tuning => (Vst3NoteExprType::Tuning, (value / 2400.0 * 0.5 + 0.5).clamp(0.0, 1.0)),
+        NoteExprKind::Brightness => (Vst3NoteExprType::Brightness, value.clamp(0.0, 1.0)),
+        // No direct VST3 Pressure note-expression type; map to Expression.
+        NoteExprKind::Pressure => (Vst3NoteExprType::Expression, value.clamp(0.0, 1.0)),
+    };
+    Some((ty, norm))
+}
+
 /// Traduce un evento de la cola neutral y lo entrega al plugin.
-fn deliver(plugin: &mut Plugin, ev: &PluginEv) {
+fn deliver(plugin: &mut Plugin, note_ids: &mut [Option<NoteId>; 128], ev: &PluginEv) {
     let frame = ev.frame as i32;
     match ev.kind {
         EvKind::NoteOn => {
-            let _ = plugin.send_midi_event_at(
-                MidiEvent::NoteOn { channel: to_midi_channel(ev.c), note: ev.a, velocity: ev.b }, frame);
+            let ch = to_midi_channel(ev.c);
+            let note = ev.a as usize;
+            // Use note_on_at to obtain a NoteId for per-note expressions (VST3/MPE-style).
+            match plugin.note_on_at(ch, ev.a, ev.b, frame) {
+                Ok(id) => {
+                    if note < 128 { note_ids[note] = Some(id); }
+                }
+                Err(_) => {
+                    let _ = plugin.send_midi_event_at(
+                        MidiEvent::NoteOn { channel: ch, note: ev.a, velocity: ev.b }, frame);
+                }
+            }
         }
         EvKind::NoteOff => {
+            let note = ev.a as usize;
+            if note < 128 {
+                if let Some(id) = note_ids[note].take() {
+                    let _ = plugin.note_off_at(id, frame);
+                    return;
+                }
+            }
             let _ = plugin.send_midi_event_at(
                 MidiEvent::NoteOff { channel: to_midi_channel(ev.c), note: ev.a, velocity: 0 }, frame);
         }
@@ -355,8 +389,19 @@ fn deliver(plugin: &mut Plugin, ev: &PluginEv) {
             let _ = plugin.set_parameter_at(ev.id, ev.plain.clamp(0.0, 1.0), frame);
         }
         EvKind::NoteExpr => {
-            // VST3: note expression mapping not implemented yet; ignore safely.
-            // (CLAP path handles NoteExpr via NoteExpressionEvent.)
+            let note = ev.a as usize;
+            let Some(id) = (note < 128).then(|| note_ids[note]).flatten() else { return; };
+            let kind = match ev.c {
+                0 => NoteExprKind::Volume,
+                1 => NoteExprKind::Pan,
+                2 => NoteExprKind::Tuning,
+                3 => NoteExprKind::Brightness,
+                4 => NoteExprKind::Pressure,
+                _ => return,
+            };
+            if let Some((ty, norm)) = vst3_note_expr(kind, ev.plain) {
+                let _ = plugin.send_note_expression_at(id, ty, norm, frame);
+            }
         }
     }
 }
@@ -413,9 +458,9 @@ pub fn process(slot: &mut Vst3Slot, events: &[PluginEv], frames: usize, in_l: &[
         }
     }
 
-    for e in slot.pending.iter() { deliver(&mut plugin, e); }
+    for e in slot.pending.iter() { deliver(&mut plugin, &mut slot.note_ids, e); }
     slot.pending.clear();
-    for e in events { deliver(&mut plugin, e); }
+    for e in events { deliver(&mut plugin, &mut slot.note_ids, e); }
     plugin.process_bus_audio(&mut slot.buffers).is_ok()
 }
 
