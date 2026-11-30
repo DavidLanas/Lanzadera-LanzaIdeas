@@ -493,6 +493,12 @@ impl Renderer {
     /// Nota hacia el plugin (evento time-stamped) o hacia el sinte interno.
     fn note(&mut self, t: usize, frame: u32, msg: MidiMsg) {
         let _ = frame; // solo se usa con la feature clap
+        // Toda nota (clip, teclado en vivo, grabación) dispara también las
+        // envolventes ADSR de la pista, con independencia del plugin usado.
+        match msg {
+            MidiMsg::On { note, vel, .. } => self.mod_rt.note_on(t, note, vel),
+            MidiMsg::Off { note, .. } => self.mod_rt.note_off(t, note),
+        }
         // CLAP *o* VST3: ambos leen la misma cola neutral `pev[t]`.
         // (Antes solo se miraba `plugins[t]` (CLAP): las notas de una pista
         // VST3 caian al sinte interno y el plugin VST3 nunca sonaba.)
@@ -695,6 +701,7 @@ impl Renderer {
         // compás 2).
         if self.was_playing && !audio.playing {
             for t in 0..n {
+                self.mod_rt.all_off(t);
                 if self.has_plugin(t) {
                     if let Some(mv) = &mut self.voices[t].midi {
                         self.midi_out.clear();
@@ -711,6 +718,7 @@ impl Renderer {
                 self.caja_scheduler.reset();
                 for t in 0..n {
                     self.synth.all_off(t as u8);
+                    self.mod_rt.all_off(t);
                     self.sustain_down[t] = false;
                     self.sustained[t] = [false; 128];
                 }
@@ -886,6 +894,7 @@ impl Renderer {
                             });
                         }
                         ClipState::Empty => {
+                            self.mod_rt.all_off(t);
                             if self.has_plugin(t) {
                                 if let Some(mv) = &mut self.voices[t].midi {
                                     self.midi_out.clear();

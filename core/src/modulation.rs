@@ -36,21 +36,23 @@ fn def_half() -> f32 { 0.5 }
 fn def_true() -> bool { true }
 fn def_seed() -> u64 { 0x9E37_79B9_7F4A_7C15 }
 
-/// Familias de fuente incluidas en la primera fase audible (M2).
+/// Familias de fuente disponibles en el evaluador RT.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum ModSourceKind {
     #[default]
     Lfo,
     RandomHold,
+    /// Envolvente disparada por las notas de la pista.
+    Adsr,
 }
 
 impl ModSourceKind {
     pub fn as_u8(self) -> u8 {
-        match self { Self::Lfo => 0, Self::RandomHold => 1 }
+        match self { Self::Lfo => 0, Self::RandomHold => 1, Self::Adsr => 2 }
     }
 
     pub fn label(self) -> &'static str {
-        match self { Self::Lfo => "LFO", Self::RandomHold => "Random" }
+        match self { Self::Lfo => "LFO", Self::RandomHold => "Random", Self::Adsr => "ADSR" }
     }
 }
 
@@ -114,6 +116,42 @@ impl ModCurve {
     }
 }
 
+/// Envolvente ADSR en segundos (A/D/R) y nivel de sustain (0..1).
+/// Se dispara con las notas de la pista; cada note-on reinicia el ataque y
+/// el último note-off inicia el release. No tiene nada que ver con el
+/// `probability` legacy: aquí no hay azar.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AdsrParams {
+    #[serde(default = "def_attack")]
+    pub attack: f32,
+    #[serde(default = "def_decay")]
+    pub decay: f32,
+    #[serde(default = "def_sustain")]
+    pub sustain: f32,
+    #[serde(default = "def_release")]
+    pub release: f32,
+}
+
+fn def_attack() -> f32 { 0.01 }
+fn def_decay() -> f32 { 0.20 }
+fn def_sustain() -> f32 { 0.60 }
+fn def_release() -> f32 { 0.30 }
+
+impl Default for AdsrParams {
+    fn default() -> Self {
+        Self { attack: def_attack(), decay: def_decay(), sustain: def_sustain(), release: def_release() }
+    }
+}
+
+impl AdsrParams {
+    pub fn clamp_all(&mut self) {
+        self.attack = self.attack.clamp(0.001, 10.0);
+        self.decay = self.decay.clamp(0.001, 10.0);
+        self.sustain = self.sustain.clamp(0.0, 1.0);
+        self.release = self.release.clamp(0.001, 10.0);
+    }
+}
+
 /// Parámetros comunes de una fuente. Se guarda todo en estado persistente;
 /// el runtime mantiene aparte fase/contador.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -141,13 +179,16 @@ pub struct ModSourceParams {
     /// Semilla para RandomHold (determinista).
     #[serde(default = "def_seed")]
     pub seed: u64,
+    /// Parámetros de ADSR; ignorados por LFO/Random pero persistidos juntos.
+    #[serde(default)]
+    pub adsr: AdsrParams,
 }
 
 impl Default for ModSourceParams {
     fn default() -> Self {
         Self {
             rate: 0.5, sync: true, bars: 1.0, phase: 0.0, depth: 1.0,
-            bipolar: true, wave: ModWave::Sine, seed: def_seed(),
+            bipolar: true, wave: ModWave::Sine, seed: def_seed(), adsr: AdsrParams::default(),
         }
     }
 }
@@ -158,6 +199,7 @@ impl ModSourceParams {
         self.bars = self.bars.clamp(0.25, 16.0);
         self.phase = self.phase.clamp(0.0, 0.9999);
         self.depth = self.depth.clamp(0.0, 1.0);
+        self.adsr.clamp_all();
     }
 }
 
@@ -344,7 +386,14 @@ pub struct ModSourceRt {
     pub wave: u8,
     pub seed: u64,
     pub sync: bool,
+    /// Envolvente (solo cuando `kind == MOD_SOURCE_ADSR`).
+    pub attack: f32,
+    pub decay: f32,
+    pub sustain: f32,
+    pub release: f32,
 }
+
+pub const MOD_SOURCE_ADSR: u8 = 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ModRoutingRt {
@@ -435,8 +484,14 @@ pub fn compile_patch_rt(patch: &ModPatch, params: &[(String, String, f32)]) -> M
         out.sources[i] = ModSourceRt {
             id: s.id, kind: s.kind.as_u8(), enabled: s.enabled,
             rate: s.params.rate, bars: s.params.bars, phase: s.params.phase,
-            depth: s.params.depth, bipolar: s.params.bipolar, wave: s.params.wave.as_u8(),
+            depth: s.params.depth,
+            // ADSR es unipolar por naturaleza: mantener `bipolar = true`
+            // evita que el evaluador le sume 0.5 en `eval_block`.
+            bipolar: if s.kind == ModSourceKind::Adsr { true } else { s.params.bipolar },
+            wave: s.params.wave.as_u8(),
             seed: s.params.seed, sync: s.params.sync,
+            attack: s.params.adsr.attack, decay: s.params.adsr.decay,
+            sustain: s.params.adsr.sustain, release: s.params.adsr.release,
         };
     }
     out.source_count = patch.sources.len().min(MAX_MOD_SOURCES_PER_TRACK) as u8;
@@ -633,6 +688,36 @@ mod tests {
         let json = serde_json::to_string(&p).unwrap();
         let back: ModPatch = serde_json::from_str(&json).unwrap();
         assert_eq!(p, back);
+    }
+
+    #[test]
+    fn fuente_adsr_sobrevive_serde_y_compila_sus_tiempos() {
+        let mut p = ModPatch::default();
+        let id = p.add_source(ModSourceKind::Adsr).unwrap();
+        p.sources[0].params.adsr = AdsrParams { attack: 0.05, decay: 0.4, sustain: 0.25, release: 1.2 };
+        let json = serde_json::to_string(&p).unwrap();
+        let back: ModPatch = serde_json::from_str(&json).unwrap();
+        assert_eq!(p, back);
+
+        let rt = compile_patch_rt(&p, &[]);
+        assert_eq!(rt.sources[0].kind, MOD_SOURCE_ADSR);
+        assert!((rt.sources[0].attack - 0.05).abs() < 1e-6);
+        assert!((rt.sources[0].decay - 0.4).abs() < 1e-6);
+        assert!((rt.sources[0].sustain - 0.25).abs() < 1e-6);
+        assert!((rt.sources[0].release - 1.2).abs() < 1e-6);
+        assert!(rt.sources[0].bipolar);
+        assert_eq!(id, rt.sources[0].id);
+    }
+
+    #[test]
+    fn proyectos_antiguos_obtienen_adsr_por_defecto() {
+        let p: ModPatch = serde_json::from_str(r#"{
+            "sources": [{ "id": 1, "name": "LFO 1", "kind": "Lfo", "enabled": true,
+                          "params": { "rate": 2.0 } }],
+            "routings": [], "next_id": 1
+        }"#).unwrap();
+        assert_eq!(p.sources[0].params.adsr, AdsrParams::default());
+        assert_eq!(p.sources[0].params.depth, 1.0);
     }
 
     #[test]

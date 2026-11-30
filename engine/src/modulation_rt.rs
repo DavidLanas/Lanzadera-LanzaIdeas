@@ -11,7 +11,7 @@ use lanzadera_core::modulation::{
     ModCurve, ModPatchRt, ModRoutingRt, ModSourceRt, MAX_MOD_SOURCES_PER_TRACK,
     MOD_GROOVE_FX_FILTER, MOD_GROOVE_FX_PERFORM, MOD_GROOVE_FX_PITCH,
     MOD_GROOVE_MASTER, MOD_MIXER_PAN, MOD_MIXER_SEND_BASE, MOD_MIXER_VOLUME,
-    MOD_TARGET_GROOVE, MOD_TARGET_MIXER,
+    MOD_SOURCE_ADSR, MOD_TARGET_GROOVE, MOD_TARGET_MIXER,
 };
 use lanzadera_core::{MAX_TRACKS, TICKS_PER_BAR};
 
@@ -21,6 +21,13 @@ const WAVE_SQUARE: u8 = 3;
 const WAVE_RANDOM: u8 = 4;
 
 const KIND_RANDOM_HOLD: u8 = 1;
+
+/// Fases de una envolvente ADSR. `Idle` = sin nota; `Release` = cola.
+const ENV_IDLE: u8 = 0;
+const ENV_ATTACK: u8 = 1;
+const ENV_DECAY: u8 = 2;
+const ENV_SUSTAIN: u8 = 3;
+const ENV_RELEASE: u8 = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ModRuntime {
@@ -33,6 +40,16 @@ pub struct ModRuntime {
     hold_value: [[f32; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
     /// Valor de cada fuente ya formateado (bipolar/unipolar) para este bloque.
     values: [[f32; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
+
+    /// Notas sostenidas por pista (bits 0..127). Un note-off solo libera la
+    /// envolvente cuando se suelta la última nota.
+    held: [u128; MAX_TRACKS],
+    /// Velocidad de la última nota que disparó el ataque (0..1).
+    note_vel: [f32; MAX_TRACKS],
+    env_phase: [[u8; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
+    env_level: [[f32; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
+    /// Nivel en el momento del note-off: `release` es el tiempo desde ahí a 0.
+    env_release_from: [[f32; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
 }
 
 /// Resultados agregados por bloque, listos para aplicar a mezcla/Groove.
@@ -55,12 +72,61 @@ impl Default for ModRuntime {
             hold_step: [[u32::MAX; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
             hold_value: [[0.0; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
             values: [[0.0; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
+            held: [0; MAX_TRACKS],
+            note_vel: [0.8; MAX_TRACKS],
+            env_phase: [[ENV_IDLE; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
+            env_level: [[0.0; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
+            env_release_from: [[0.0; MAX_MOD_SOURCES_PER_TRACK]; MAX_TRACKS],
         }
     }
 }
 
 impl ModRuntime {
     pub fn reset(&mut self) { *self = Self::default(); }
+
+    /// El funnel de notas del motor llama a estos tres métodos. Todo POD y
+    /// sin locks: los bits son 128 notas por pista y las fases son índices u8.
+
+    #[inline]
+    pub fn note_on(&mut self, track: usize, note: u8, vel: u8) {
+        if track >= MAX_TRACKS || note > 127 { return; }
+        let t = track;
+        self.held[t] |= 1u128 << note;
+        self.note_vel[t] = (vel as f32 / 127.0).clamp(0.0, 1.0);
+        // Cada note-on reinicia el ataque (las fuentes no ADSR ignoran estos
+        // arrays). Si veníamos de release, el ataque continúa desde el nivel
+        // actual en vez de saltar a 0.
+        for i in 0..MAX_MOD_SOURCES_PER_TRACK {
+            self.env_phase[t][i] = ENV_ATTACK;
+        }
+    }
+
+    #[inline]
+    pub fn note_off(&mut self, track: usize, note: u8) {
+        if track >= MAX_TRACKS || note > 127 { return; }
+        let t = track;
+        self.held[t] &= !(1u128 << note);
+        if self.held[t] == 0 {
+            for i in 0..MAX_MOD_SOURCES_PER_TRACK {
+                if self.env_phase[t][i] != ENV_IDLE {
+                    self.env_release_from[t][i] = self.env_level[t][i];
+                    self.env_phase[t][i] = ENV_RELEASE;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn all_off(&mut self, track: usize) {
+        if track >= MAX_TRACKS { return; }
+        self.held[track] = 0;
+        for i in 0..MAX_MOD_SOURCES_PER_TRACK {
+            if self.env_phase[track][i] != ENV_IDLE {
+                self.env_release_from[track][i] = self.env_level[track][i];
+                self.env_phase[track][i] = ENV_RELEASE;
+            }
+        }
+    }
 
     /// Evalúa todas las fuentes del snapshot. `global_ticks` es el reloj del
     /// transporte (para LFO sync); si no suena, sigue avanzando para S&H sync.
@@ -94,6 +160,10 @@ impl ModRuntime {
         };
         let shifted = (phase + s.phase) % 1.0;
 
+        if s.kind == MOD_SOURCE_ADSR {
+            return self.adsr_value(s, t, i, dt);
+        }
+
         if s.kind == KIND_RANDOM_HOLD || s.wave == WAVE_RANDOM {
             let step = if s.sync {
                 let cycle_ticks = (s.bars.max(0.25) * TICKS_PER_BAR as f32).max(1.0);
@@ -114,6 +184,49 @@ impl ModRuntime {
             WAVE_SQUARE => if shifted < 0.5 { 1.0 } else { -1.0 },
             _ => (shifted * std::f32::consts::TAU).sin(),
         }
+    }
+
+    /// ADSR por bloque: la envolvente avanza `dt` segundos para cada fuente.
+    /// El pico escala con la velocidad de la nota (0.25..1) para que las notas
+    /// suaves modulen menos; `depth` se aplica después en `eval_block`.
+    #[inline]
+    fn adsr_value(&mut self, s: &ModSourceRt, t: usize, i: usize, dt: f32) -> f32 {
+        let peak = 0.25 + 0.75 * self.note_vel[t];
+        let sus = s.sustain.clamp(0.0, 1.0) * peak;
+        let mut level = self.env_level[t][i];
+        match self.env_phase[t][i] {
+            ENV_IDLE => level = 0.0,
+            ENV_ATTACK => {
+                level += dt / s.attack.max(0.001) * peak;
+                if level >= peak {
+                    level = peak;
+                    self.env_phase[t][i] = ENV_DECAY;
+                }
+            }
+            ENV_DECAY => {
+                let span = (peak - sus).max(0.0001);
+                level -= dt / s.decay.max(0.001) * span;
+                if level <= sus {
+                    level = sus;
+                    self.env_phase[t][i] = ENV_SUSTAIN;
+                }
+            }
+            ENV_SUSTAIN => level = sus,
+            ENV_RELEASE => {
+                let from = self.env_release_from[t][i];
+                level -= dt / s.release.max(0.001) * from;
+                if level <= 0.0 {
+                    level = 0.0;
+                    self.env_phase[t][i] = ENV_IDLE;
+                }
+            }
+            _ => {
+                level = 0.0;
+                self.env_phase[t][i] = ENV_IDLE;
+            }
+        }
+        self.env_level[t][i] = level;
+        level
     }
 
     /// Valor de una fuente por ID estable dentro del parche de una pista.
@@ -397,6 +510,81 @@ mod tests {
         assert_eq!(acc.count, 1);
         assert_eq!(acc.entries[0].native_id, 321);
         assert!((acc.entries[0].offset - 0.3).abs() < 1e-5);
+    }
+
+    fn sesion_con_adsr() -> (SessionState, u32) {
+        use lanzadera_core::modulation::{AdsrParams, ModSourceParams};
+        use lanzadera_core::ModCmd;
+        let mut st = SessionState::default();
+        let id = st.tracks[0].modulation.add_source(ModSourceKind::Adsr).unwrap();
+        let mut p = ModSourceParams::default();
+        p.adsr = AdsrParams { attack: 0.1, decay: 0.1, sustain: 0.5, release: 0.1 };
+        st.apply_mod_cmd(ModCmd::SetSourceParams { track: 0, id, params: p });
+        (st, id)
+    }
+
+    #[test]
+    fn adsr_ataca_sostiene_y_suelta() {
+        let (st, id) = sesion_con_adsr();
+        let audio = SessionAudio::from_state(&st);
+        let mut rt = ModRuntime::default();
+        let value = |rt: &ModRuntime| rt.source(&audio.mod_snapshot.patches[0], 0, id);
+
+        assert_eq!(value(&rt), 0.0);
+        rt.note_on(0, 60, 127);
+        rt.eval_block(&audio, 128, 48000.0, 0);
+        let a = value(&rt);
+        assert!(a > 0.0 && a < 1.0, "ataque={a}");
+
+        for _ in 0..80 { rt.eval_block(&audio, 128, 48000.0, 0); }
+        let s = value(&rt);
+        assert!((s - 0.5).abs() < 1e-4, "sustain={s}");
+
+        rt.note_off(0, 60);
+        rt.eval_block(&audio, 128, 48000.0, 0);
+        let r = value(&rt);
+        assert!(r < 0.5 && r > 0.0, "release={r}");
+
+        for _ in 0..60 { rt.eval_block(&audio, 128, 48000.0, 0); }
+        assert_eq!(value(&rt), 0.0);
+    }
+
+    #[test]
+    fn adsr_espera_al_ultimo_note_off() {
+        let (st, id) = sesion_con_adsr();
+        let audio = SessionAudio::from_state(&st);
+        let mut rt = ModRuntime::default();
+        let value = |rt: &ModRuntime| rt.source(&audio.mod_snapshot.patches[0], 0, id);
+
+        rt.note_on(0, 60, 127);
+        rt.note_on(0, 64, 127);
+        for _ in 0..80 { rt.eval_block(&audio, 128, 48000.0, 0); }
+        assert!((value(&rt) - 0.5).abs() < 1e-4);
+
+        rt.note_off(0, 60);
+        for _ in 0..10 { rt.eval_block(&audio, 128, 48000.0, 0); }
+        assert!((value(&rt) - 0.5).abs() < 1e-4, "aún queda una nota");
+
+        rt.note_off(0, 64);
+        for _ in 0..60 { rt.eval_block(&audio, 128, 48000.0, 0); }
+        assert_eq!(value(&rt), 0.0);
+    }
+
+    #[test]
+    fn adsr_modula_sin_escribir_el_valor_base() {
+        use lanzadera_core::modulation::{MixerModTarget, ModRouting};
+        let (mut st, id) = sesion_con_adsr();
+        st.tracks[0].modulation.routings.push(ModRouting::new(
+            id, ModTarget::Mixer { track: 0, control: MixerModTarget::Volume },
+        ));
+        let before = st.tracks[0].volume;
+        let audio = SessionAudio::from_state(&st);
+        let mut rt = ModRuntime::default();
+        rt.note_on(0, 60, 100);
+        for _ in 0..80 { rt.eval_block(&audio, 128, 48000.0, 0); }
+        let mix = rt.mix(&audio);
+        assert!(mix.volume[0] > before, "{} vs {}", mix.volume[0], before);
+        assert_eq!(st.tracks[0].volume, before);
     }
 
     #[test]

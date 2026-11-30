@@ -2511,8 +2511,8 @@ impl SessionView {
     /// El modelo ya es persistente; el evaluador RT se conecta en M2.
     fn mixer_mod_tab(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
         use lanzadera_core::modulation::{
-            GrooveModTarget, MixerModTarget, ModCmd, ModCurve, ModRouting, ModSourceKind,
-            ModTarget, ModWave,
+            AdsrParams, GrooveModTarget, MixerModTarget, ModCmd, ModCurve, ModRouting,
+            ModSourceKind, ModTarget, ModWave,
         };
         use lanzadera_core::remote::{DeviceRef, ParamTarget};
 
@@ -2554,6 +2554,10 @@ impl SessionView {
                     queued = Some(ModCmd::AddSource { track, kind: ModSourceKind::RandomHold });
                     ui.close_menu();
                 }
+                if ui.button("ADSR (notas de la pista)").clicked() {
+                    queued = Some(ModCmd::AddSource { track, kind: ModSourceKind::Adsr });
+                    ui.close_menu();
+                }
             });
             if let Some(cmd) = queued { shared.queue_mod_cmd(cmd); }
         });
@@ -2592,7 +2596,7 @@ impl SessionView {
 
         egui::ScrollArea::vertical().id_source(("mixer_mod_tab", track)).show(ui, |ui| {
             if patch.sources.is_empty() {
-                ui.label(egui::RichText::new("Sin fuentes. Añade un LFO o Random para empezar.")
+                ui.label(egui::RichText::new("Sin fuentes. Añade un LFO, Random o ADSR para empezar.")
                     .size(11.0).color(T.text_dim));
                 return;
             }
@@ -2612,28 +2616,42 @@ impl SessionView {
 
                     let mut p = src.params;
                     let mut p_changed = false;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
-                        p_changed |= widgets::knob(ui, &mut p.depth, 0.0, 1.0, 1.0, "Depth");
-                        p_changed |= widgets::knob(ui, &mut p.phase, 0.0, 1.0, 0.0, "Phase");
-                        p_changed |= widgets::knob(ui, &mut p.rate, 0.01, 20.0, 0.5, "Rate");
-                        p_changed |= widgets::knob(ui, &mut p.bars, 0.25, 16.0, 1.0, "Bars");
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        let mut bipolar = p.bipolar;
-                        if ui.checkbox(&mut bipolar, "Bipolar").changed() { p.bipolar = bipolar; p_changed = true; }
-                        let mut sync = p.sync;
-                        if ui.checkbox(&mut sync, "Sync BPM").changed() { p.sync = sync; p_changed = true; }
-                        egui::ComboBox::from_label("Forma")
-                            .selected_text(format!("{:?}", p.wave))
-                            .show_ui(ui, |ui| {
-                                for w in [ModWave::Sine, ModWave::Triangle, ModWave::Saw, ModWave::Square, ModWave::Random] {
-                                    if ui.selectable_label(p.wave == w, format!("{:?}", w)).clicked() {
-                                        p.wave = w; p_changed = true;
+                    if src.kind == ModSourceKind::Adsr {
+                        ui.label(egui::RichText::new("Se dispara con cada nota de la pista · A/D/R en segundos")
+                            .size(9.0).color(T.text_dim));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+                            let a = AdsrParams::default();
+                            p_changed |= widgets::knob(ui, &mut p.adsr.attack, 0.001, 5.0, a.attack, "Attack");
+                            p_changed |= widgets::knob(ui, &mut p.adsr.decay, 0.001, 5.0, a.decay, "Decay");
+                            p_changed |= widgets::knob(ui, &mut p.adsr.sustain, 0.0, 1.0, a.sustain, "Sustain");
+                            p_changed |= widgets::knob(ui, &mut p.adsr.release, 0.001, 5.0, a.release, "Release");
+                            p_changed |= widgets::knob(ui, &mut p.depth, 0.0, 1.0, 1.0, "Depth");
+                        });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+                            p_changed |= widgets::knob(ui, &mut p.depth, 0.0, 1.0, 1.0, "Depth");
+                            p_changed |= widgets::knob(ui, &mut p.phase, 0.0, 1.0, 0.0, "Phase");
+                            p_changed |= widgets::knob(ui, &mut p.rate, 0.01, 20.0, 0.5, "Rate");
+                            p_changed |= widgets::knob(ui, &mut p.bars, 0.25, 16.0, 1.0, "Bars");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            let mut bipolar = p.bipolar;
+                            if ui.checkbox(&mut bipolar, "Bipolar").changed() { p.bipolar = bipolar; p_changed = true; }
+                            let mut sync = p.sync;
+                            if ui.checkbox(&mut sync, "Sync BPM").changed() { p.sync = sync; p_changed = true; }
+                            egui::ComboBox::from_label("Forma")
+                                .selected_text(format!("{:?}", p.wave))
+                                .show_ui(ui, |ui| {
+                                    for w in [ModWave::Sine, ModWave::Triangle, ModWave::Saw, ModWave::Square, ModWave::Random] {
+                                        if ui.selectable_label(p.wave == w, format!("{:?}", w)).clicked() {
+                                            p.wave = w; p_changed = true;
+                                        }
                                     }
-                                }
-                            });
-                    });
+                                });
+                        });
+                    }
                     if p_changed {
                         shared.queue_mod_cmd(ModCmd::SetSourceParams { track, id: src.id, params: p });
                     }
