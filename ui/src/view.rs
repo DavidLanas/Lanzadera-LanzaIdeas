@@ -2812,7 +2812,12 @@ impl SessionView {
                     Some(v) => format!("{:.2}", v),
                     None => "—".to_string(),
                 };
-                ui.collapsing(format!("{} · {} · live {}", header, src.kind.label(), live_txt), |ui| {
+                // ID estable: si el título cambiara cada frame con el valor en vivo,
+                // egui crearía un header nuevo y perdería el estado abierto/cerrado.
+                egui::CollapsingHeader::new(format!("{} · {}", header, src.kind.label()))
+                    .id_source(("mixer_mod_source", track, src.id))
+                    .default_open(true)
+                    .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let mut enabled = src.enabled;
                         if ui.checkbox(&mut enabled, "Activa").changed() {
