@@ -11,9 +11,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::remote::{DeviceRef, ParamTarget};
+use crate::{Track, MAX_TRACKS};
 
-pub const MAX_MOD_SOURCES_PER_TRACK: usize = 16;
-pub const MAX_MOD_ROUTINGS_PER_TRACK: usize = 64;
+pub const MAX_MOD_SOURCES_PER_TRACK: usize = 8;
+pub const MAX_MOD_ROUTINGS_PER_TRACK: usize = 32;
 
 // ── Destinos POD (índices estables para el snapshot de audio) ──────────────
 pub const MOD_TARGET_PARAM: u8 = 0;
@@ -87,6 +88,14 @@ impl ModCurve {
         match self {
             Self::Linear => 0, Self::Positive => 1, Self::Negative => 2,
             Self::Absolute => 3, Self::Exponential => 4, Self::Logarithmic => 5,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Positive, 2 => Self::Negative, 3 => Self::Absolute,
+            4 => Self::Exponential, 5 => Self::Logarithmic,
+            _ => Self::Linear,
         }
     }
 
@@ -376,6 +385,40 @@ impl Default for ModPatchRt {
     }
 }
 
+pub const MAX_MOD_PARAM_BASES: usize = 256;
+pub const MAX_MOD_MACROS: usize = 256;
+
+/// Valor base normalizado de un parámetro de plugin. El motor calcula
+/// `base + offset` cada bloque; nunca escribe el resultado aquí.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModParamBaseRt {
+    pub track: u8,
+    pub dev_kind: u8,
+    pub slot: u8,
+    pub _pad: u8,
+    pub slot_uid: u64,
+    pub native_id: u32,
+    pub base: f32,
+}
+
+/// Un mapping de macro visto desde RT: permite transformar un offset de macro
+/// en offset de parámetro sin leer `SessionState`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModMacroRt {
+    pub track: u8,
+    pub dev_kind: u8,
+    /// Macro slot dentro de la página.
+    pub slot: u8,
+    pub page: u8,
+    /// Índice del plugin dentro de su cadena (para CLAP).
+    pub dev_slot: u8,
+    pub slot_uid: u64,
+    pub native_id: u32,
+    pub min: f32,
+    pub max: f32,
+    pub enabled: bool,
+}
+
 fn dev_kind(dev: DeviceRef) -> u8 {
     match dev { DeviceRef::Instrument => 0, DeviceRef::NoteFx { .. } => 1, DeviceRef::Fx { .. } => 2 }
 }
@@ -445,6 +488,109 @@ pub fn compile_patch_rt(patch: &ModPatch, params: &[(String, String, f32)]) -> M
         out.routings[i] = rt;
     }
     out.routing_count = patch.routings.len().min(MAX_MOD_ROUTINGS_PER_TRACK) as u8;
+    out
+}
+
+#[derive(Clone, Copy)]
+pub struct ModSnapshotRt {
+    pub patches: [ModPatchRt; MAX_TRACKS],
+    pub param_bases: [ModParamBaseRt; MAX_MOD_PARAM_BASES],
+    pub param_base_count: usize,
+    pub macros: [ModMacroRt; MAX_MOD_MACROS],
+    pub macro_count: usize,
+}
+
+impl Default for ModSnapshotRt {
+    fn default() -> Self {
+        Self {
+            patches: [ModPatchRt::default(); MAX_TRACKS],
+            param_bases: [ModParamBaseRt::default(); MAX_MOD_PARAM_BASES],
+            param_base_count: 0,
+            macros: [ModMacroRt::default(); MAX_MOD_MACROS],
+            macro_count: 0,
+        }
+    }
+}
+
+/// Compila un parche resolviendo cada parámero contra el catálogo de su
+/// dispositivo (instrumento / note FX / FX), no contra el device activo.
+pub fn compile_track_patch_rt(tr: &Track) -> ModPatchRt {
+    let mut out = compile_patch_rt(&tr.modulation, &[]);
+    for (i, r) in tr.modulation.routings.iter().take(MAX_MOD_ROUTINGS_PER_TRACK).enumerate() {
+        let ModTarget::Param(t) = &r.target else { continue };
+        let container = tr.remote_controls.container_ref(t.device);
+        let params = container
+            .map(|c| c.params.as_slice())
+            .filter(|p| !p.is_empty())
+            .unwrap_or(if t.device == DeviceRef::Instrument { tr.plugin_params.as_slice() } else { &[] });
+        if let Some((idx, _)) = params.iter().enumerate().find(|(_, (id, _, _))| id == &t.param_id) {
+            out.routings[i].param_idx = idx.min(u16::MAX as usize) as u16;
+        }
+        out.routings[i].native_id = t.param_id.parse::<u32>().unwrap_or(0);
+    }
+    out
+}
+
+/// Compila todo lo que el evaluador RT necesita: parches, valores base de
+/// parámetros y mappings de macros. Todo POD, sin locks ni asignaciones.
+pub fn compile_mod_snapshot(tracks: &[Track]) -> ModSnapshotRt {
+    let mut out = ModSnapshotRt::default();
+    for (ti, tr) in tracks.iter().enumerate().take(MAX_TRACKS) {
+        out.patches[ti] = compile_track_patch_rt(tr);
+
+        let add_base = |dev: DeviceRef, param_id: &str, base: f32, out: &mut ModSnapshotRt| {
+            let Ok(native_id) = param_id.parse::<u32>() else { return };
+            if native_id == 0 || out.param_base_count >= MAX_MOD_PARAM_BASES { return; }
+            let k = dev_kind(dev);
+            let uid = slot_uid(dev);
+            if out.param_bases[..out.param_base_count].iter().any(|p| {
+                p.track as usize == ti && p.dev_kind == k && p.slot_uid == uid && p.native_id == native_id
+            }) { return; }
+            let slot = match dev {
+                DeviceRef::Instrument => 0,
+                DeviceRef::NoteFx { slot_uid } => tr.note_fx_chain.iter().position(|s| s.slot_uid == slot_uid).unwrap_or(0),
+                DeviceRef::Fx { slot_uid } => tr.fx_chain.iter().position(|s| s.slot_uid == slot_uid).unwrap_or(0),
+            };
+            out.param_bases[out.param_base_count] = ModParamBaseRt {
+                track: ti as u8, dev_kind: k, slot: slot.min(255) as u8, _pad: 0,
+                slot_uid: uid, native_id, base: base.clamp(0.0, 1.0),
+            };
+            out.param_base_count += 1;
+        };
+
+        for c in &tr.remote_controls.containers {
+            for (pid, _, value) in &c.params { add_base(c.device, pid, *value, &mut out); }
+        }
+        if !tr.remote_controls.containers.iter().any(|c| c.device == DeviceRef::Instrument) {
+            for (pid, _, value) in &tr.plugin_params { add_base(DeviceRef::Instrument, pid, *value, &mut out); }
+        }
+
+        for c in &tr.remote_controls.containers {
+            for (page_idx, page) in c.pages.iter().enumerate() {
+                for (slot_idx, slot) in page.slots.iter().enumerate() {
+                    for m in &slot.mappings {
+                        if !m.enabled || out.macro_count >= MAX_MOD_MACROS { continue; }
+                        let native_id = match m.target.param_id.parse::<u32>() { Ok(v) if v != 0 => v, _ => continue };
+                        out.macros[out.macro_count] = ModMacroRt {
+                            track: ti as u8,
+                            dev_kind: dev_kind(m.target.device),
+                            slot: slot_idx.min(255) as u8,
+                            page: page_idx.min(255) as u8,
+                            dev_slot: match m.target.device {
+                                DeviceRef::Instrument => 0,
+                                DeviceRef::NoteFx { slot_uid } => tr.note_fx_chain.iter().position(|s| s.slot_uid == slot_uid).unwrap_or(0),
+                                DeviceRef::Fx { slot_uid } => tr.fx_chain.iter().position(|s| s.slot_uid == slot_uid).unwrap_or(0),
+                            }.min(255) as u8,
+                            slot_uid: slot_uid(m.target.device),
+                            native_id,
+                            min: m.min, max: m.max, enabled: true,
+                        };
+                        out.macro_count += 1;
+                    }
+                }
+            }
+        }
+    }
     out
 }
 

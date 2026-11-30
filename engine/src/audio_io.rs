@@ -337,6 +337,8 @@ struct Renderer {
     events: Vec<ClipEvent>,
     midi_out: MidiOut,
     gains: [(f32, f32, bool); MAX_TRACKS],
+    /// Evaluador de modulación: estado de fase/hold, sin locks ni allocs.
+    mod_rt: crate::modulation_rt::ModRuntime,
     peaks: [f32; MAX_TRACKS + 1],
     groove_peak: f32,
     was_playing: bool,
@@ -529,6 +531,47 @@ impl Renderer {
         (abs % lt) as u32
     }
 
+    /// Escribe los valores efectivos (base + offset) en los plugins. No toca
+    /// el estado persistente: mañana el bloque vuelve a calcular desde la base.
+    fn apply_mod_params(&mut self, audio: &lanzadera_core::audio_state::SessionAudio, acc: &crate::modulation_rt::ModParamAccum) {
+        use crate::modulation_rt::ModRuntime;
+        for e in acc.entries.iter().take(acc.count) {
+            let Some(base) = ModRuntime::param_base(audio, e.track, e.dev_kind, e.slot_uid, e.native_id) else { continue };
+            let effective = (base + e.offset).clamp(0.0, 1.0);
+            #[cfg(feature = "vst3")]
+            {
+                if e.dev_kind == 0 {
+                    if let Some(slot) = self.vst3_plugins[e.track].as_mut() {
+                        let _ = vst3_slot::set_param_normalized(slot, e.native_id, effective);
+                    }
+                } else if e.dev_kind == 2 {
+                    for inst in &mut self.fx_chains[e.track] {
+                        if let FxInst::Vst3 { slot, uid } = inst {
+                            if *uid == e.slot_uid {
+                                let _ = vst3_slot::set_param_normalized(slot, e.native_id, effective);
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(feature = "clap")]
+            {
+                let translated = if e.dev_kind == 0 {
+                    crate::clap_params::param_plain_by_id(e.track, e.native_id, effective)
+                } else {
+                    crate::clap_params::param_plain_by_id_chain(
+                        e.track, e.dev_kind, e.slot as usize, e.native_id, effective,
+                    )
+                };
+                if let Some((id, plain)) = translated {
+                    self.pev[e.track].param(0, id, plain);
+                }
+            }
+            #[cfg(not(any(feature = "clap", feature = "vst3")))]
+            let _ = effective;
+        }
+    }
+
     fn render(&mut self, out: &mut [f32], shared: &SessionShared) {
         let audio = shared.audio.latest();
         
@@ -563,14 +606,22 @@ impl Renderer {
         let frames = (out.len() / self.channels.max(1)).min(MAX_BLOCK);
         let channels = self.channels;
 
+        // Modulación: evalúa fuentes y calcula destinos de mezcla/Groove.
+        // Todo desde el snapshot POD; ni un lock ni una asignación en RT.
+        let global_ticks = self.engine.global_ticks() as u32;
+        self.mod_rt.eval_block(&audio, frames, self.sample_rate as f32, global_ticks);
+        let mod_mix = self.mod_rt.mix(&audio);
+
         // Caja: recoge parámetros del kit una vez por bloque.
         self.caja_engine.begin_block(&self.caja_kit, &self.caja_host);
 
         for t in 0..n {
             let ta = &audio.tracks[t];
             let audible = !ta.mute && (!audio.any_solo || ta.solo);
-            let ang = (ta.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
-            self.gains[t] = (ang.cos() * ta.volume, ang.sin() * ta.volume, audible);
+            let pan = mod_mix.pan[t].clamp(-1.0, 1.0);
+            let vol = mod_mix.volume[t].clamp(0.0, 1.0);
+            let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            self.gains[t] = (ang.cos() * vol, ang.sin() * vol, audible);
             self.eq.bands[t].update(EqParams {
                 sr: self.sample_rate as f32,
                 low: ta.eq_low, mid: ta.eq_mid, high: ta.eq_high,
@@ -632,6 +683,11 @@ impl Renderer {
             #[cfg(not(any(feature = "clap", feature = "vst3")))]
             let _ = (t, norm, dev, msg);
         }
+
+        // Modulación de parámetros: offsets sobre la base de cada plugin.
+        let mut mod_params = crate::modulation_rt::ModParamAccum::default();
+        self.mod_rt.collect_param_offsets(&audio, &mut mod_params);
+        self.apply_mod_params(&audio, &mod_params);
 
         // Al parar el transporte: soltar notas, volver a 1.1 y resetear el
         // scheduler de Groove Machine. Así el siguiente Play arranca el
@@ -1256,9 +1312,9 @@ impl Renderer {
             self.caja_trig_count = 0;
 
             // ── FX globales del bus Groove (PITCH / MOD / PERFORM) ──
-            let fx_pitch = audio.groove_fx_pitch.clamp(0.0, 1.0);
-            let fx_filter = audio.groove_fx_filter.clamp(0.0, 1.0);
-            let fx_perform = audio.groove_fx_perform.clamp(0.0, 1.0);
+            let fx_pitch = mod_mix.groove_fx_pitch.clamp(0.0, 1.0);
+            let fx_filter = mod_mix.groove_fx_filter.clamp(0.0, 1.0);
+            let fx_perform = mod_mix.groove_fx_perform.clamp(0.0, 1.0);
             let sr = self.sample_rate.max(1) as f32;
 
             // PITCH: 0.5 = neutro. <0.5 = tape stop hacia 0; >0.5 = varispeed up.
@@ -1396,8 +1452,8 @@ impl Renderer {
                 if pk > self.peaks[t] { self.peaks[t] = pk; }
             }
             // El Groove tiene su propio master; el master general se aplica después a todo.
-            let gl = self.caja_buf[0][f] * audio.groove_master;
-            let gr = self.caja_buf[1][f] * audio.groove_master;
+            let gl = self.caja_buf[0][f] * mod_mix.groove_master;
+            let gr = self.caja_buf[1][f] * mod_mix.groove_master;
             ml += gl;
             mr += gr;
             let gp = gl.abs().max(gr.abs());
@@ -1930,6 +1986,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         events: Vec::with_capacity(256),
         midi_out: MidiOut::new(),
         gains: [(0.0, 0.0, false); MAX_TRACKS],
+        mod_rt: crate::modulation_rt::ModRuntime::default(),
         peaks: [0.0; MAX_TRACKS + 1],
         groove_peak: 0.0,
         was_playing: false,

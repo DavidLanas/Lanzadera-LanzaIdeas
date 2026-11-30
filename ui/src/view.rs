@@ -2330,10 +2330,25 @@ impl SessionView {
                 };
                 (c.device, label, c.active_page, c.pages.clone(), c.params.clone())
             }).collect::<Vec<_>>();
-            (active, containers)
+            use lanzadera_core::modulation::ModTarget;
+            let mut mod_params = Vec::new();
+            let mut mod_macros = Vec::new();
+            for r in &tr.modulation.routings {
+                if !r.enabled || r.amount == 0.0 { continue; }
+                match &r.target {
+                    ModTarget::Param(p) => mod_params.push((p.device, p.param_id.clone())),
+                    ModTarget::Macro { device, page, slot, .. } => {
+                        if *page == tr.remote_controls.containers.iter()
+                            .find(|c| c.device == *device).map(|c| c.active_page).unwrap_or(0)
+                        { mod_macros.push((*device, *slot)); }
+                    }
+                    _ => {}
+                }
+            }
+            (active, containers, mod_params, mod_macros)
         };
 
-        let (active_device, containers) = snapshot;
+        let (active_device, containers, mod_params, mod_macros) = snapshot;
         if containers.is_empty() {
             ui.label(egui::RichText::new("No hay dispositivos en esta pista. Carga instrumento/FX o sincroniza.").size(11.0).color(T.text_dim));
             return;
@@ -2398,7 +2413,9 @@ impl SessionView {
                                 name: macro_name.clone(),
                             });
                         }
-                        if widgets::knob(ui, &mut value, 0.0, 1.0, 0.5, &format!("M{}", slot + 1)) {
+                        let modded = mod_macros.iter().any(|(d, s)| *d == active_device && *s == slot);
+                        let knob_label = if modded { format!("∼M{}", slot + 1) } else { format!("M{}", slot + 1) };
+                        if widgets::knob(ui, &mut value, 0.0, 1.0, 0.5, &knob_label) {
                             shared.queue_remote_cmd(RemoteCmd::SetMacroValue { track, device: active_device, page: page_idx, slot, value });
                         }
                         ui.label(egui::RichText::new(format!("{:.0}%", value * 100.0)).size(9.0).color(T.text_dim).monospace());
@@ -2419,12 +2436,15 @@ impl SessionView {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
                         for (pid, pname, pval) in row {
-                            let label = if pname.trim().is_empty() { trunc(pid, 10) } else { trunc(pname, 10) };
+                            let modded = mod_params.iter().any(|(d, id)| *d == active_device && id == pid);
+                            let base_label = if pname.trim().is_empty() { trunc(pid, 10) } else { trunc(pname, 10) };
+                            let label = if modded { format!("∼{}", base_label) } else { base_label };
                             let mut v = (*pval).clamp(0.0, 1.0);
                             ui.vertical(|ui| {
                                 ui.set_width(64.0);
                                 let changed = widgets::knob(ui, &mut v, 0.0, 1.0, 0.5, &label);
-                                ui.label(egui::RichText::new(format!("{:.0}%", v * 100.0)).size(9.0).color(T.text_dim).monospace());
+                                ui.label(egui::RichText::new(format!("{:.0}%", v * 100.0)).size(9.0).color(T.text_dim).monospace())
+                                    .on_hover_text(if modded { "Valor base; la modulación se suma en tiempo real" } else { "" });
                                 ui.menu_button("Map ▾", |ui| {
                                     ui.label(egui::RichText::new("Mapear a Macro").size(9.0).color(T.text_dim));
                                     for m in 0..REMOTE_SLOTS_PER_PAGE {
@@ -2496,25 +2516,28 @@ impl SessionView {
         };
         use lanzadera_core::remote::{DeviceRef, ParamTarget};
 
-        let (track, track_name, patch, params, active_device, page_idx, macro_names) = {
+        // (device, nombre visible, catálogo de parámetros, nombres de macros por página)
+        let (track, track_name, patch, devices) = {
             let st = shared.state.lock().unwrap();
             let t = st.selected_track.min(st.tracks.len().saturating_sub(1));
             let Some(tr) = st.tracks.get(t) else { return; };
             let name = if tr.name.trim().is_empty() { format!("Pista {}", t + 1) } else { tr.name.clone() };
             let patch = tr.modulation.clone();
-            let dev = tr.remote_controls.active_device
-                .or_else(|| tr.remote_controls.containers.first().map(|c| c.device))
-                .unwrap_or(DeviceRef::Instrument);
-            let container = tr.remote_controls.container_ref(dev);
-            let params = container.map(|c| c.params.clone()).unwrap_or_else(|| tr.plugin_params.clone());
-            let page_idx = container.map(|c| c.active_page).unwrap_or(0);
-            let macro_names = container
-                .and_then(|c| c.pages.get(page_idx))
-                .map(|p| p.slots.iter().enumerate().map(|(i, s)| {
+            let mut devices = tr.remote_controls.containers.iter().map(|c| {
+                let label = match c.device {
+                    DeviceRef::Instrument => "Instrumento".to_string(),
+                    DeviceRef::NoteFx { slot_uid } => format!("Note FX · {}", slot_uid),
+                    DeviceRef::Fx { slot_uid } => format!("FX · {}", slot_uid),
+                };
+                let pages = c.pages.iter().map(|p| p.slots.iter().enumerate().map(|(i, s)| {
                     if s.name.trim().is_empty() { format!("Macro {}", i + 1) } else { s.name.clone() }
-                }).collect::<Vec<_>>())
-                .unwrap_or_default();
-            (t, name, patch, params, dev, page_idx, macro_names)
+                }).collect::<Vec<_>>()).collect::<Vec<_>>();
+                (c.device, label, c.params.clone(), pages)
+            }).collect::<Vec<_>>();
+            if devices.is_empty() {
+                devices.push((DeviceRef::Instrument, "Instrumento".to_string(), tr.plugin_params.clone(), Vec::new()));
+            }
+            (t, name, patch, devices)
         };
 
         ui.horizontal(|ui| {
@@ -2539,13 +2562,20 @@ impl SessionView {
         let target_label = |target: &ModTarget| -> String {
             match target {
                 ModTarget::Param(p) => {
-                    let label = params.iter().find(|(id, _, _)| id == &p.param_id)
+                    let found = devices.iter().find_map(|(_, _, ps, _)| ps.iter().find(|(id, _, _)| id == &p.param_id));
+                    let label = found
                         .map(|(_, name, _)| if name.trim().is_empty() { p.param_id.clone() } else { name.clone() })
                         .unwrap_or_else(|| p.param_id.clone());
                     format!("Param · {}", trunc(&label, 22))
                 }
-                ModTarget::Macro { slot, .. } => format!("Macro {} · {}", slot + 1,
-                    macro_names.get(*slot).cloned().unwrap_or_else(|| format!("Macro {}", slot + 1))),
+                ModTarget::Macro { device, page, slot, .. } => {
+                    let name = devices.iter().find(|(d, _, _, _)| d == device)
+                        .and_then(|(_, _, _, pages)| pages.get(*page))
+                        .and_then(|names| names.get(*slot))
+                        .cloned()
+                        .unwrap_or_else(|| format!("Macro {}", slot + 1));
+                    format!("Macro {} · {}", slot + 1, trunc(&name, 16))
+                }
                 ModTarget::Mixer { control, .. } => match control {
                     MixerModTarget::Volume => "Mixer · Volumen".into(),
                     MixerModTarget::Pan => "Mixer · Pan".into(),
@@ -2610,29 +2640,31 @@ impl SessionView {
 
                     ui.add_space(3.0);
                     ui.menu_button("Map ▾ a destino", |ui| {
-                        ui.label(egui::RichText::new("Parámetros de plugin").size(9.0).color(T.text_dim));
-                        for (pid, pname, _) in params.iter().take(32) {
-                            let label = if pname.trim().is_empty() { pid.clone() } else { pname.clone() };
-                            if ui.button(trunc(&label, 24)).clicked() {
-                                shared.queue_mod_cmd(ModCmd::AddOrUpdateRouting { track, routing: ModRouting::new(
-                                    src.id,
-                                    ModTarget::Param(ParamTarget { device: active_device, param_id: pid.clone() }),
-                                ) });
-                                ui.close_menu();
+                        for (dev, dev_label, ps, pages) in &devices {
+                            ui.label(egui::RichText::new(dev_label).size(10.0).strong().color(T.accent));
+                            for (pid, pname, _) in ps.iter().take(24) {
+                                let label = if pname.trim().is_empty() { pid.clone() } else { pname.clone() };
+                                if ui.button(format!("Param · {}", trunc(&label, 22))).clicked() {
+                                    shared.queue_mod_cmd(ModCmd::AddOrUpdateRouting { track, routing: ModRouting::new(
+                                        src.id,
+                                        ModTarget::Param(ParamTarget { device: *dev, param_id: pid.clone() }),
+                                    ) });
+                                    ui.close_menu();
+                                }
                             }
-                        }
-                        ui.separator();
-                        ui.label(egui::RichText::new("Macros").size(9.0).color(T.text_dim));
-                        for slot in 0..macro_names.len().min(8) {
-                            if ui.button(format!("Macro {} · {}", slot + 1, trunc(&macro_names[slot], 14))).clicked() {
-                                shared.queue_mod_cmd(ModCmd::AddOrUpdateRouting { track, routing: ModRouting::new(
-                                    src.id,
-                                    ModTarget::Macro { track, device: active_device, page: page_idx, slot },
-                                ) });
-                                ui.close_menu();
+                            for (page_idx, names) in pages.iter().take(2).enumerate() {
+                                for (slot, name) in names.iter().take(8).enumerate() {
+                                    if ui.button(format!("M{} · {} (p{})", slot + 1, trunc(name, 14), page_idx + 1)).clicked() {
+                                        shared.queue_mod_cmd(ModCmd::AddOrUpdateRouting { track, routing: ModRouting::new(
+                                            src.id,
+                                            ModTarget::Macro { track, device: *dev, page: page_idx, slot },
+                                        ) });
+                                        ui.close_menu();
+                                    }
+                                }
                             }
+                            ui.separator();
                         }
-                        ui.separator();
                         ui.label(egui::RichText::new("Mixer / Groove").size(9.0).color(T.text_dim));
                         let extra: Vec<ModTarget> = vec![
                             ModTarget::Mixer { track, control: MixerModTarget::Volume },

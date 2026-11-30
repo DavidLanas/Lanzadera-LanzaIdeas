@@ -25,7 +25,7 @@ pub use session::{SessionState, FORMAT_VERSION};
 pub use audio_state::{ClipAudioRef, ClipMeta, SessionAudio, TrackAudio};
 pub use control::{ControlCmd, SCENE_CURSOR, TRACK_CURSOR};
 pub use remote::{DeviceRef, DeviceRemoteControls, MacroMapping, MacroSlot, MidiLearnBinding, ParamTarget, RemoteCmd, RemoteControlPage, RemoteParamUpdate};
-pub use modulation::{ModCmd, ModCurve, ModPatch, ModRouting, ModSource, ModSourceKind, ModSourceParams, ModTarget, ModWave, MixerModTarget, GrooveModTarget};
+pub use modulation::{compile_mod_snapshot, compile_patch_rt, compile_track_patch_rt, GrooveModTarget, ModCmd, ModCurve, ModMacroRt, ModParamBaseRt, ModPatch, ModRouting, ModSnapshotRt, ModSource, ModSourceKind, ModSourceParams, ModTarget, ModWave, MixerModTarget};
 pub use schedule::TripleBuffer;
 pub use spsc::Spsc;
 
