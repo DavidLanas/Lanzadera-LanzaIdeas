@@ -26,7 +26,7 @@ pub enum BrowserTarget { Instrument, NoteFx, Fx }
 pub enum BrowserTab { Files, Instruments, NoteFx, Fx }
 /// Pestañas de la ventana Mixer.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum MixerWindowTab { Mixer, Device }
+pub enum MixerWindowTab { Mixer, Device, Mod }
 /// Pestañas de la ventana de Preferencias.
 #[derive(Clone, Copy, PartialEq)]
 pub enum PrefsTab { Plugins, Midi, Audio, Apariencia }
@@ -465,13 +465,19 @@ impl SessionView {
             self.windows.mixer_visible = true;
             self.mixer_tab = match self.mixer_tab {
                 MixerWindowTab::Mixer => MixerWindowTab::Device,
-                MixerWindowTab::Device => MixerWindowTab::Mixer,
+                MixerWindowTab::Device => MixerWindowTab::Mod,
+                MixerWindowTab::Mod => MixerWindowTab::Mixer,
             };
         }
         if shared.plugin_gui_toggle.swap(false, std::sync::atomic::Ordering::Relaxed) {
             let t = shared.state.lock().unwrap().selected_track;
             lanzadera_engine::clap_gui::request_toggle(t);
         }
+
+        // Comandos de modulación: se aplican cada frame, aunque la pestaña MOD
+        // no esté abierta, para que el snapshot de audio se publique en cuanto
+        // se cambia cualquier fuente/ruta.
+        shared.drain_mod_cmds();
 
         // ── 4B.2: refrescar el snapshot de Groove Machine solo si cambió ──
         // ── 1.4C.3: celda seleccionada y compás pedidos por el MK3 ──
@@ -2479,6 +2485,211 @@ impl SessionView {
         });
 
         shared.drain_remote_cmds();
+    }
+
+    /// Pestaña MOD: fuentes + rutas de modulación de la pista seleccionada.
+    /// El modelo ya es persistente; el evaluador RT se conecta en M2.
+    fn mixer_mod_tab(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
+        use lanzadera_core::modulation::{
+            GrooveModTarget, MixerModTarget, ModCmd, ModCurve, ModRouting, ModSourceKind,
+            ModTarget, ModWave,
+        };
+        use lanzadera_core::remote::{DeviceRef, ParamTarget};
+
+        let (track, track_name, patch, params, active_device, page_idx, macro_names) = {
+            let st = shared.state.lock().unwrap();
+            let t = st.selected_track.min(st.tracks.len().saturating_sub(1));
+            let Some(tr) = st.tracks.get(t) else { return; };
+            let name = if tr.name.trim().is_empty() { format!("Pista {}", t + 1) } else { tr.name.clone() };
+            let patch = tr.modulation.clone();
+            let dev = tr.remote_controls.active_device
+                .or_else(|| tr.remote_controls.containers.first().map(|c| c.device))
+                .unwrap_or(DeviceRef::Instrument);
+            let container = tr.remote_controls.container_ref(dev);
+            let params = container.map(|c| c.params.clone()).unwrap_or_else(|| tr.plugin_params.clone());
+            let page_idx = container.map(|c| c.active_page).unwrap_or(0);
+            let macro_names = container
+                .and_then(|c| c.pages.get(page_idx))
+                .map(|p| p.slots.iter().enumerate().map(|(i, s)| {
+                    if s.name.trim().is_empty() { format!("Macro {}", i + 1) } else { s.name.clone() }
+                }).collect::<Vec<_>>())
+                .unwrap_or_default();
+            (t, name, patch, params, dev, page_idx, macro_names)
+        };
+
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("MOD").size(11.0).strong().color(T.accent_gold));
+            ui.label(egui::RichText::new(format!("· {}", track_name)).size(10.0).color(T.text_dim));
+            ui.separator();
+            let mut queued: Option<ModCmd> = None;
+            ui.menu_button("+ Añadir modulador", |ui| {
+                if ui.button("LFO").clicked() {
+                    queued = Some(ModCmd::AddSource { track, kind: ModSourceKind::Lfo });
+                    ui.close_menu();
+                }
+                if ui.button("Random / S&H").clicked() {
+                    queued = Some(ModCmd::AddSource { track, kind: ModSourceKind::RandomHold });
+                    ui.close_menu();
+                }
+            });
+            if let Some(cmd) = queued { shared.queue_mod_cmd(cmd); }
+        });
+        ui.add_space(4.0);
+
+        let target_label = |target: &ModTarget| -> String {
+            match target {
+                ModTarget::Param(p) => {
+                    let label = params.iter().find(|(id, _, _)| id == &p.param_id)
+                        .map(|(_, name, _)| if name.trim().is_empty() { p.param_id.clone() } else { name.clone() })
+                        .unwrap_or_else(|| p.param_id.clone());
+                    format!("Param · {}", trunc(&label, 22))
+                }
+                ModTarget::Macro { slot, .. } => format!("Macro {} · {}", slot + 1,
+                    macro_names.get(*slot).cloned().unwrap_or_else(|| format!("Macro {}", slot + 1))),
+                ModTarget::Mixer { control, .. } => match control {
+                    MixerModTarget::Volume => "Mixer · Volumen".into(),
+                    MixerModTarget::Pan => "Mixer · Pan".into(),
+                    MixerModTarget::Send(s) => format!("Mixer · Send {}", s + 1),
+                },
+                ModTarget::Groove(g) => format!("Groove · {}", match g {
+                    GrooveModTarget::Master => "Master",
+                    GrooveModTarget::FxPitch => "FX Pitch",
+                    GrooveModTarget::FxFilter => "FX Filter",
+                    GrooveModTarget::FxPerform => "FX Perform",
+                }),
+            }
+        };
+
+        egui::ScrollArea::vertical().id_source(("mixer_mod_tab", track)).show(ui, |ui| {
+            if patch.sources.is_empty() {
+                ui.label(egui::RichText::new("Sin fuentes. Añade un LFO o Random para empezar.")
+                    .size(11.0).color(T.text_dim));
+                return;
+            }
+
+            for src in &patch.sources {
+                let header = if src.name.trim().is_empty() { src.kind.label().to_string() } else { src.name.clone() };
+                ui.collapsing(format!("{} · {}", header, src.kind.label()), |ui| {
+                    ui.horizontal(|ui| {
+                        let mut enabled = src.enabled;
+                        if ui.checkbox(&mut enabled, "Activa").changed() {
+                            shared.queue_mod_cmd(ModCmd::SetSourceEnabled { track, id: src.id, enabled });
+                        }
+                        if ui.small_button("🗑 Quitar").clicked() {
+                            shared.queue_mod_cmd(ModCmd::RemoveSource { track, id: src.id });
+                        }
+                    });
+
+                    let mut p = src.params;
+                    let mut p_changed = false;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+                        p_changed |= widgets::knob(ui, &mut p.depth, 0.0, 1.0, 1.0, "Depth");
+                        p_changed |= widgets::knob(ui, &mut p.phase, 0.0, 1.0, 0.0, "Phase");
+                        p_changed |= widgets::knob(ui, &mut p.rate, 0.01, 20.0, 0.5, "Rate");
+                        p_changed |= widgets::knob(ui, &mut p.bars, 0.25, 16.0, 1.0, "Bars");
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let mut bipolar = p.bipolar;
+                        if ui.checkbox(&mut bipolar, "Bipolar").changed() { p.bipolar = bipolar; p_changed = true; }
+                        let mut sync = p.sync;
+                        if ui.checkbox(&mut sync, "Sync BPM").changed() { p.sync = sync; p_changed = true; }
+                        egui::ComboBox::from_label("Forma")
+                            .selected_text(format!("{:?}", p.wave))
+                            .show_ui(ui, |ui| {
+                                for w in [ModWave::Sine, ModWave::Triangle, ModWave::Saw, ModWave::Square, ModWave::Random] {
+                                    if ui.selectable_label(p.wave == w, format!("{:?}", w)).clicked() {
+                                        p.wave = w; p_changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    if p_changed {
+                        shared.queue_mod_cmd(ModCmd::SetSourceParams { track, id: src.id, params: p });
+                    }
+
+                    ui.add_space(3.0);
+                    ui.menu_button("Map ▾ a destino", |ui| {
+                        ui.label(egui::RichText::new("Parámetros de plugin").size(9.0).color(T.text_dim));
+                        for (pid, pname, _) in params.iter().take(32) {
+                            let label = if pname.trim().is_empty() { pid.clone() } else { pname.clone() };
+                            if ui.button(trunc(&label, 24)).clicked() {
+                                shared.queue_mod_cmd(ModCmd::AddOrUpdateRouting { track, routing: ModRouting::new(
+                                    src.id,
+                                    ModTarget::Param(ParamTarget { device: active_device, param_id: pid.clone() }),
+                                ) });
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        ui.label(egui::RichText::new("Macros").size(9.0).color(T.text_dim));
+                        for slot in 0..macro_names.len().min(8) {
+                            if ui.button(format!("Macro {} · {}", slot + 1, trunc(&macro_names[slot], 14))).clicked() {
+                                shared.queue_mod_cmd(ModCmd::AddOrUpdateRouting { track, routing: ModRouting::new(
+                                    src.id,
+                                    ModTarget::Macro { track, device: active_device, page: page_idx, slot },
+                                ) });
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        ui.label(egui::RichText::new("Mixer / Groove").size(9.0).color(T.text_dim));
+                        let extra: Vec<ModTarget> = vec![
+                            ModTarget::Mixer { track, control: MixerModTarget::Volume },
+                            ModTarget::Mixer { track, control: MixerModTarget::Pan },
+                            ModTarget::Mixer { track, control: MixerModTarget::Send(0) },
+                            ModTarget::Mixer { track, control: MixerModTarget::Send(1) },
+                            ModTarget::Groove(GrooveModTarget::Master),
+                            ModTarget::Groove(GrooveModTarget::FxPitch),
+                            ModTarget::Groove(GrooveModTarget::FxFilter),
+                            ModTarget::Groove(GrooveModTarget::FxPerform),
+                        ];
+                        for target in extra {
+                            let label = target_label(&target);
+                            if ui.button(label).clicked() {
+                                shared.queue_mod_cmd(ModCmd::AddOrUpdateRouting { track, routing: ModRouting::new(src.id, target) });
+                                ui.close_menu();
+                            }
+                        }
+                    });
+
+                    let routings = patch.routings.iter().filter(|r| r.source_id == src.id).collect::<Vec<_>>();
+                    if routings.is_empty() {
+                        ui.label(egui::RichText::new("Sin destinos asignados.").size(9.0).color(T.text_dim));
+                    }
+                    for r in routings {
+                        ui.horizontal_wrapped(|ui| {
+                            let mut enabled = r.enabled;
+                            if ui.checkbox(&mut enabled, "").changed() {
+                                shared.queue_mod_cmd(ModCmd::SetRoutingEnabled { track, id: r.id, enabled });
+                            }
+                            ui.label(egui::RichText::new(target_label(&r.target)).size(9.0).color(T.text_bright));
+
+                            let mut amount = r.amount;
+                            if widgets::knob(ui, &mut amount, -1.0, 1.0, 1.0, "Amount") {
+                                shared.queue_mod_cmd(ModCmd::SetRoutingAmount { track, id: r.id, amount });
+                            }
+                            let mut curve = r.curve;
+                            egui::ComboBox::from_label("Curva")
+                                .selected_text(format!("{:?}", curve))
+                                .show_ui(ui, |ui| {
+                                    for c in [ModCurve::Linear, ModCurve::Positive, ModCurve::Negative, ModCurve::Absolute, ModCurve::Exponential, ModCurve::Logarithmic] {
+                                        if ui.selectable_label(curve == c, format!("{:?}", c)).clicked() {
+                                            curve = c;
+                                            shared.queue_mod_cmd(ModCmd::SetRoutingCurve { track, id: r.id, curve: c });
+                                        }
+                                    }
+                                });
+                            if ui.small_button("✕").clicked() {
+                                shared.queue_mod_cmd(ModCmd::RemoveRouting { track, id: r.id });
+                            }
+                        });
+                    }
+                });
+                ui.add_space(3.0);
+            }
+        });
+
     }
 
     fn strip(&mut self, ui: &mut egui::Ui, shared: &SessionShared, track: Option<usize>,
@@ -5871,11 +6082,13 @@ impl SessionView {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.mixer_tab, MixerWindowTab::Mixer, "Mixer");
                 ui.selectable_value(&mut self.mixer_tab, MixerWindowTab::Device, "DEVICE");
+                ui.selectable_value(&mut self.mixer_tab, MixerWindowTab::Mod, "MOD");
             });
             ui.separator();
             match self.mixer_tab {
                 MixerWindowTab::Mixer => self.mixer(ui, shared, audio_on),
                 MixerWindowTab::Device => self.mixer_device_tab(ui, shared),
+                MixerWindowTab::Mod => self.mixer_mod_tab(ui, shared),
             }
         });
         if resp.is_some() {

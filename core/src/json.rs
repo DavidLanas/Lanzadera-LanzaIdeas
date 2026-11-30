@@ -78,6 +78,19 @@ mod tests {
     }
 
     #[test]
+    fn proyecto_antiguo_carga_parche_modulacion_vacio() {
+        let mut v = default_json_value();
+        if let Some(tracks) = v["tracks"].as_array_mut() {
+            for tr in tracks {
+                if let Some(obj) = tr.as_object_mut() { obj.remove("modulation"); }
+            }
+        }
+        let s = SessionState::from_json(&v.to_string()).unwrap();
+        assert!(s.tracks.iter().all(|tr| tr.modulation.sources.is_empty()));
+        assert!(s.tracks.iter().all(|tr| tr.modulation.routings.is_empty()));
+    }
+
+    #[test]
     fn migra_clip_probability_a_notas() {
         let mut st = SessionState::default();
         st.tracks[0].clips[0] = Some(crate::Clip::default());

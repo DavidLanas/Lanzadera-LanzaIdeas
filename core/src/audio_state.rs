@@ -5,6 +5,7 @@
 //! Extensión de Fase 1: tabla ClipMeta (quantize/launch/follow/probability por
 //! clip) para que el ClipEngine no necesite tocar SessionState ni hacer lock.
 use crate::{ClipState, FollowAction, LaunchMode, Quantize, SessionState, MAX_SCENES, MAX_TRACKS, TICKS_PER_BAR};
+use crate::modulation::{compile_patch_rt, ModPatchRt};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ClipAudioRef {
@@ -102,6 +103,8 @@ pub struct SessionAudio {
     pub rec_track: u8,
     pub rec_scene: u8,
     pub rec_loop_ticks: u32,
+    /// Parches de modulación compilados por pista (POD, sin locks).
+    pub mod_patches: [ModPatchRt; MAX_TRACKS],
     /// Rejilla de la grabación en ticks (0 = Immediate).
     pub rec_q_ticks: u32,
     /// Overdub en grabación: true = loop fijo; false = grabación libre (el largo lo decide el músico).
@@ -120,6 +123,7 @@ impl Default for SessionAudio {
             tempo: 120.0, playing: false, master_volume: 0.8, groove_master: 1.0,
             groove_fx_pitch: 0.5, groove_fx_filter: 0.5, groove_fx_perform: 0.0,
             rec_seq: 0,
+            mod_patches: [ModPatchRt::default(); MAX_TRACKS],
             quantize: Quantize::One, fill_mode: false, metronome: false,
             metronome_mode: 0, metronome_subdiv: 1,
             recording: false, rec_track: 0, rec_scene: 0, rec_loop_ticks: 3840,
@@ -181,6 +185,15 @@ impl SessionAudio {
                 hpf_on: tr.hpf_on, lpf_on: tr.lpf_on, hpf_hz: tr.hpf_hz, lpf_hz: tr.lpf_hz,
                 sends: tr.sends, mono: tr.mono, input_ch: tr.input_channel, arm: tr.arm, active_clip: active,
             };
+            // Compila el parche de modulación a POD. Usa el catálogo del device
+            // activo si tiene parámetros; si no, el catálogo heredado del track.
+            let params: &[(String, String, f32)] = tr.remote_controls.active_device
+                .and_then(|d| tr.remote_controls.container_ref(d))
+                .map(|c| c.params.as_slice())
+                .filter(|p| !p.is_empty())
+                .unwrap_or(tr.plugin_params.as_slice());
+            out.mod_patches[ti] = compile_patch_rt(&tr.modulation, params);
+
             out.any_solo |= tr.solo;
         }
         out

@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use crate::{Clip, MAX_SCENES};
 use crate::remote::DeviceRemoteControls;
+use crate::modulation::ModPatch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackKind { Instrument, Audio, Return, Master }
@@ -118,6 +119,9 @@ pub struct Track {
     /// Remote controls / macro pages por dispositivo de esta pista.
     #[serde(default)]
     pub remote_controls: DeviceRemoteControls,
+    /// Parche de modulación de esta pista (fuentes + rutas).
+    #[serde(default)]
+    pub modulation: ModPatch,
     /// Suma L+R en ambos lados (para una entrada mono grabada en un solo canal).
     #[serde(default)]
     pub mono: bool,
@@ -167,6 +171,7 @@ impl Default for Track {
             note_fx_chain: Vec::new(),
             fx_chain: Vec::new(),
             remote_controls: DeviceRemoteControls::default(),
+            modulation: ModPatch::default(),
             mono: false,
             input_channel: 0,
         }

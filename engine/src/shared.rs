@@ -11,6 +11,7 @@ use arc_swap::ArcSwapOption;
 use lanzadera_core::audio_state::SessionAudio;
 use lanzadera_core::control::ControlCmd;
 use lanzadera_core::remote::{DeviceRef, RemoteCmd, RemoteParamUpdate};
+use lanzadera_core::modulation::ModCmd;
 use lanzadera_core::{Clip, ClipState, SessionState, Spsc, TripleBuffer, MAX_SCENES, MAX_TRACKS};
 use crate::param_queue::{ParamDevKind, ParamMsg, ParamQueue};
 use crate::midi::MidiNoteData;
@@ -72,6 +73,8 @@ pub struct SessionShared {
     pub load_queue: Arc<Mutex<VecDeque<LoadRequest>>>,
     /// Comandos estructurales de remote controls/macros (no RT).
     pub remote_queue: Mutex<VecDeque<RemoteCmd>>,
+    /// Comandos estructurales de modulación (no RT).
+    pub mod_queue: Mutex<VecDeque<ModCmd>>,
     /// Cambios de parámetros por ID nativo hacia el callback de audio.
     pub param_rx: ParamQueue,
     /// MIDI learn armado: (track, device, page, slot). El siguiente DeviceParam lo captura.
@@ -192,6 +195,7 @@ impl SessionShared {
             rt: Arc::new(RtStore::new()),
             load_queue: Arc::new(Mutex::new(VecDeque::new())),
             remote_queue: Mutex::new(VecDeque::new()),
+            mod_queue: Mutex::new(VecDeque::new()),
             param_rx: ParamQueue::default(),
             remote_learn: Mutex::new(None),
             loader_stop: AtomicBool::new(false),
@@ -1303,6 +1307,24 @@ impl SessionShared {
         if let Ok(mut q) = self.remote_queue.lock() { q.push_back(cmd); }
     }
 
+    /// Encola un comando de modulación (aplicar desde UI/control thread).
+    pub fn queue_mod_cmd(&self, cmd: ModCmd) {
+        if let Ok(mut q) = self.mod_queue.lock() { q.push_back(cmd); }
+    }
+
+    /// Aplica comandos de modulación pendientes. Publica el snapshot de audio
+    /// con el parche compilado; el motor solo lo lee, nunca escribe aquí.
+    pub fn drain_mod_cmds(&self) {
+        let cmds: Vec<ModCmd> = {
+            let Ok(mut q) = self.mod_queue.lock() else { return; };
+            q.drain(..).collect()
+        };
+        if cmds.is_empty() { return; }
+        self.edit(|st| {
+            for cmd in cmds { st.apply_mod_cmd(cmd); }
+        });
+    }
+
     /// Aplica comandos remotos pendientes y encola updates de parámetros al audio.
     pub fn drain_remote_cmds(&self) {
         let cmds: Vec<RemoteCmd> = {
@@ -1352,6 +1374,7 @@ impl SessionShared {
                     dev_kind: ParamDevKind::NoteFx as u8,
                     slot: slot.min(255) as u8,
                     _pad: 0,
+                    slot_uid: *slot_uid,
                     param_id: pid,
                     value_bits: value.to_bits(),
                 });
@@ -1371,6 +1394,7 @@ impl SessionShared {
                     dev_kind: ParamDevKind::Fx as u8,
                     slot: slot.min(255) as u8,
                     _pad: 0,
+                    slot_uid: *slot_uid,
                     param_id: pid,
                     value_bits: value.to_bits(),
                 });

@@ -434,9 +434,9 @@ struct Renderer {
 #[allow(dead_code)]
 enum FxInst {
     #[cfg(feature = "clap")]
-    Clap(Processor),
+    Clap { proc: Processor, uid: u64 },
     #[cfg(feature = "vst3")]
-    Vst3(vst3_slot::Vst3Slot),
+    Vst3 { slot: vst3_slot::Vst3Slot, uid: u64 },
 }
 
 #[cfg(feature = "clap")]
@@ -452,9 +452,9 @@ impl Drop for Renderer {
             for chain in self.fx_chains.iter_mut() {
                 for fx in chain.drain(..) {
                     match fx {
-                        FxInst::Clap(p) => { let _ = tx.send(p.into_stopped()); }
+                        FxInst::Clap { proc, .. } => { let _ = tx.send(proc.into_stopped()); }
                         #[cfg(feature = "vst3")]
-                        FxInst::Vst3(_) => {}
+                        FxInst::Vst3 { .. } => {}
                     }
                 }
             }
@@ -584,13 +584,54 @@ impl Renderer {
         #[cfg(feature = "clap")]
         for t in 0..n { self.pev[t].clear(); }
 
-        // ── Cambios de parámetros del plugin (Fase 3G) ──
-        // TODO 3H: enviar cambios de parámetros al plugin. La API de
-        // clack-extensions::params::host no está disponible públicamente
-        // en la versión 0.2.0 (módulo privado). Por ahora los parámetros
-        // se muestran en la UI pero no se envían al plugin.
-        // La implementación correcta requiere callbacks asíncronos del
-        // plugin que se agregarán en Fase 3H.
+        // ── Cambios de parámetros por ID nativo (remote controls / Fase M) ──
+        // La cola ParamMsg viene de UI/control; se drena una vez por bloque en
+        // arrays fijos (sin alloc). CLAP recibe eventos ParamValue; VST3 toma
+        // el valor normalizado justo antes de process(). Solo loads atómicos.
+        let mut pending_params: [Option<crate::param_queue::ParamMsg>; 64] = [None; 64];
+        let mut pending_n = 0usize;
+        while pending_n < pending_params.len() {
+            let Some(msg) = shared.param_rx.pop() else { break };
+            pending_params[pending_n] = Some(msg);
+            pending_n += 1;
+        }
+        for msg in pending_params.iter().take(pending_n).flatten() {
+            let t = msg.track as usize;
+            if t >= n { continue; }
+            let norm = f32::from_bits(msg.value_bits).clamp(0.0, 1.0);
+            let dev = msg.dev_kind;
+            #[cfg(feature = "vst3")]
+            {
+                if dev == crate::param_queue::ParamDevKind::Instrument as u8 {
+                    if let Some(slot) = self.vst3_plugins[t].as_mut() {
+                        let _ = vst3_slot::set_param_normalized(slot, msg.param_id, norm);
+                    }
+                } else if dev == crate::param_queue::ParamDevKind::Fx as u8 {
+                    for inst in &mut self.fx_chains[t] {
+                        if let FxInst::Vst3 { slot, uid } = inst {
+                            if *uid == msg.slot_uid {
+                                let _ = vst3_slot::set_param_normalized(slot, msg.param_id, norm);
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(feature = "clap")]
+            {
+                let translated = if dev == crate::param_queue::ParamDevKind::Instrument as u8 {
+                    crate::clap_params::param_plain_by_id(t, msg.param_id, norm)
+                } else {
+                    crate::clap_params::param_plain_by_id_chain(
+                        t, dev, msg.slot as usize, msg.param_id, norm,
+                    )
+                };
+                if let Some((id, plain)) = translated {
+                    self.pev[t].param(0, id, plain);
+                }
+            }
+            #[cfg(not(any(feature = "clap", feature = "vst3")))]
+            let _ = (t, norm, dev, msg);
+        }
 
         // Al parar el transporte: soltar notas, volver a 1.1 y resetear el
         // scheduler de Groove Machine. Así el siguiente Play arranca el
@@ -1090,7 +1131,7 @@ impl Renderer {
             for ci in 0..self.fx_chains[t].len() {
                 match &mut self.fx_chains[t][ci] {
                     #[cfg(feature = "vst3")]
-                    FxInst::Vst3(slot) => {
+                    FxInst::Vst3 { slot, .. } => {
                         if !vst3_slot::process(slot, &[], frames, &self.bufs[t][0][..frames], &self.bufs[t][1][..frames]) {
                             continue;
                         }
@@ -1107,7 +1148,7 @@ impl Renderer {
                         }
                     }
                     #[cfg(feature = "clap")]
-                    FxInst::Clap(proc) => {
+                    FxInst::Clap { proc, .. } => {
                         let Ok(started) = proc.ensure_processing_started() else { continue };
                         let ok = {
                             let [il, ir] = &mut *self.fxin;
@@ -1823,7 +1864,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                                 fx_vst3_handles.push((gui_id, vslot.plugin.clone()));
                                 #[cfg(not(feature = "clap"))]
                                 let _ = gui_id;
-                                fx_chains[t].push(FxInst::Vst3(vslot));
+                                fx_chains[t].push(FxInst::Vst3 { slot: vslot, uid: slot.slot_uid });
                             }
                         }
                         Err(e) => crate::clap_gui::notify(format!("⚠ FX VST3 {} pista {}: {}", i + 1, t + 1, e)),
@@ -1838,7 +1879,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                                 let _ = clap_host::load_state(&mut inst, &bytes);
                             }
                             loaded.push((t, 2, i, slot.path.clone()));
-                            fx_chains[t].push(FxInst::Clap(proc));
+                            fx_chains[t].push(FxInst::Clap { proc, uid: slot.slot_uid });
                             fx_instances.push((gui_id, inst));
                         }
                         Err(e) => crate::clap_gui::notify(format!("⚠ FX CLAP {} pista {}: {}", i + 1, t + 1, e)),

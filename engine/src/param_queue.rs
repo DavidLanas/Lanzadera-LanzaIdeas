@@ -23,6 +23,7 @@ pub struct ParamMsg {
     pub dev_kind: u8, // ParamDevKind
     pub slot: u8,     // índice dentro de la cadena; 0 para instrumento
     pub _pad: u8,
+    pub slot_uid: u64, // identidad estable del slot (0 para instrumento)
     pub param_id: u32, // ID nativo del plugin
     pub value_bits: u32, // f32 normalizado 0..1 bits
 }

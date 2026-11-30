@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use crate::control::{ControlCmd, SCENE_CURSOR, TRACK_CURSOR};
 use crate::remote::{macro_param_updates, DeviceRef, RemoteCmd, RemoteParamUpdate};
+use crate::modulation::ModCmd;
 use crate::{Clip, ClipState, LaunchMode, Quantize, Scene, Track, TrackKind, MAX_SCENES, MAX_TRACKS, TICKS_PER_BAR};
 
 fn default_follow_playhead() -> bool { true }
@@ -726,6 +727,49 @@ impl SessionState {
                 }
                 Vec::new()
             }
+        }
+    }
+
+    /// Aplica un comando estructural de modulación (UI/control thread).
+    /// No devuelve updates: el valor efectivo se calcula en el motor cada bloque.
+    pub fn apply_mod_cmd(&mut self, cmd: ModCmd) {
+        use crate::modulation::ModCmd as C;
+        let Some(tr) = self.tracks.get_mut(match &cmd {
+            C::AddSource { track, .. } | C::RemoveSource { track, .. }
+            | C::SetSourceName { track, .. } | C::SetSourceEnabled { track, .. }
+            | C::SetSourceParams { track, .. } | C::AddOrUpdateRouting { track, .. }
+            | C::RemoveRouting { track, .. } | C::SetRoutingAmount { track, .. }
+            | C::SetRoutingCurve { track, .. } | C::SetRoutingEnabled { track, .. }
+            | C::ClearSourceRoutings { track, .. } => *track,
+        }) else { return; };
+        let patch = &mut tr.modulation;
+        match cmd {
+            C::AddSource { kind, .. } => { patch.add_source(kind); }
+            C::RemoveSource { id, .. } => { patch.remove_source(id); }
+            C::SetSourceName { id, name, .. } => {
+                if let Some(s) = patch.sources.iter_mut().find(|s| s.id == id) { s.name = name; }
+            }
+            C::SetSourceEnabled { id, enabled, .. } => {
+                if let Some(s) = patch.sources.iter_mut().find(|s| s.id == id) { s.enabled = enabled; }
+            }
+            C::SetSourceParams { id, mut params, .. } => {
+                params.clamp_all();
+                if let Some(s) = patch.sources.iter_mut().find(|s| s.id == id) { s.params = params; }
+            }
+            C::AddOrUpdateRouting { routing, .. } => { patch.add_or_update_routing(routing); }
+            C::RemoveRouting { id, .. } => { patch.remove_routing(id); }
+            C::SetRoutingAmount { id, amount, .. } => {
+                if let Some(r) = patch.routings.iter_mut().find(|r| r.id == id) {
+                    r.amount = amount.clamp(-1.0, 1.0);
+                }
+            }
+            C::SetRoutingCurve { id, curve, .. } => {
+                if let Some(r) = patch.routings.iter_mut().find(|r| r.id == id) { r.curve = curve; }
+            }
+            C::SetRoutingEnabled { id, enabled, .. } => {
+                if let Some(r) = patch.routings.iter_mut().find(|r| r.id == id) { r.enabled = enabled; }
+            }
+            C::ClearSourceRoutings { source_id, .. } => { patch.clear_source_routings(source_id); }
         }
     }
 }
