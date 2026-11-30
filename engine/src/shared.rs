@@ -21,6 +21,7 @@ use caja_core::kit::{ALL_LOCK, ALL_ROLL, NUM_PADS, P_SAMPLE};
 use crate::groove::GrooveModel;
 use crate::groove_kit::GrooveKit;
 use crate::rt::RtStore;
+use crate::modulation_rt::MidiCcBank;
 
 /// Muestras decodificadas por el loader (interleaved, al rate del stream).
 pub struct SampleData {
@@ -69,6 +70,9 @@ pub struct SessionShared {
     pub live_rx: Spsc,
     /// Notas grabadas: audio → UI (anillo POD lock-free).
     pub rec_rx: RecRing,
+    /// CC MIDI entrante: escrito por los callbacks midir, leído por el hilo de
+    /// audio sin locks. Alimenta las fuentes de modulación `Midi`.
+    pub midi_cc_bank: MidiCcBank,
     pub rt: Arc<RtStore>,
     pub load_queue: Arc<Mutex<VecDeque<LoadRequest>>>,
     /// Comandos estructurales de remote controls/macros (no RT).
@@ -192,6 +196,7 @@ impl SessionShared {
             ctrl_rx: Arc::new(Spsc::default()), trig_rx: Spsc::default(),
             live_rx: Spsc::default(),
             rec_rx: RecRing::new(),
+            midi_cc_bank: MidiCcBank::default(),
             rt: Arc::new(RtStore::new()),
             load_queue: Arc::new(Mutex::new(VecDeque::new())),
             remote_queue: Mutex::new(VecDeque::new()),
@@ -313,6 +318,11 @@ impl SessionShared {
 
     pub fn remote_midi_learn_armed(&self) -> Option<(usize, DeviceRef, usize, usize)> {
         self.remote_learn.lock().ok().and_then(|l| *l)
+    }
+
+    /// Devuelve y consume el último CC físico recibido, para las fuentes `Midi`.
+    pub fn take_last_midi_cc(&self) -> Option<(u8, u8)> {
+        self.midi_cc_bank.take_last()
     }
 
     pub fn apply_control(&self, cmd: ControlCmd) {

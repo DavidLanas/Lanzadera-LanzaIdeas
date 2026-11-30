@@ -35,6 +35,7 @@ fn def_one() -> f32 { 1.0 }
 fn def_half() -> f32 { 0.5 }
 fn def_true() -> bool { true }
 fn def_seed() -> u64 { 0x9E37_79B9_7F4A_7C15 }
+fn def_midi_cc() -> u8 { 1 } // rueda de modulación: punto de partida universal
 
 /// Familias de fuente disponibles en el evaluador RT.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -44,15 +45,20 @@ pub enum ModSourceKind {
     RandomHold,
     /// Envolvente disparada por las notas de la pista.
     Adsr,
+    /// Control change MIDI entrante (rueda, fader o encoder del controlador).
+    Midi,
 }
 
 impl ModSourceKind {
     pub fn as_u8(self) -> u8 {
-        match self { Self::Lfo => 0, Self::RandomHold => 1, Self::Adsr => 2 }
+        match self { Self::Lfo => 0, Self::RandomHold => 1, Self::Adsr => 2, Self::Midi => 3 }
     }
 
     pub fn label(self) -> &'static str {
-        match self { Self::Lfo => "LFO", Self::RandomHold => "Random", Self::Adsr => "ADSR" }
+        match self {
+            Self::Lfo => "LFO", Self::RandomHold => "Random",
+            Self::Adsr => "ADSR", Self::Midi => "MIDI",
+        }
     }
 }
 
@@ -182,6 +188,12 @@ pub struct ModSourceParams {
     /// Parámetros de ADSR; ignorados por LFO/Random pero persistidos juntos.
     #[serde(default)]
     pub adsr: AdsrParams,
+    /// CC MIDI que alimenta una fuente `Midi` (0..127).
+    #[serde(default = "def_midi_cc")]
+    pub midi_cc: u8,
+    /// Canal MIDI 0..15 de una fuente `Midi`.
+    #[serde(default)]
+    pub midi_channel: u8,
 }
 
 impl Default for ModSourceParams {
@@ -189,6 +201,7 @@ impl Default for ModSourceParams {
         Self {
             rate: 0.5, sync: true, bars: 1.0, phase: 0.0, depth: 1.0,
             bipolar: true, wave: ModWave::Sine, seed: def_seed(), adsr: AdsrParams::default(),
+            midi_cc: def_midi_cc(), midi_channel: 0,
         }
     }
 }
@@ -199,6 +212,8 @@ impl ModSourceParams {
         self.bars = self.bars.clamp(0.25, 16.0);
         self.phase = self.phase.clamp(0.0, 0.9999);
         self.depth = self.depth.clamp(0.0, 1.0);
+        self.midi_cc = self.midi_cc.min(127);
+        self.midi_channel = self.midi_channel.min(15);
         self.adsr.clamp_all();
     }
 }
@@ -326,7 +341,11 @@ impl ModPatch {
         if self.sources.len() >= MAX_MOD_SOURCES_PER_TRACK { return None; }
         let id = self.alloc_id();
         let name = format!("{} {}", kind.label(), self.sources.len() + 1);
-        self.sources.push(ModSource { id, name, kind, enabled: true, params: ModSourceParams::default() });
+        let mut params = ModSourceParams::default();
+        // Un CC entrante empieza en su rango natural 0..1; el usuario puede
+        // activar `Bipolar` desde la UI si quiere que el centro sea 0.
+        if kind == ModSourceKind::Midi { params.bipolar = false; }
+        self.sources.push(ModSource { id, name, kind, enabled: true, params });
         Some(id)
     }
 
@@ -391,9 +410,13 @@ pub struct ModSourceRt {
     pub decay: f32,
     pub sustain: f32,
     pub release: f32,
+    /// CC canal cuando `kind == MOD_SOURCE_MIDI`.
+    pub midi_cc: u8,
+    pub midi_channel: u8,
 }
 
 pub const MOD_SOURCE_ADSR: u8 = 2;
+pub const MOD_SOURCE_MIDI: u8 = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ModRoutingRt {
@@ -492,6 +515,7 @@ pub fn compile_patch_rt(patch: &ModPatch, params: &[(String, String, f32)]) -> M
             seed: s.params.seed, sync: s.params.sync,
             attack: s.params.adsr.attack, decay: s.params.adsr.decay,
             sustain: s.params.adsr.sustain, release: s.params.adsr.release,
+            midi_cc: s.params.midi_cc.min(127), midi_channel: s.params.midi_channel.min(15),
         };
     }
     out.source_count = patch.sources.len().min(MAX_MOD_SOURCES_PER_TRACK) as u8;
@@ -718,6 +742,34 @@ mod tests {
         }"#).unwrap();
         assert_eq!(p.sources[0].params.adsr, AdsrParams::default());
         assert_eq!(p.sources[0].params.depth, 1.0);
+    }
+
+    #[test]
+    fn fuente_midi_sobrevive_serde_y_compila_cc() {
+        let mut p = ModPatch::default();
+        let id = p.add_source(ModSourceKind::Midi).unwrap();
+        p.sources[0].params.midi_cc = 74;
+        p.sources[0].params.midi_channel = 3;
+        let json = serde_json::to_string(&p).unwrap();
+        let back: ModPatch = serde_json::from_str(&json).unwrap();
+        assert_eq!(p, back);
+
+        let rt = compile_patch_rt(&p, &[]);
+        assert_eq!(rt.sources[0].kind, MOD_SOURCE_MIDI);
+        assert_eq!(rt.sources[0].midi_cc, 74);
+        assert_eq!(rt.sources[0].midi_channel, 3);
+        assert_eq!(id, rt.sources[0].id);
+    }
+
+    #[test]
+    fn proyectos_antiguos_obtienen_cc_por_defecto() {
+        let p: ModPatch = serde_json::from_str(r#"{
+            "sources": [{ "id": 1, "name": "LFO 1", "kind": "Lfo", "enabled": true,
+                          "params": { "rate": 2.0 } }],
+            "routings": [], "next_id": 1
+        }"#).unwrap();
+        assert_eq!(p.sources[0].params.midi_cc, 1);
+        assert_eq!(p.sources[0].params.midi_channel, 0);
     }
 
     #[test]

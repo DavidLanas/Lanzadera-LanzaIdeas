@@ -2658,6 +2658,10 @@ impl SessionView {
                     queued = Some(ModCmd::AddSource { track, kind: ModSourceKind::Adsr });
                     ui.close_menu();
                 }
+                if ui.button("MIDI CC (controlador)").clicked() {
+                    queued = Some(ModCmd::AddSource { track, kind: ModSourceKind::Midi });
+                    ui.close_menu();
+                }
             });
             if let Some(cmd) = queued { shared.queue_mod_cmd(cmd); }
         });
@@ -2697,7 +2701,7 @@ impl SessionView {
         let mod_view = self.mod_view;
         egui::ScrollArea::vertical().id_source(("mixer_mod_tab", track)).show(ui, |ui| {
             if patch.sources.is_empty() {
-                ui.label(egui::RichText::new("Sin fuentes. Añade un LFO, Random o ADSR para empezar.")
+                ui.label(egui::RichText::new("Sin fuentes. Añade un LFO, Random, ADSR o MIDI CC para empezar.")
                     .size(11.0).color(T.text_dim));
                 return;
             }
@@ -2735,6 +2739,7 @@ impl SessionView {
                         ModSourceKind::Lfo => T.accent,
                         ModSourceKind::RandomHold => T.accent_gold,
                         ModSourceKind::Adsr => Color32::from_rgb(110, 180, 255),
+                        ModSourceKind::Midi => Color32::from_rgb(200, 140, 255),
                     };
                     ui.horizontal(|ui| {
                         ui.painter().circle_filled(ui.cursor().min + vec2(4.0, 7.0), 3.0, color);
@@ -2813,6 +2818,35 @@ impl SessionView {
                             p_changed |= widgets::knob(ui, &mut p.adsr.release, 0.001, 5.0, a.release, "Release");
                             p_changed |= widgets::knob(ui, &mut p.depth, 0.0, 1.0, 1.0, "Depth");
                         });
+                    } else if src.kind == ModSourceKind::Midi {
+                        ui.label(egui::RichText::new("Mueve un control del teclado y pulsa «Aprender» para capturarlo")
+                            .size(9.0).color(T.text_dim));
+                        let mut cc = p.midi_cc as u16;
+                        let mut ch = p.midi_channel as u16;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+                            if ui.add(egui::DragValue::new(&mut cc).range(0..=127).prefix("CC ")).changed() {
+                                p.midi_cc = cc.min(127) as u8;
+                                p_changed = true;
+                            }
+                            if ui.add(egui::DragValue::new(&mut ch).range(0..=15).prefix("Canal ")).changed() {
+                                p.midi_channel = ch.min(15) as u8;
+                                p_changed = true;
+                            }
+                            p_changed |= widgets::knob(ui, &mut p.depth, 0.0, 1.0, 1.0, "Depth");
+                            let mut bipolar = p.bipolar;
+                            if ui.checkbox(&mut bipolar, "Bipolar").changed() { p.bipolar = bipolar; p_changed = true; }
+                            if ui.button("◉ Aprender").clicked() {
+                                if let Some((channel, number)) = shared.take_last_midi_cc() {
+                                    p.midi_cc = number;
+                                    p.midi_channel = channel;
+                                    p_changed = true;
+                                }
+                            }
+                        });
+                        let cc_now = shared.midi_cc_bank.get(p.midi_channel, p.midi_cc);
+                        ui.add(egui::ProgressBar::new(cc_now).desired_width(150.0)
+                            .text(format!("CC {} · ch {} · {:.0}", p.midi_cc, p.midi_channel + 1, cc_now * 127.0)));
                     } else {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(10.0, 6.0);

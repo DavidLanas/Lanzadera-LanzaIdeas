@@ -93,3 +93,31 @@ fn retorno_compartido_viaja_al_snapshot_y_sobrevive_al_json() {
     assert_eq!(back.fx_return_mode, FX_RETURN_DELAY);
     assert!((back.fx_return_level - 0.42).abs() < 1e-5);
 }
+
+#[test]
+fn fuente_midi_viaja_al_snapshot_y_sobrevive_al_json() {
+    let mut s = SessionState::default();
+    s.apply_mod_cmd(ModCmd::AddSource { track: 0, kind: ModSourceKind::Midi });
+    let id = s.tracks[0].modulation.sources[0].id;
+    let mut p = ModSourceParams::default();
+    p.midi_cc = 74;
+    p.midi_channel = 3;
+    p.bipolar = false;
+    p.depth = 0.8;
+    s.apply_mod_cmd(ModCmd::SetSourceParams { track: 0, id, params: p });
+
+    let a = SessionAudio::from_state(&s);
+    let rt = &a.mod_snapshot.patches[0].sources[0];
+    assert_eq!(rt.kind, lanzadera_core::modulation::MOD_SOURCE_MIDI);
+    assert_eq!(rt.midi_cc, 74);
+    assert_eq!(rt.midi_channel, 3);
+    assert!(!rt.bipolar);
+    assert!((rt.depth - 0.8).abs() < 1e-5);
+
+    let back = SessionState::from_json(&s.to_json()).unwrap();
+    let src = &back.tracks[0].modulation.sources[0];
+    assert_eq!(src.kind, ModSourceKind::Midi);
+    assert_eq!(src.params.midi_cc, 74);
+    assert_eq!(src.params.midi_channel, 3);
+    assert!(!src.params.bipolar);
+}

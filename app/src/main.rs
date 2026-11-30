@@ -64,7 +64,7 @@ impl LanzaderaApp {
         let sink = self.shared.ctrl_rx.clone();
         let shared = self.shared.clone();
         let result: Result<MidiEntry, String> = match profile {
-            MidiProfile::Generic => lanzadera_controller::connect_generic(port, sink)
+            MidiProfile::Generic => lanzadera_controller::connect_generic(port, sink, shared)
                 .map(|c| MidiEntry { profile, port: port.to_string(), conns: vec![c], leds: None })
                 .map_err(|e| e.to_string()),
             MidiProfile::KeyLab => lanzadera_controller::connect_keylab(sink, shared)

@@ -27,10 +27,22 @@ fn find_port(mi: &midir::MidiInput, hint: &str) -> Option<midir::MidiInputPort> 
     mi.ports().into_iter().find(|p| mi.port_name(p).map(|n| n.contains(hint)).unwrap_or(false))
 }
 
+/// Publica todo CC entrante en el banco lock-free que lee el hilo de audio.
+/// Se llama ANTES de que los bridges decidan si el CC les interesa: una fuente
+/// MOD puede usar cualquier control, aunque el bridge no lo consume.
+#[inline]
+fn feed_mod_cc(shared: &lanzadera_engine::shared::SessionShared, status: u8, d1: u8, d2: u8) {
+    if status & 0xF0 == 0xB0 {
+        shared.midi_cc_bank.set(status & 0x0F, d1, d2);
+    }
+}
+
 /// Teclado / controlador cualquiera: notas, pitch bend, rueda de modulación (CC 1) y pedal
 /// de sustain (CC 64) hacia la pista seleccionada. `port_name` es el nombre del puerto de
 /// entrada (o un fragmento de él).
-pub fn connect_generic(port_name: &str, sink: Arc<Spsc>) -> Result<MidiConn, Box<dyn std::error::Error>> {
+pub fn connect_generic(
+    port_name: &str, sink: Arc<Spsc>, shared: Arc<lanzadera_engine::shared::SessionShared>,
+) -> Result<MidiConn, Box<dyn std::error::Error>> {
     use lanzadera_core::control::TRACK_CURSOR;
     let mut mi = midir::MidiInput::new("lanzadera-generic").map_err(|e| e.to_string())?;
     mi.ignore(midir::Ignore::All);
@@ -41,6 +53,7 @@ pub fn connect_generic(port_name: &str, sink: Arc<Spsc>) -> Result<MidiConn, Box
         if msg.len() < 2 { return; }
         let (st, d1) = (msg[0], msg[1]);
         let d2 = *msg.get(2).unwrap_or(&0);
+        feed_mod_cc(&shared, st, d1, d2);
         let emit = |c: ControlCmd| { let _ = s.push(c.encode()); };
         match st & 0xF0 {
             0x90 if d2 > 0 => emit(ControlCmd::LiveNoteOn { track: TRACK_CURSOR, note: d1, vel: d2 }),
@@ -59,7 +72,10 @@ pub fn connect_generic(port_name: &str, sink: Arc<Spsc>) -> Result<MidiConn, Box
 }
 
 /// Conexión genérica de un puerto (MK3 vía driver askz / snd-virmidi).
-pub fn connect(kind: BridgeKind, name_hint: &str, sink: Arc<Spsc>) -> Result<MidiConn, Box<dyn std::error::Error>> {
+pub fn connect(
+    kind: BridgeKind, name_hint: &str, sink: Arc<Spsc>,
+    shared: Arc<lanzadera_engine::shared::SessionShared>,
+) -> Result<MidiConn, Box<dyn std::error::Error>> {
     let mut mi = midir::MidiInput::new("lanzadera-ctrl").map_err(|e| e.to_string())?;
     mi.ignore(midir::Ignore::None);
     let port = find_port(&mi, name_hint).ok_or_else(|| format!("puerto MIDI '{}' no encontrado", name_hint))?;
@@ -69,6 +85,7 @@ pub fn connect(kind: BridgeKind, name_hint: &str, sink: Arc<Spsc>) -> Result<Mid
             mi.connect(&port, "lanzadera-mk3", move |_ts, msg, _| {
                 if msg.len() < 3 { return; }
                 let (status, d1, d2) = (msg[0], msg[1], msg[2]);
+                feed_mod_cc(&shared, status, d1, d2);
                 let mut emit = |cmd: ControlCmd| { let _ = sink.push(cmd.encode()); };
                 match status & 0xF0 {
                     0xB0 => b.handle_cc(d1, d2, &mut emit),
@@ -81,7 +98,10 @@ pub fn connect(kind: BridgeKind, name_hint: &str, sink: Arc<Spsc>) -> Result<Mid
         BridgeKind::KeyLab => {
             let mut b = keylab::KeyLabBridge::default();
             mi.connect(&port, "lanzadera-keylab", move |_ts, msg, _| {
-                if msg.len() >= 3 { b.feed(msg[0], msg[1], msg[2], &mut |cmd| { let _ = sink.push(cmd.encode()); }); }
+                if msg.len() >= 3 {
+                    feed_mod_cc(&shared, msg[0], msg[1], msg[2]);
+                    b.feed(msg[0], msg[1], msg[2], &mut |cmd| { let _ = sink.push(cmd.encode()); });
+                }
             }, ()).map_err(|e| e.to_string())?
         }
     };
@@ -123,9 +143,11 @@ pub fn connect_keylab(
         }
         let b = bridge.clone();
         let s = sink.clone();
+        let cc_shared = shared.clone();
         let user_port = i == 1; // puerto MIDI 1 = teclado + pads (onMidiUser)
         let conn = mi.connect(&port, "lanzadera-keylab", move |_ts, msg, _| {
             if msg.len() >= 3 {
+                feed_mod_cc(&cc_shared, msg[0], msg[1], msg[2]);
                 if let Ok(mut b) = b.lock() {
                     // El pickup vive en el bridge: aquí solo se encola.
                     let emit = &mut |cmd: ControlCmd| { let _ = s.push(cmd.encode()); };
@@ -177,6 +199,8 @@ pub fn connect_mk3(
         let (status, d1, d2) = (msg[0], msg[1], msg[2]);
         let kind = status & 0xF0;
         let is_cc = kind == 0xB0;
+        // Antes de cualquier early-return del bridge: el banco MOD ve TODOS los CC.
+        feed_mod_cc(&shared, status, d1, d2);
         let press = d2 > 0;
 
         // El MK3 puede enviar NoteOn repetidos mientras se mantiene un pad.

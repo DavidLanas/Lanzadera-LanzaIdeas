@@ -6,12 +6,14 @@
 //! asignaciones ni E/S. Los valores base del modelo NEVER se modifican:
 //! cada bloque se calcula `base + offset` y se entrega al destino.
 
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+
 use lanzadera_core::audio_state::SessionAudio;
 use lanzadera_core::modulation::{
     ModCurve, ModPatchRt, ModRoutingRt, ModSourceRt, MAX_MOD_SOURCES_PER_TRACK,
     MOD_GROOVE_FX_FILTER, MOD_GROOVE_FX_PERFORM, MOD_GROOVE_FX_PITCH,
     MOD_GROOVE_MASTER, MOD_MIXER_PAN, MOD_MIXER_SEND_BASE, MOD_MIXER_VOLUME,
-    MOD_SOURCE_ADSR, MOD_TARGET_GROOVE, MOD_TARGET_MIXER,
+    MOD_SOURCE_ADSR, MOD_SOURCE_MIDI, MOD_TARGET_GROOVE, MOD_TARGET_MIXER,
 };
 use lanzadera_core::{MAX_TRACKS, TICKS_PER_BAR};
 
@@ -28,6 +30,54 @@ const ENV_ATTACK: u8 = 1;
 const ENV_DECAY: u8 = 2;
 const ENV_SUSTAIN: u8 = 3;
 const ENV_RELEASE: u8 = 4;
+
+/// Banco de control-change entrante, escrito por el hilo MIDI y leído por el
+/// hilo de audio sin locks. Cada celda guarda `valor + 1`: cero significa
+/// "todavía no llegó nada" y se lee como centro (64), de modo que una fuente
+/// MIDI sin evento previo no desplaza el destino.
+pub struct MidiCcBank {
+    cells: [AtomicU16; 16 * 128],
+    /// Último CC recibido, para «Aprender» desde la UI. Guarda `empaquetado + 1`
+    /// para distinguir canal 0 / CC 0 de "nada recibido".
+    last: AtomicU32,
+}
+
+impl Default for MidiCcBank {
+    fn default() -> Self {
+        Self {
+            cells: std::array::from_fn(|_| AtomicU16::new(0)),
+            last: AtomicU32::new(0),
+        }
+    }
+}
+
+impl MidiCcBank {
+    #[inline]
+    pub fn set(&self, channel: u8, cc: u8, value: u8) {
+        if channel >= 16 || cc >= 128 { return; }
+        self.cells[channel as usize * 128 + cc as usize]
+            .store(value as u16 + 1, Ordering::Relaxed);
+        self.last.store((((channel as u32) << 8) | cc as u32) + 1, Ordering::Relaxed);
+    }
+
+    /// Consume el último CC recibido (canal, número). Lo usa el botón Aprender.
+    #[inline]
+    pub fn take_last(&self) -> Option<(u8, u8)> {
+        let raw = self.last.swap(0, Ordering::Relaxed);
+        if raw == 0 { None } else {
+            let packed = raw - 1;
+            Some(((packed >> 8) as u8, (packed & 0xFF) as u8))
+        }
+    }
+
+    /// Valor normalizado 0..1. Sin evento previo devuelve el centro (0.5).
+    #[inline]
+    pub fn get(&self, channel: u8, cc: u8) -> f32 {
+        if channel >= 16 || cc >= 128 { return 0.5; }
+        let raw = self.cells[channel as usize * 128 + cc as usize].load(Ordering::Relaxed);
+        if raw == 0 { 0.5 } else { (raw - 1) as f32 / 127.0 }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ModRuntime {
@@ -131,6 +181,15 @@ impl ModRuntime {
     /// Evalúa todas las fuentes del snapshot. `global_ticks` es el reloj del
     /// transporte (para LFO sync); si no suena, sigue avanzando para S&H sync.
     pub fn eval_block(&mut self, audio: &SessionAudio, frames: usize, sample_rate: f32, global_ticks: u32) {
+        self.eval_block_with_cc(audio, frames, sample_rate, global_ticks, None);
+    }
+
+    /// Igual que `eval_block`, pero con el banco de CC entrante. `None` deja
+    /// las fuentes MIDI en su valor neutro (centro).
+    pub fn eval_block_with_cc(
+        &mut self, audio: &SessionAudio, frames: usize, sample_rate: f32,
+        global_ticks: u32, cc: Option<&MidiCcBank>,
+    ) {
         let dt = frames as f32 / sample_rate.max(1.0);
         self.free_ticks += dt * audio.tempo.max(1.0) as f32 * TICKS_PER_BAR as f32 / 60.0;
         let transport_ticks = if audio.playing { global_ticks } else { self.free_ticks as u32 };
@@ -138,7 +197,9 @@ impl ModRuntime {
             let patch = &audio.mod_snapshot.patches[t];
             for i in 0..patch.source_count as usize {
                 let s = &patch.sources[i];
-                let mut v = if s.enabled { self.source_value(s, t, i, dt, transport_ticks) } else { 0.0 };
+                let mut v = if s.enabled {
+                    self.source_value(s, t, i, dt, transport_ticks, cc)
+                } else { 0.0 };
                 v *= s.depth;
                 if !s.bipolar { v = v * 0.5 + 0.5; }
                 self.values[t][i] = v.clamp(-1.0, 1.0);
@@ -147,7 +208,17 @@ impl ModRuntime {
     }
 
     #[inline]
-    fn source_value(&mut self, s: &ModSourceRt, t: usize, i: usize, dt: f32, global_ticks: u32) -> f32 {
+    fn source_value(
+        &mut self, s: &ModSourceRt, t: usize, i: usize, dt: f32, global_ticks: u32,
+        cc: Option<&MidiCcBank>,
+    ) -> f32 {
+        if s.kind == MOD_SOURCE_MIDI {
+            // El CC llega 0..1; lo centramos para reutilizar la conversión
+            // bipolar/unipolar de `eval_block` (CC 64 = 0, CC 0 = -1).
+            let unit = cc.map(|b| b.get(s.midi_channel, s.midi_cc)).unwrap_or(0.5);
+            return unit * 2.0 - 1.0;
+        }
+
         if !s.sync {
             self.phase[t][i] = (self.phase[t][i] + dt * s.rate.abs()) % 1.0;
         }
@@ -605,5 +676,74 @@ mod tests {
         assert_ne!(hash_bipolar(42, 0), hash_bipolar(42, 1));
         assert_eq!(hash_bipolar(42, 0), hash_bipolar(42, 0));
         assert_ne!(id, 0);
+    }
+
+    fn sesion_con_midi(bipolar: bool) -> (SessionState, u32) {
+        use lanzadera_core::modulation::ModSourceParams;
+        let mut st = SessionState::default();
+        let id = st.tracks[0].modulation.add_source(ModSourceKind::Midi).unwrap();
+        let mut p = ModSourceParams::default();
+        p.midi_cc = 74;
+        p.midi_channel = 2;
+        p.bipolar = bipolar;
+        st.apply_mod_cmd(lanzadera_core::ModCmd::SetSourceParams { track: 0, id, params: p });
+        (st, id)
+    }
+
+    #[test]
+    fn fuente_midi_sigue_su_cc_y_canal() {
+        let (st, id) = sesion_con_midi(true);
+        let audio = SessionAudio::from_state(&st);
+        let bank = MidiCcBank::default();
+        let mut rt = ModRuntime::default();
+        let value = |rt: &ModRuntime| rt.source(&audio.mod_snapshot.patches[0], 0, id);
+
+        rt.eval_block_with_cc(&audio, 128, 48000.0, 0, Some(&bank));
+        assert!(value(&rt).abs() < 1e-5, "sin CC debe ser neutro: {}", value(&rt));
+
+        bank.set(2, 74, 127);
+        rt.eval_block_with_cc(&audio, 128, 48000.0, 0, Some(&bank));
+        assert!((value(&rt) - 1.0).abs() < 1e-5, "{}", value(&rt));
+
+        bank.set(2, 74, 0);
+        rt.eval_block_with_cc(&audio, 128, 48000.0, 0, Some(&bank));
+        assert!((value(&rt) + 1.0).abs() < 1e-5, "{}", value(&rt));
+
+        bank.set(0, 74, 127);
+        bank.set(2, 1, 127);
+        rt.eval_block_with_cc(&audio, 128, 48000.0, 0, Some(&bank));
+        assert!((value(&rt) + 1.0).abs() < 1e-5, "ignora otro canal/CC");
+    }
+
+    #[test]
+    fn banco_cc_recuerda_el_ultimo_para_aprender() {
+        let bank = MidiCcBank::default();
+        assert_eq!(bank.take_last(), None);
+        bank.set(0, 0, 12);
+        assert_eq!(bank.take_last(), Some((0, 0)));
+        assert_eq!(bank.take_last(), None);
+        bank.set(15, 127, 1);
+        assert_eq!(bank.take_last(), Some((15, 127)));
+    }
+
+    #[test]
+    fn fuente_midi_unipolar_respeta_el_rango() {
+        let (st, id) = sesion_con_midi(false);
+        let audio = SessionAudio::from_state(&st);
+        let bank = MidiCcBank::default();
+        let mut rt = ModRuntime::default();
+        let value = |rt: &ModRuntime| rt.source(&audio.mod_snapshot.patches[0], 0, id);
+
+        bank.set(2, 74, 0);
+        rt.eval_block_with_cc(&audio, 128, 48000.0, 0, Some(&bank));
+        assert!(value(&rt).abs() < 1e-5, "{}", value(&rt));
+
+        bank.set(2, 74, 64);
+        rt.eval_block_with_cc(&audio, 128, 48000.0, 0, Some(&bank));
+        assert!((value(&rt) - 0.5).abs() < 0.01, "{}", value(&rt));
+
+        bank.set(2, 74, 127);
+        rt.eval_block_with_cc(&audio, 128, 48000.0, 0, Some(&bank));
+        assert!((value(&rt) - 1.0).abs() < 1e-5, "{}", value(&rt));
     }
 }

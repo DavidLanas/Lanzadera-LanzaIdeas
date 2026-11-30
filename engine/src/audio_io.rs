@@ -621,7 +621,10 @@ impl Renderer {
         // Modulación: evalúa fuentes y calcula destinos de mezcla/Groove.
         // Todo desde el snapshot POD; ni un lock ni una asignación en RT.
         let global_ticks = self.engine.global_ticks() as u32;
-        self.mod_rt.eval_block(&audio, frames, self.sample_rate as f32, global_ticks);
+        self.mod_rt.eval_block_with_cc(
+            &audio, frames, self.sample_rate as f32, global_ticks,
+            Some(&shared.midi_cc_bank),
+        );
         let mod_mix = self.mod_rt.mix(&audio);
 
         // Caja: recoge parámetros del kit una vez por bloque.
