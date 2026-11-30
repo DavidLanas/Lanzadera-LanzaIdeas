@@ -27,6 +27,13 @@ pub enum BrowserTab { Files, Instruments, NoteFx, Fx }
 /// Pestañas de la ventana Mixer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MixerWindowTab { Mixer, Device, Mod }
+/// Vista dentro de la pestaña MOD: editor de fuentes o matriz de rutas.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModView {
+    #[default]
+    Sources,
+    Matrix,
+}
 /// Pestañas de la ventana de Preferencias.
 #[derive(Clone, Copy, PartialEq)]
 pub enum PrefsTab { Plugins, Midi, Audio, Apariencia }
@@ -285,6 +292,7 @@ pub struct SessionView {
     pub browser_kinds: std::collections::HashMap<(String, String), lanzadera_core::PluginKind>,
     pub browser_show_all: bool,
     pub mixer_tab: MixerWindowTab,
+    pub mod_view: ModView,
     pub plugin_windows: PluginWindows,
     pub pending_native_gui: Vec<usize>,
     pub groove_sequencer_open: bool,
@@ -393,6 +401,7 @@ impl Default for SessionView {
             browser_kinds: std::collections::HashMap::new(),
             browser_show_all: false,
             mixer_tab: MixerWindowTab::Mixer,
+            mod_view: ModView::Sources,
             plugin_windows: PluginWindows::default(),
             pending_native_gui: Vec::new(),
             groove_sequencer_open: false,
@@ -2507,6 +2516,35 @@ impl SessionView {
         shared.drain_remote_cmds();
     }
 
+    /// Celda de cantidad de una ruta en la matriz: barra bipolar arrastrable.
+    /// Doble clic vuelve a 1.0; Shift no hace falta, el paso es continuo.
+    fn mod_amount_cell(ui: &mut egui::Ui, amount: &mut f32, color: Color32) -> bool {
+        const W: f32 = 104.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(W, 16.0), Sense::click_and_drag());
+        let mut changed = false;
+        if resp.dragged() {
+            let next = (*amount + resp.drag_delta().x / W * 2.0).clamp(-1.0, 1.0);
+            changed = (next - *amount).abs() > 1e-6;
+            *amount = next;
+        }
+        if resp.double_clicked() { *amount = 1.0; changed = true; }
+        let p = ui.painter();
+        p.rect_filled(rect, Rounding::same(3.0), T.strip_border);
+        let mid = rect.center().x;
+        let x = mid + *amount * (W * 0.5);
+        let fill = Rect::from_min_max(
+            pos2(mid.min(x), rect.min.y + 2.0),
+            pos2(mid.max(x), rect.max.y - 2.0),
+        );
+        p.rect_filled(fill, Rounding::same(2.0), color);
+        p.line_segment(
+            [pos2(mid, rect.min.y + 1.0), pos2(mid, rect.max.y - 1.0)],
+            Stroke::new(1.0, T.accent_gold),
+        );
+        resp.on_hover_text(format!("Cantidad {:+.2}", *amount));
+        changed
+    }
+
     /// Pestaña MOD: fuentes + rutas de modulación de la pista seleccionada.
     /// El modelo ya es persistente; el evaluador RT se conecta en M2.
     fn mixer_mod_tab(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
@@ -2543,6 +2581,12 @@ impl SessionView {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("MOD").size(11.0).strong().color(T.accent_gold));
             ui.label(egui::RichText::new(format!("· {}", track_name)).size(10.0).color(T.text_dim));
+            ui.separator();
+            ui.selectable_value(&mut self.mod_view, ModView::Sources, "Fuentes");
+            ui.selectable_value(&mut self.mod_view, ModView::Matrix, "Matriz");
+            if self.mod_view == ModView::Matrix && ui.button("+ Ruta en Fuentes").clicked() {
+                self.mod_view = ModView::Sources;
+            }
             ui.separator();
             let mut queued: Option<ModCmd> = None;
             ui.menu_button("+ Añadir modulador", |ui| {
@@ -2594,10 +2638,95 @@ impl SessionView {
             }
         };
 
+        let mod_view = self.mod_view;
         egui::ScrollArea::vertical().id_source(("mixer_mod_tab", track)).show(ui, |ui| {
             if patch.sources.is_empty() {
                 ui.label(egui::RichText::new("Sin fuentes. Añade un LFO, Random o ADSR para empezar.")
                     .size(11.0).color(T.text_dim));
+                return;
+            }
+
+            if mod_view == ModView::Matrix {
+                ui.label(egui::RichText::new("MATRIZ DE MODULACIÓN").size(11.0).strong().color(T.accent_gold));
+                ui.label(egui::RichText::new("Arrastra la barra para ajustar la cantidad · doble clic = 1.0")
+                    .size(9.0).color(T.text_dim));
+                ui.add_space(4.0);
+                if patch.routings.is_empty() {
+                    ui.label(egui::RichText::new("Sin rutas. Usa «Map ▾ a destino» en la vista Fuentes.")
+                        .size(10.0).color(T.text_dim));
+                    return;
+                }
+                let short_curve = |c: ModCurve| -> &'static str {
+                    match c {
+                        ModCurve::Linear => "Lin", ModCurve::Positive => "Pos",
+                        ModCurve::Negative => "Neg", ModCurve::Absolute => "Abs",
+                        ModCurve::Exponential => "Exp", ModCurve::Logarithmic => "Log",
+                    }
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(egui::RichText::new("FUENTE → DESTINO").size(9.0).strong().color(T.text_dim));
+                    ui.add_space(26.0);
+                    ui.label(egui::RichText::new("CANTIDAD").size(9.0).strong().color(T.text_dim));
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("CURVA").size(9.0).strong().color(T.text_dim));
+                });
+                ui.separator();
+                for src in &patch.sources {
+                    let rs = patch.routings.iter().filter(|r| r.source_id == src.id).collect::<Vec<_>>();
+                    if rs.is_empty() { continue; }
+                    let color = match src.kind {
+                        ModSourceKind::Lfo => T.accent,
+                        ModSourceKind::RandomHold => T.accent_gold,
+                        ModSourceKind::Adsr => Color32::from_rgb(110, 180, 255),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.painter().circle_filled(ui.cursor().min + vec2(4.0, 7.0), 3.0, color);
+                        ui.add_space(10.0);
+                        let name = if src.name.trim().is_empty() { src.kind.label().to_string() } else { src.name.clone() };
+                        ui.label(egui::RichText::new(name).size(10.0).strong().color(color));
+                        ui.label(egui::RichText::new(format!("· {}", src.kind.label())).size(9.0).color(T.text_dim));
+                    });
+                    for r in rs {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
+                            let mut enabled = r.enabled;
+                            if ui.checkbox(&mut enabled, "").changed() {
+                                shared.queue_mod_cmd(ModCmd::SetRoutingEnabled { track, id: r.id, enabled });
+                            }
+                            let label = trunc(&target_label(&r.target), 28);
+                            let text = if enabled {
+                                egui::RichText::new(label).size(9.0).color(T.text_bright)
+                            } else {
+                                egui::RichText::new(label).size(9.0).color(T.text_dim)
+                            };
+                            ui.label(text);
+                            let mut amount = r.amount;
+                            if Self::mod_amount_cell(ui, &mut amount, color) {
+                                shared.queue_mod_cmd(ModCmd::SetRoutingAmount { track, id: r.id, amount });
+                            }
+                            ui.label(egui::RichText::new(format!("{:+.2}", amount))
+                                .size(9.0).monospace().color(T.text_dim));
+                            let mut curve = r.curve;
+                            egui::ComboBox::from_id_source(("mod_matrix_curve", r.id))
+                                .width(52.0)
+                                .selected_text(short_curve(curve))
+                                .show_ui(ui, |ui| {
+                                    for c in [ModCurve::Linear, ModCurve::Positive, ModCurve::Negative,
+                                              ModCurve::Absolute, ModCurve::Exponential, ModCurve::Logarithmic] {
+                                        if ui.selectable_label(curve == c, short_curve(c)).clicked() {
+                                            curve = c;
+                                            shared.queue_mod_cmd(ModCmd::SetRoutingCurve { track, id: r.id, curve: c });
+                                        }
+                                    }
+                                });
+                            if ui.small_button("✕").clicked() {
+                                shared.queue_mod_cmd(ModCmd::RemoveRouting { track, id: r.id });
+                            }
+                        });
+                    }
+                    ui.add_space(3.0);
+                }
                 return;
             }
 
