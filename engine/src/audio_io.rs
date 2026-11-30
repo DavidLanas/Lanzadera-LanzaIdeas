@@ -420,6 +420,12 @@ struct Renderer {
     groove_fx_delay_r: Box<[f32; 131072]>,
     groove_fx_delay_w: usize,
     groove_fx_tape_env: f32,
+    /// Bus de retorno compartido por los sends del mixer.
+    fx_return: crate::fx_return::FxReturn,
+    fx_send_l: Box<[f32; MAX_BLOCK]>,
+    fx_send_r: Box<[f32; MAX_BLOCK]>,
+    fx_wet_l: Box<[f32; MAX_BLOCK]>,
+    fx_wet_r: Box<[f32; MAX_BLOCK]>,
     record_engine: crate::audio_record::RecordEngine,
     was_recording: bool,
     audio_in_cons: Option<ringbuf::HeapCons<f32>>,
@@ -1442,6 +1448,8 @@ impl Renderer {
         for f in 0..frames {
             let mut ml = 0.0f32;
             let mut mr = 0.0f32;
+            let mut send_l = 0.0f32;
+            let mut send_r = 0.0f32;
             for t in 0..n {
                 let (gl, gr, audible) = self.gains[t];
                 if !audible { continue; }
@@ -1457,6 +1465,15 @@ impl Renderer {
                 let r = self.eq.bands[t].process(1, in_r);
                 ml += l * gl;
                 mr += r * gr;
+                // Sends post-fader (pre-master) hacia el retorno compartido.
+                // Ya vienen modulados y clampados en ModRuntime; 0.5 evita
+                // que los cuatro sends a tope saturen el bus.
+                let s = mod_mix.sends[t];
+                let sa = (s[0] + s[1] + s[2] + s[3]) * 0.5;
+                if sa > 0.0 {
+                    send_l += l * gl * sa;
+                    send_r += r * gr * sa;
+                }
                 let pk = l.abs().max(r.abs()) * gl.max(gr);
                 if pk > self.peaks[t] { self.peaks[t] = pk; }
             }
@@ -1511,16 +1528,41 @@ impl Renderer {
                 self.metro_env = 0.0;
             }
 
-            ml *= audio.master_volume;
-            mr *= audio.master_volume;
-            let mp = ml.abs().max(mr.abs());
-            if mp > self.peaks[MAX_TRACKS] { self.peaks[MAX_TRACKS] = mp; }
+            self.fx_send_l[f] = send_l;
+            self.fx_send_r[f] = send_r;
+            // Se escribe premaster: el retorno se suma en el segundo pasaje.
             let base = f * channels;
             if channels == 1 { out[base] = (ml + mr) * 0.5; }
             else {
                 out[base] = ml;
                 out[base + 1] = mr;
                 for c in 2..channels { out[base + c] = 0.0; }
+            }
+        }
+
+        // Retorno compartido: todos los sends del bloque alimentan un solo FX.
+        self.fx_return.process(
+            &self.fx_send_l[..frames], &self.fx_send_r[..frames],
+            &mut self.fx_wet_l[..frames], &mut self.fx_wet_r[..frames],
+            audio.fx_return_mode, audio.fx_return_level,
+            audio.fx_return_time, audio.fx_return_tone,
+        );
+        for f in 0..frames {
+            let base = f * channels;
+            let (l, r) = if channels == 1 {
+                let m = out[base];
+                (m, m)
+            } else {
+                (out[base], out[base + 1])
+            };
+            let l = (l + self.fx_wet_l[f]) * audio.master_volume;
+            let r = (r + self.fx_wet_r[f]) * audio.master_volume;
+            let mp = l.abs().max(r.abs());
+            if mp > self.peaks[MAX_TRACKS] { self.peaks[MAX_TRACKS] = mp; }
+            if channels == 1 { out[base] = (l + r) * 0.5; }
+            else {
+                out[base] = l;
+                out[base + 1] = r;
             }
         }
 
@@ -2058,6 +2100,11 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         groove_fx_delay_r: Box::new([0.0; 131072]),
         groove_fx_delay_w: 0,
         groove_fx_tape_env: 1.0,
+        fx_return: crate::fx_return::FxReturn::new(sample_rate as f32),
+        fx_send_l: Box::new([0.0; MAX_BLOCK]),
+        fx_send_r: Box::new([0.0; MAX_BLOCK]),
+        fx_wet_l: Box::new([0.0; MAX_BLOCK]),
+        fx_wet_r: Box::new([0.0; MAX_BLOCK]),
         audio_in_cons,
         audio_in_ch,
         audio_in_scratch: Vec::with_capacity(MAX_BLOCK * (audio_in_ch.max(2) as usize)),

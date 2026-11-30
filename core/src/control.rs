@@ -84,6 +84,11 @@ pub enum ControlCmd {
     CreateClip { track: u8, scene: u8, bars: u8 },
     /// Cambia la página de remote controls del device activo en la pista seleccionada.
     RemotePageDelta { delta: i8 },
+    /// Bus de retorno compartido por los sends del mixer.
+    SetFxReturnMode { mode: u8 },
+    SetFxReturnLevel { value: f32 },
+    SetFxReturnTime { value: f32 },
+    SetFxReturnTone { value: f32 },
 }
 
 const OP_LAUNCH_CLIP: u32 = 1;
@@ -128,6 +133,10 @@ const OP_SET_GROOVE_FX_PITCH: u32 = 39;
 const OP_SET_GROOVE_FX_FILTER: u32 = 40;
 const OP_SET_GROOVE_FX_PERFORM: u32 = 41;
 const OP_REMOTE_PAGE_DELTA: u32 = 42;
+const OP_SET_FX_RETURN_MODE: u32 = 43;
+const OP_SET_FX_RETURN_LEVEL: u32 = 44;
+const OP_SET_FX_RETURN_TIME: u32 = 45;
+const OP_SET_FX_RETURN_TONE: u32 = 46;
 
 #[inline] fn pack_unit(v: f32) -> u32 { (v.clamp(0.0, 1.0) * 16383.0).round() as u32 }
 #[inline] fn unpack_unit(v: u32) -> f32 { v as f32 / 16383.0 }
@@ -182,6 +191,10 @@ impl ControlCmd {
             ControlCmd::CreateClip { track, scene, bars } => (OP_CREATE_CLIP, track, scene,
                 bars as u32, track == TRACK_CURSOR, scene == SCENE_CURSOR),
             ControlCmd::RemotePageDelta { delta } => (OP_REMOTE_PAGE_DELTA, 0, 0, pack_delta(delta), false, false),
+            ControlCmd::SetFxReturnMode { mode } => (OP_SET_FX_RETURN_MODE, mode, 0, 0, false, false),
+            ControlCmd::SetFxReturnLevel { value } => (OP_SET_FX_RETURN_LEVEL, 0, 0, pack_unit(value), false, false),
+            ControlCmd::SetFxReturnTime { value } => (OP_SET_FX_RETURN_TIME, 0, 0, pack_unit(value), false, false),
+            ControlCmd::SetFxReturnTone { value } => (OP_SET_FX_RETURN_TONE, 0, 0, pack_unit(value), false, false),
         };
         let a5 = if tc { 0 } else { a.min(31) } as u32;
         let b5 = if sc { 0 } else { b.min(31) } as u32;
@@ -240,6 +253,10 @@ impl ControlCmd {
             OP_LIVE_PAD_OFF => ControlCmd::LivePadOff { pad: a },
             OP_CREATE_CLIP => ControlCmd::CreateClip { track, scene, bars: v.min(255) as u8 },
             OP_REMOTE_PAGE_DELTA => ControlCmd::RemotePageDelta { delta: unpack_delta(v) },
+            OP_SET_FX_RETURN_MODE => ControlCmd::SetFxReturnMode { mode: a.min(4) },
+            OP_SET_FX_RETURN_LEVEL => ControlCmd::SetFxReturnLevel { value: unpack_unit(v) },
+            OP_SET_FX_RETURN_TIME => ControlCmd::SetFxReturnTime { value: unpack_unit(v) },
+            OP_SET_FX_RETURN_TONE => ControlCmd::SetFxReturnTone { value: unpack_unit(v) },
             _ => return None,
         })
     }
@@ -248,6 +265,7 @@ impl ControlCmd {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::FX_RETURN_CHORUS;
 
     fn rt(c: ControlCmd) -> ControlCmd { ControlCmd::decode(c.encode()).unwrap() }
 
@@ -265,6 +283,24 @@ mod tests {
     ControlCmd::ToggleMetronome, ControlCmd::Play, ControlCmd::Stop,
             ControlCmd::Record, ControlCmd::TapTempo, ControlCmd::FillToggle, ControlCmd::GrooveToggle,
         ] { assert_eq!(rt(c), c); }
+    }
+
+    #[test]
+    fn roundtrip_retorno_compartido() {
+        assert_eq!(rt(ControlCmd::SetFxReturnMode { mode: FX_RETURN_CHORUS }),
+                   ControlCmd::SetFxReturnMode { mode: FX_RETURN_CHORUS });
+        for c in [
+            ControlCmd::SetFxReturnLevel { value: 0.42 },
+            ControlCmd::SetFxReturnTime { value: 0.7 },
+            ControlCmd::SetFxReturnTone { value: 0.25 },
+        ] {
+            match rt(c) {
+                ControlCmd::SetFxReturnLevel { value } => assert!((value - 0.42).abs() < 1e-4),
+                ControlCmd::SetFxReturnTime { value } => assert!((value - 0.7).abs() < 1e-4),
+                ControlCmd::SetFxReturnTone { value } => assert!((value - 0.25).abs() < 1e-4),
+                _ => panic!("opcode incorrecto"),
+            }
+        }
     }
 
     #[test]

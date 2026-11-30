@@ -21,7 +21,7 @@ pub mod json;
 pub use clip::{Clip, ClipState, FollowAction, LaunchMode, MidiNote, Quantize};
 pub use track::{PluginKind, PluginSlot, Track, TrackKind};
 pub use scene::Scene;
-pub use session::{SessionState, FORMAT_VERSION};
+pub use session::{fx_return_label, SessionState, FORMAT_VERSION, FX_RETURN_CHORUS, FX_RETURN_DELAY, FX_RETURN_DRIVE, FX_RETURN_OFF, FX_RETURN_REVERB};
 pub use audio_state::{ClipAudioRef, ClipMeta, SessionAudio, TrackAudio};
 pub use control::{ControlCmd, SCENE_CURSOR, TRACK_CURSOR};
 pub use remote::{DeviceRef, DeviceRemoteControls, MacroMapping, MacroSlot, MidiLearnBinding, ParamTarget, RemoteCmd, RemoteControlPage, RemoteParamUpdate};

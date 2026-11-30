@@ -72,3 +72,24 @@ fn midi_note_expresiones_serde_roundtrip_y_defaults() {
     assert_eq!(old_n.timbre, 0.0);
     assert_eq!(old_n.pressure, 0.0);
 }
+
+#[test]
+fn retorno_compartido_viaja_al_snapshot_y_sobrevive_al_json() {
+    let mut s = SessionState::default();
+    s.fx_return_mode = FX_RETURN_DELAY;
+    s.fx_return_level = 0.42;
+    s.fx_return_time = 0.7;
+    s.fx_return_tone = 0.3;
+    s.tracks[0].sends[0] = 0.6;
+
+    let a = SessionAudio::from_state(&s);
+    assert_eq!(a.fx_return_mode, FX_RETURN_DELAY);
+    assert!((a.fx_return_level - 0.42).abs() < 1e-5);
+    assert!((a.fx_return_time - 0.7).abs() < 1e-5);
+    assert!((a.fx_return_tone - 0.3).abs() < 1e-5);
+    assert!((a.tracks[0].sends[0] - 0.6).abs() < 1e-5);
+
+    let back = SessionState::from_json(&s.to_json()).unwrap();
+    assert_eq!(back.fx_return_mode, FX_RETURN_DELAY);
+    assert!((back.fx_return_level - 0.42).abs() < 1e-5);
+}

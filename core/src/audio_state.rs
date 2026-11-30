@@ -92,6 +92,11 @@ pub struct SessionAudio {
     pub groove_fx_pitch: f32,
     pub groove_fx_filter: f32,
     pub groove_fx_perform: f32,
+    /// Bus de retorno compartido por los sends del mixer.
+    pub fx_return_mode: u8,
+    pub fx_return_level: f32,
+    pub fx_return_time: f32,
+    pub fx_return_tone: f32,
     /// Contador de grabaciones iniciadas (ver SessionState::rec_seq).
     pub rec_seq: u32,
     pub quantize: Quantize, // global (stops del launcher)
@@ -122,6 +127,8 @@ impl Default for SessionAudio {
             tracks: [TrackAudio::EMPTY; MAX_TRACKS], track_count: 0, any_solo: false,
             tempo: 120.0, playing: false, master_volume: 0.8, groove_master: 1.0,
             groove_fx_pitch: 0.5, groove_fx_filter: 0.5, groove_fx_perform: 0.0,
+            fx_return_mode: crate::session::FX_RETURN_REVERB,
+            fx_return_level: 0.6, fx_return_time: 0.5, fx_return_tone: 0.5,
             rec_seq: 0,
             mod_snapshot: ModSnapshotRt::default(),
             quantize: Quantize::One, fill_mode: false, metronome: false,
@@ -148,6 +155,10 @@ impl SessionAudio {
             groove_fx_pitch: s.groove_fx_pitch,
             groove_fx_filter: s.groove_fx_filter,
             groove_fx_perform: s.groove_fx_perform,
+            fx_return_mode: s.fx_return_mode,
+            fx_return_level: s.fx_return_level,
+            fx_return_time: s.fx_return_time,
+            fx_return_tone: s.fx_return_tone,
             rec_seq: s.rec_seq,
             quantize: s.quantize, fill_mode: s.fill_mode, metronome: s.metronome,
             metronome_mode: s.metronome_mode, metronome_subdiv: s.metronome_subdiv,

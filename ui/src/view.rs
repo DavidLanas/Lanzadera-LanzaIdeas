@@ -2260,6 +2260,7 @@ impl SessionView {
                 for t in 0..n { self.strip(ui, shared, Some(t), audio_on, &mut cmds); }
                 self.strip(ui, shared, None, audio_on, &mut cmds);
                 self.groove_master_strip(ui, shared, &mut cmds);
+                self.fx_return_strip(ui, shared, &mut cmds);
             });
         });
         for c in cmds { shared.apply_control(c); }
@@ -2303,6 +2304,61 @@ impl SessionView {
                     }
                     let db = if vol <= 0.0001 { "-inf".to_string() } else { format!("{:.1}", 20.0 * vol.log10()) };
                     ui.label(egui::RichText::new(db).size(9.0).color(T.text_dim));
+                });
+            });
+    }
+
+    /// Retorno compartido: los sends de todas las pistas llegan aquí.
+    /// Un solo efecto procedural (Off/Reverb/Delay/Chorus/Drive) y nivel/tiempo/tone.
+    fn fx_return_strip(&mut self, ui: &mut egui::Ui, shared: &SessionShared, cmds: &mut Vec<ControlCmd>) {
+        use lanzadera_core::{fx_return_label, FX_RETURN_CHORUS, FX_RETURN_DELAY,
+            FX_RETURN_DRIVE, FX_RETURN_OFF, FX_RETURN_REVERB};
+
+        let (mut mode, mut level, mut time, mut tone) = {
+            let st = shared.state.lock().unwrap();
+            (st.fx_return_mode, st.fx_return_level, st.fx_return_time, st.fx_return_tone)
+        };
+
+        egui::Frame::none()
+            .fill(T.strip_bg)
+            .rounding(Rounding::same(6.0))
+            .stroke(egui::Stroke::new(1.0, T.accent.gamma_multiply(0.85)))
+            .inner_margin(6.0)
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(92.0);
+                    ui.label(egui::RichText::new("FX RET").size(11.0).color(T.accent).strong())
+                        .on_hover_text("Bus de retorno compartido por los sends de todas las pistas");
+                    egui::ComboBox::from_id_source("fx_return_mode")
+                        .width(80.0)
+                        .selected_text(fx_return_label(mode))
+                        .show_ui(ui, |ui| {
+                            for m in [FX_RETURN_OFF, FX_RETURN_REVERB, FX_RETURN_DELAY, FX_RETURN_CHORUS, FX_RETURN_DRIVE] {
+                                if ui.selectable_label(mode == m, fx_return_label(m)).clicked() {
+                                    mode = m;
+                                    cmds.push(ControlCmd::SetFxReturnMode { mode: m });
+                                }
+                            }
+                        });
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Lvl").size(9.0).color(T.text_dim));
+                        if ui.add(egui::Slider::new(&mut level, 0.0..=1.0).show_value(false)).changed() {
+                            cmds.push(ControlCmd::SetFxReturnLevel { value: level });
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Time").size(9.0).color(T.text_dim));
+                        if ui.add(egui::Slider::new(&mut time, 0.0..=1.0).show_value(false)).changed() {
+                            cmds.push(ControlCmd::SetFxReturnTime { value: time });
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Tone").size(9.0).color(T.text_dim));
+                        if ui.add(egui::Slider::new(&mut tone, 0.0..=1.0).show_value(false)).changed() {
+                            cmds.push(ControlCmd::SetFxReturnTone { value: tone });
+                        }
+                    });
                 });
             });
     }
@@ -2818,6 +2874,8 @@ impl SessionView {
                             ModTarget::Mixer { track, control: MixerModTarget::Pan },
                             ModTarget::Mixer { track, control: MixerModTarget::Send(0) },
                             ModTarget::Mixer { track, control: MixerModTarget::Send(1) },
+                            ModTarget::Mixer { track, control: MixerModTarget::Send(2) },
+                            ModTarget::Mixer { track, control: MixerModTarget::Send(3) },
                             ModTarget::Groove(GrooveModTarget::Master),
                             ModTarget::Groove(GrooveModTarget::FxPitch),
                             ModTarget::Groove(GrooveModTarget::FxFilter),
@@ -2918,6 +2976,16 @@ impl SessionView {
                     if widgets::knob(ui, &mut pan, -1.0, 1.0, 0.0, "Pan") {
                         cmds.push(ControlCmd::SetPan { track: t as u8, value: pan });
                     }
+                    // S1 alimenta el retorno compartido. S2..S4 siguen disponibles
+                    // por MIDI y como destinos de modulación.
+                    let mut send = shared.state.lock().unwrap().tracks.get(t)
+                        .map(|tr| tr.sends[0]).unwrap_or(0.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("FX").size(9.0).color(T.accent));
+                        if ui.add(egui::Slider::new(&mut send, 0.0..=1.0).show_value(false)).changed() {
+                            cmds.push(ControlCmd::SetSend { track: t as u8, send: 0, value: send });
+                        }
+                    }).response.on_hover_text("Envío al bus de retorno (S1). S2–S4 por MIDI/modulación");
                 } else {
                     ui.add_space(50.0);
                 }

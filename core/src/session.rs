@@ -17,9 +17,34 @@ fn default_groove_fx_perform() -> f32 { 0.0 }
 fn default_metro_mode() -> u8 { 0 } // 0=Always, 1=RecordCountIn, 2=Off
 fn default_metro_subdiv() -> u8 { 1 } // 0=1/4,1=1/8,2=1/16,3=1/32
 
+/// Modos del bus de retorno compartido. Los cuatro sends de cada pista alimentan
+/// este único retorno; el modo elige el efecto procedural que lo procesa.
+pub const FX_RETURN_OFF: u8 = 0;
+pub const FX_RETURN_REVERB: u8 = 1;
+pub const FX_RETURN_DELAY: u8 = 2;
+pub const FX_RETURN_CHORUS: u8 = 3;
+pub const FX_RETURN_DRIVE: u8 = 4;
+
+/// Etiqueta corta para la UI y los tooltips.
+pub fn fx_return_label(mode: u8) -> &'static str {
+    match mode {
+        FX_RETURN_OFF => "Off",
+        FX_RETURN_REVERB => "Reverb",
+        FX_RETURN_DELAY => "Delay",
+        FX_RETURN_CHORUS => "Chorus",
+        FX_RETURN_DRIVE => "Drive",
+        _ => "Off",
+    }
+}
+
+fn default_fx_return_mode() -> u8 { FX_RETURN_REVERB }
+fn default_fx_return_level() -> f32 { 0.6 }
+fn default_fx_return_time() -> f32 { 0.5 }
+fn default_fx_return_tone() -> f32 { 0.5 }
+
 /// Versión del formato del archivo de proyecto. Súbela cuando cambie la estructura de
 /// forma incompatible y añade el paso de migración en `SessionState::migrate`.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Preset de Groove Machine guardado dentro del proyecto (.lanzadera).
 /// `json` es el estado completo serializado por GrooveModel::to_json().
@@ -125,6 +150,18 @@ pub struct SessionState {
     pub groove_fx_filter: f32,
     #[serde(default = "default_groove_fx_perform")]
     pub groove_fx_perform: f32,
+    /// Bus de retorno compartido por los sends del mixer (0=Off, 1=Reverb, 2=Delay, 3=Chorus, 4=Drive).
+    #[serde(default = "default_fx_return_mode")]
+    pub fx_return_mode: u8,
+    /// Nivel del retorno en el master (0.0..1.0).
+    #[serde(default = "default_fx_return_level")]
+    pub fx_return_level: f32,
+    /// Tiempo/decay/depth del efecto (0.0..1.0).
+    #[serde(default = "default_fx_return_time")]
+    pub fx_return_time: f32,
+    /// Tone / amortiguación del efecto (0.0..1.0, más alto = más brillante).
+    #[serde(default = "default_fx_return_tone")]
+    pub fx_return_tone: f32,
     /// Layout de ventanas emergentes (posición/tamaño/visibilidad).
     #[serde(default)]
     pub window_layout: WindowLayoutState,
@@ -185,6 +222,10 @@ impl Default for SessionState {
             groove_fx_pitch: 0.5,
             groove_fx_filter: 0.5,
             groove_fx_perform: 0.0,
+            fx_return_mode: default_fx_return_mode(),
+            fx_return_level: default_fx_return_level(),
+            fx_return_time: default_fx_return_time(),
+            fx_return_tone: default_fx_return_tone(),
             window_layout: WindowLayoutState::default(),
             overdub: false,
             rec_seq: 0,
@@ -509,6 +550,10 @@ impl SessionState {
             ControlCmd::SetGrooveFxPitch { value } => self.groove_fx_pitch = value.clamp(0.0, 1.0),
             ControlCmd::SetGrooveFxFilter { value } => self.groove_fx_filter = value.clamp(0.0, 1.0),
             ControlCmd::SetGrooveFxPerform { value } => self.groove_fx_perform = value.clamp(0.0, 1.0),
+            ControlCmd::SetFxReturnMode { mode } => self.fx_return_mode = mode.min(FX_RETURN_DRIVE),
+            ControlCmd::SetFxReturnLevel { value } => self.fx_return_level = value.clamp(0.0, 1.0),
+            ControlCmd::SetFxReturnTime { value } => self.fx_return_time = value.clamp(0.0, 1.0),
+            ControlCmd::SetFxReturnTone { value } => self.fx_return_tone = value.clamp(0.0, 1.0),
             ControlCmd::ToggleMute { track } => { let t = self.resolve_track(track); if let Some(tr) = self.tracks.get_mut(t) { tr.mute = !tr.mute; } }
             ControlCmd::ToggleSolo { track } => { let t = self.resolve_track(track); if let Some(tr) = self.tracks.get_mut(t) { tr.solo = !tr.solo; } }
             ControlCmd::ToggleArm { track } => { let t = self.resolve_track(track); if let Some(tr) = self.tracks.get_mut(t) { tr.arm = !tr.arm; } }

@@ -26,6 +26,7 @@ pub mod clap_host;
 pub mod clap_params;
 pub mod param_queue;
 pub mod modulation_rt;
+pub mod fx_return;
 #[cfg(feature = "clap")]
 pub mod clap_services;
 

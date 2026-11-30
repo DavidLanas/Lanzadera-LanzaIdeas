@@ -42,6 +42,12 @@ impl SessionState {
                 }
             }
         }
+        // Bus de retorno: los proyectos anteriores no tenían estas claves y serde
+        // ya aplicó los defaults; aquí solo normalizamos valores fuera de rango.
+        self.fx_return_mode = self.fx_return_mode.min(crate::session::FX_RETURN_DRIVE);
+        self.fx_return_level = self.fx_return_level.clamp(0.0, 1.0);
+        self.fx_return_time = self.fx_return_time.clamp(0.0, 1.0);
+        self.fx_return_tone = self.fx_return_tone.clamp(0.0, 1.0);
         self.format_version = FORMAT_VERSION;
         self.sync_remote_controls();
         Ok(())
@@ -106,5 +112,19 @@ mod tests {
         let c = loaded.tracks[0].clips[0].as_ref().unwrap();
         assert_eq!(c.probability, 1.0);
         assert!((c.midi_notes[0].probability - 0.4).abs() < 0.0001);
+    }
+
+    #[test]
+    fn proyectos_antiguos_obtienen_retorno_por_defecto() {
+        let mut v = default_json_value();
+        let obj = v.as_object_mut().unwrap();
+        for key in ["fx_return_mode", "fx_return_level", "fx_return_time", "fx_return_tone"] {
+            obj.remove(key);
+        }
+        v["format_version"] = serde_json::json!(2);
+        let s = SessionState::from_json(&v.to_string()).unwrap();
+        assert_eq!(s.fx_return_mode, crate::session::FX_RETURN_REVERB);
+        assert!(s.fx_return_level > 0.0);
+        assert_eq!(s.format_version, FORMAT_VERSION);
     }
 }
