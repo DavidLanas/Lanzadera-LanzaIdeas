@@ -41,7 +41,7 @@ fn main() {
     let mut tail = 0.0f32;
     for b in 0..400 {
         q.clear();
-        if b == 0 { q.note_off(0, 60, 0); }
+        if b == 0 { q.note_off(0, 60, 0, 0); }
         assert!(vst3_slot::process(&mut slot, q.as_slice(), fr, &silence, &silence));
         tail = peak(&slot);
     }

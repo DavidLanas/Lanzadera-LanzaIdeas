@@ -54,3 +54,11 @@ required-features = ["vst3"]
 [[example]]
 name = "plugin_gui_probe"
 required-features = ["vst3"]
+
+[[example]]
+name = "clap_param_sweep"
+required-features = ["clap"]
+
+[[example]]
+name = "vst3_param_sweep"
+required-features = ["vst3"]

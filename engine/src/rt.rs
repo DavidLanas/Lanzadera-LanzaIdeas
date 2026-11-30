@@ -4,6 +4,7 @@
 //! (mismo patrón que store.rs de Caja: AtomicU32 con bits de f32 para picos).
 //! El audio ESCRIBE, la GUI/LEDs LEEN. Nunca hay locks aquí.
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use lanzadera_core::modulation::MAX_MOD_SOURCES_PER_TRACK;
 use lanzadera_core::{ClipState, MAX_SCENES, MAX_TRACKS};
 
 pub fn encode_state(s: ClipState) -> u8 {
@@ -26,6 +27,13 @@ pub struct RtStore {
     playhead:     [AtomicU32; MAX_TRACKS], // ticks del clip activo
     active_scene: [AtomicU8;  MAX_TRACKS], // 0xFF = sin clip activo
     peak:         [AtomicU32; MAX_TRACKS + 1], // f32 bits; último = master
+    /// Valores *efectivos* (base + modulación) publicados por el audio para la GUI.
+    mod_volume:   [AtomicU32; MAX_TRACKS], // f32 bits
+    mod_pan:      [AtomicU32; MAX_TRACKS], // f32 bits
+    mod_send1:    [AtomicU32; MAX_TRACKS], // f32 bits
+    mod_groove_master: AtomicU32, // f32 bits; groove_master + modulación
+    /// Valor actual de cada fuente de modulación, para la vista Fuentes.
+    mod_source:   [AtomicU32; MAX_TRACKS * MAX_MOD_SOURCES_PER_TRACK], // f32 bits
     groove_step:    AtomicU8,  // step actual del motor de Caja (0..15, 255=parado)
     groove_peak: AtomicU32, // f32 bits; pico del Groove
 }
@@ -37,6 +45,13 @@ impl RtStore {
             playhead:     std::array::from_fn(|_| AtomicU32::new(0)),
             active_scene: std::array::from_fn(|_| AtomicU8::new(0xFF)),
             peak:         std::array::from_fn(|_| AtomicU32::new(0)),
+            // NaN = «el audio aún no ha publicado este valor». Así la GUI no
+            // dibuja una marca de modulación antes del primer bloque.
+            mod_volume:   std::array::from_fn(|_| AtomicU32::new(f32::NAN.to_bits())),
+            mod_pan:      std::array::from_fn(|_| AtomicU32::new(f32::NAN.to_bits())),
+            mod_send1:    std::array::from_fn(|_| AtomicU32::new(f32::NAN.to_bits())),
+            mod_groove_master: AtomicU32::new(f32::NAN.to_bits()),
+            mod_source:   std::array::from_fn(|_| AtomicU32::new(f32::NAN.to_bits())),
             groove_step:    AtomicU8::new(255),
             groove_peak: AtomicU32::new(0),
         }
@@ -56,6 +71,28 @@ impl RtStore {
     }
     pub fn set_peak(&self, t: usize, v: f32) { self.peak[t].store(v.to_bits(), Ordering::Relaxed); }
     pub fn peak(&self, t: usize) -> f32 { f32::from_bits(self.peak[t].load(Ordering::Relaxed)) }
+    pub fn set_mod_mix(&self, t: usize, volume: f32, pan: f32, send1: f32) {
+        self.mod_volume[t].store(volume.to_bits(), Ordering::Relaxed);
+        self.mod_pan[t].store(pan.to_bits(), Ordering::Relaxed);
+        self.mod_send1[t].store(send1.to_bits(), Ordering::Relaxed);
+    }
+    pub fn mod_volume(&self, t: usize) -> f32 { f32::from_bits(self.mod_volume[t].load(Ordering::Relaxed)) }
+    pub fn mod_pan(&self, t: usize) -> f32 { f32::from_bits(self.mod_pan[t].load(Ordering::Relaxed)) }
+    pub fn mod_send1(&self, t: usize) -> f32 { f32::from_bits(self.mod_send1[t].load(Ordering::Relaxed)) }
+    pub fn set_mod_groove_master(&self, v: f32) {
+        self.mod_groove_master.store(v.to_bits(), Ordering::Relaxed);
+    }
+    pub fn mod_groove_master(&self) -> f32 {
+        f32::from_bits(self.mod_groove_master.load(Ordering::Relaxed))
+    }
+    pub fn set_mod_source(&self, t: usize, i: usize, v: f32) {
+        if t >= MAX_TRACKS || i >= MAX_MOD_SOURCES_PER_TRACK { return; }
+        self.mod_source[t * MAX_MOD_SOURCES_PER_TRACK + i].store(v.to_bits(), Ordering::Relaxed);
+    }
+    pub fn mod_source(&self, t: usize, i: usize) -> f32 {
+        if t >= MAX_TRACKS || i >= MAX_MOD_SOURCES_PER_TRACK { return 0.0; }
+        f32::from_bits(self.mod_source[t * MAX_MOD_SOURCES_PER_TRACK + i].load(Ordering::Relaxed))
+    }
     pub fn set_groove_step(&self, step: u8) { self.groove_step.store(step, Ordering::Relaxed); }
     pub fn groove_step(&self) -> u8 { self.groove_step.load(Ordering::Relaxed) }
     pub fn set_groove_peak(&self, v: f32) { self.groove_peak.store(v.to_bits(), Ordering::Relaxed); }
@@ -65,6 +102,28 @@ impl RtStore {
 #[cfg(test)]
 mod rec_queued_rt_tests {
     use super::*;
+
+    #[test]
+    fn mod_mix_efectivo_viaja_audio_a_gui() {
+        let rt = RtStore::new();
+        rt.set_mod_mix(3, 0.82, -0.35, 0.6);
+        assert!((rt.mod_volume(3) - 0.82).abs() < 1e-6);
+        assert!((rt.mod_pan(3) + 0.35).abs() < 1e-6);
+        assert!((rt.mod_send1(3) - 0.6).abs() < 1e-6);
+        assert!(rt.mod_volume(2).is_nan(), "sin publicar debe ser «sin dato»");
+        rt.set_mod_groove_master(0.67);
+        assert!((rt.mod_groove_master() - 0.67).abs() < 1e-6);
+    }
+
+    #[test]
+    fn valores_de_fuentes_viajan_audio_a_gui() {
+        let rt = RtStore::new();
+        rt.set_mod_source(0, 0, -0.42);
+        rt.set_mod_source(1, 3, 0.87);
+        assert!((rt.mod_source(0, 0) + 0.42).abs() < 1e-6);
+        assert!((rt.mod_source(1, 3) - 0.87).abs() < 1e-6);
+        assert!(rt.mod_source(0, 1).is_nan(), "sin publicar debe ser «sin dato»");
+    }
 
     #[test]
     fn roundtrip_de_todos_los_estados() {

@@ -626,6 +626,16 @@ impl Renderer {
             Some(&shared.midi_cc_bank),
         );
         let mod_mix = self.mod_rt.mix(&audio);
+        // Feedback lock-free para que la GUI pinte el valor efectivo (base +
+        // modulación) junto al valor base de los controles.
+        shared.rt.set_mod_groove_master(mod_mix.groove_master);
+        for t in 0..n {
+            shared.rt.set_mod_mix(t, mod_mix.volume[t], mod_mix.pan[t], mod_mix.sends[t][0]);
+            let srcs = audio.mod_snapshot.patches[t].source_count as usize;
+            for i in 0..srcs {
+                shared.rt.set_mod_source(t, i, self.mod_rt.value(t, i));
+            }
+        }
 
         // Caja: recoge parámetros del kit una vez por bloque.
         self.caja_engine.begin_block(&self.caja_kit, &self.caja_host);

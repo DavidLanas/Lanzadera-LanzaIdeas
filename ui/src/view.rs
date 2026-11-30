@@ -2299,7 +2299,8 @@ impl SessionView {
                     ui.label(egui::RichText::new("GROOVE").size(11.0).color(T.accent_gold).strong())
                         .on_hover_text("Master del Groove Machine (slider del MK3)");
                     ui.add_space(50.0);
-                    if widgets::fader(ui, &mut vol, 120.0, level) {
+                    if widgets::fader_with_effective(ui, &mut vol, 120.0, level,
+                        Some(shared.rt.mod_groove_master())) {
                         cmds.push(ControlCmd::SetGrooveMasterVol { value: vol });
                     }
                     let db = if vol <= 0.0001 { "-inf".to_string() } else { format!("{:.1}", 20.0 * vol.log10()) };
@@ -2698,6 +2699,10 @@ impl SessionView {
             }
         };
 
+        let live_source = |t: usize, i: usize| -> Option<f32> {
+            let v = shared.rt.mod_source(t, i);
+            v.is_finite().then_some(v)
+        };
         let mod_view = self.mod_view;
         egui::ScrollArea::vertical().id_source(("mixer_mod_tab", track)).show(ui, |ui| {
             if patch.sources.is_empty() {
@@ -2732,7 +2737,7 @@ impl SessionView {
                     ui.label(egui::RichText::new("CURVA").size(9.0).strong().color(T.text_dim));
                 });
                 ui.separator();
-                for src in &patch.sources {
+                for (i, src) in patch.sources.iter().enumerate() {
                     let rs = patch.routings.iter().filter(|r| r.source_id == src.id).collect::<Vec<_>>();
                     if rs.is_empty() { continue; }
                     let color = match src.kind {
@@ -2747,6 +2752,14 @@ impl SessionView {
                         let name = if src.name.trim().is_empty() { src.kind.label().to_string() } else { src.name.clone() };
                         ui.label(egui::RichText::new(name).size(10.0).strong().color(color));
                         ui.label(egui::RichText::new(format!("· {}", src.kind.label())).size(9.0).color(T.text_dim));
+                        let live_opt = live_source(track, i);
+                        let live_txt = match live_opt {
+                            Some(v) if src.params.bipolar => format!("{:+.2}", v),
+                            Some(v) => format!("{:.2}", v),
+                            None => "—".to_string(),
+                        };
+                        ui.label(egui::RichText::new(format!("· live {}", live_txt))
+                            .size(9.0).monospace().color(T.accent_gold));
                     });
                     for r in rs {
                         ui.horizontal(|ui| {
@@ -2791,9 +2804,15 @@ impl SessionView {
                 return;
             }
 
-            for src in &patch.sources {
+            for (i, src) in patch.sources.iter().enumerate() {
                 let header = if src.name.trim().is_empty() { src.kind.label().to_string() } else { src.name.clone() };
-                ui.collapsing(format!("{} · {}", header, src.kind.label()), |ui| {
+                let live_opt = live_source(track, i);
+                let live_txt = match live_opt {
+                    Some(v) if src.params.bipolar => format!("{:+.2}", v),
+                    Some(v) => format!("{:.2}", v),
+                    None => "—".to_string(),
+                };
+                ui.collapsing(format!("{} · {} · live {}", header, src.kind.label(), live_txt), |ui| {
                     ui.horizontal(|ui| {
                         let mut enabled = src.enabled;
                         if ui.checkbox(&mut enabled, "Activa").changed() {
@@ -2803,6 +2822,10 @@ impl SessionView {
                             shared.queue_mod_cmd(ModCmd::RemoveSource { track, id: src.id });
                         }
                     });
+                    let live = live_opt.unwrap_or(0.0);
+                    let bar = if src.params.bipolar { (live + 1.0) * 0.5 } else { live };
+                    ui.add(egui::ProgressBar::new(bar.clamp(0.0, 1.0)).desired_width(150.0)
+                        .text(format!("Valor en vivo · {}", live_txt)));
 
                     let mut p = src.params;
                     let mut p_changed = false;
@@ -3007,7 +3030,7 @@ impl SessionView {
                 }
 
                 if let Some(t) = track {
-                    if widgets::knob(ui, &mut pan, -1.0, 1.0, 0.0, "Pan") {
+                    if widgets::knob_with_effective(ui, &mut pan, -1.0, 1.0, 0.0, "Pan", Some(shared.rt.mod_pan(t))) {
                         cmds.push(ControlCmd::SetPan { track: t as u8, value: pan });
                     }
                     // S1 alimenta el retorno compartido. S2..S4 siguen disponibles
@@ -3019,12 +3042,17 @@ impl SessionView {
                         if ui.add(egui::Slider::new(&mut send, 0.0..=1.0).show_value(false)).changed() {
                             cmds.push(ControlCmd::SetSend { track: t as u8, send: 0, value: send });
                         }
+                        let eff = shared.rt.mod_send1(t);
+                        if eff.is_finite() && (eff - send).abs() > 0.005 {
+                            ui.label(egui::RichText::new(format!("∼{:.2}", eff)).size(8.0).color(T.accent_gold));
+                        }
                     }).response.on_hover_text("Envío al bus de retorno (S1). S2–S4 por MIDI/modulación");
                 } else {
                     ui.add_space(50.0);
                 }
 
-                if widgets::fader(ui, &mut vol, 120.0, level) {
+                let eff_vol = track.map(|t| shared.rt.mod_volume(t));
+                if widgets::fader_with_effective(ui, &mut vol, 120.0, level, eff_vol) {
                     cmds.push(match track {
                         Some(t) => ControlCmd::SetVolume { track: t as u8, value: vol },
                         None => ControlCmd::SetMasterVol { value: vol },

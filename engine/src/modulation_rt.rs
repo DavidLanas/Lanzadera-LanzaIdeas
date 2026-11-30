@@ -300,6 +300,13 @@ impl ModRuntime {
         level
     }
 
+    /// Valor ya formateado de una fuente por índice, para publicarlo a la GUI.
+    #[inline]
+    pub fn value(&self, t: usize, i: usize) -> f32 {
+        if t >= MAX_TRACKS || i >= MAX_MOD_SOURCES_PER_TRACK { return 0.0; }
+        self.values[t][i]
+    }
+
     /// Valor de una fuente por ID estable dentro del parche de una pista.
     #[inline]
     pub fn source(&self, patch: &ModPatchRt, t: usize, source_id: u32) -> f32 {
@@ -667,6 +674,19 @@ mod tests {
         let mut rt = ModRuntime::default();
         rt.eval_block(&audio, 128, 48000.0, 0);
         assert_ne!(rt.source(&audio.mod_snapshot.patches[0], 0, id), 0.0);
+    }
+
+    #[test]
+    fn valor_publicado_para_gui_corresponde_a_la_fuente() {
+        let mut st = SessionState::default();
+        st.playing = true;
+        let id = st.tracks[0].modulation.add_source(ModSourceKind::RandomHold).unwrap();
+        let audio = SessionAudio::from_state(&st);
+        let mut rt = ModRuntime::default();
+        rt.eval_block(&audio, 128, 48000.0, 0);
+        let esperado = rt.source(&audio.mod_snapshot.patches[0], 0, id);
+        assert!((rt.value(0, 0) - esperado).abs() < 1e-6);
+        assert_eq!(rt.value(0, 1), 0.0);
     }
 
     #[test]

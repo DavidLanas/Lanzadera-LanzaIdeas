@@ -8,6 +8,15 @@ use crate::theme::T;
 /// Knob de arrastre vertical. Doble click → valor por defecto.
 /// Shift = ajuste fino (encoder fino).
 pub fn knob(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32, label: &str) -> bool {
+    knob_with_effective(ui, value, min, max, default, label, None)
+}
+
+/// Igual que `knob`, pero marca con un punto dorado la posición *efectiva*
+/// (base + modulación) cuando el control está siendo modulado.
+pub fn knob_with_effective(
+    ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32, label: &str,
+    effective: Option<f32>,
+) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 50.0), Sense::click_and_drag());
     let mut changed = false;
     if resp.dragged() {
@@ -32,6 +41,13 @@ pub fn knob(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32
     p.add(egui::Shape::line(pts, Stroke::new(2.5, T.knob_arc)));
     let ang = (-225.0 + 270.0 * t).to_radians();
     p.line_segment([c, c + vec2(ang.cos(), ang.sin()) * (r - 4.0)], Stroke::new(2.0, Color32::WHITE));
+    if let Some(eff) = effective.filter(|v| v.is_finite()) {
+        if (eff - *value).abs() > 0.005 {
+            let te = ((eff - min) / (max - min)).clamp(0.0, 1.0);
+            let ae = (-225.0 + 270.0 * te).to_radians();
+            p.circle_filled(c + vec2(ae.cos(), ae.sin()) * (r + 2.0), 3.0, T.accent_gold);
+        }
+    }
     p.text(rect.center_bottom(), Align2::CENTER_BOTTOM, label, FontId::proportional(10.0), T.text_dim);
     changed
 }
@@ -39,6 +55,14 @@ pub fn knob(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32
 /// Fader vertical + meter LED. Click fija el valor; arrastrar lo mueve.
 /// Shift = ajuste fino.
 pub fn fader(ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32) -> bool {
+    fader_with_effective(ui, value, height, level, None)
+}
+
+/// Igual que `fader`, pero dibuja una línea dorada en el nivel efectivo
+/// (base + modulación) cuando el control está siendo modulado.
+pub fn fader_with_effective(
+    ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32, effective: Option<f32>,
+) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(34.0, height), Sense::click_and_drag());
     let mut changed = false;
     if resp.dragged() {
@@ -63,6 +87,15 @@ pub fn fader(ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32) -> boo
     );
     let thumb = Rect::from_center_size(pos2(track.center().x, y), vec2(22.0, 8.0));
     p.rect_filled(thumb, Rounding::same(2.0), T.fader_thumb);
+    if let Some(eff) = effective.filter(|v| v.is_finite()) {
+        if (eff - *value).abs() > 0.005 {
+            let ey = rect.bottom() - eff.clamp(0.0, 1.0) * height;
+            p.line_segment(
+                [pos2(track.min.x - 3.0, ey), pos2(track.max.x + 3.0, ey)],
+                Stroke::new(2.0, T.accent_gold),
+            );
+        }
+    }
 
     // Meter LED (verde → amarillo → rojo).
     let m = Rect::from_min_size(rect.min + vec2(24.0, 0.0), vec2(6.0, height));
