@@ -5095,16 +5095,28 @@ impl SessionView {
 
             let avail = ui.available_height().max(200.0);
             let gap = 8.0;
-            // SOURCE más compacto para dar altura a PADS y evitar scroll.
-            let rack_h = 92.0_f32.min((avail * 0.14).max(72.0));
+            // SOURCE más compacto para dar altura a PADS y evitar scroll. El rack
+            // admite dos líneas de cabecera cuando la ventana es estrecha.
+            let rack_h = 100.0_f32.min((avail * 0.14).max(88.0));
             let top_h = (avail - rack_h - 8.0).max(360.0);
 
             // Fila superior: pads + editor de muestra. El panel lateral derecho se
             // eliminó: SAMPLES/PARAMS controlan la vista del Inspector global.
             ui.allocate_ui_with_layout(vec2(ui.available_width(), top_h), egui::Layout::left_to_right(egui::Align::TOP), |ui| {
                 let total_w = ui.available_width().max(1.0);
-                let pads_w = (total_w * 0.58).clamp(500.0, 920.0);
-                let sample_w = (total_w - pads_w - gap).max(220.0);
+                // Aire a la derecha: el editor de muestra no debe tocar el borde de la
+                // ventana. Si lo tocaba, su ancho mínimo empujaba la ventana hacia
+                // fuera (sobre todo cerca del borde derecho de la pantalla) e impedía
+                // reducirla.
+                let spacing = ui.spacing().item_spacing.x;
+                let (pads_w, sample_w) = groove_main_columns(total_w, gap, spacing);
+                // Centra el bloque cuando sobra ancho (pantallas grandes) en vez de
+                // dejar todo el hueco a la derecha.
+                let block_w = pads_w + sample_w + gap + spacing;
+                let lead = ((total_w - block_w - 14.0) * 0.5).max(0.0);
+                if lead > 1.0 {
+                    ui.add_space(lead);
+                }
 
                 ui.allocate_ui_with_layout(vec2(pads_w, top_h), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.set_max_width(pads_w);
@@ -5117,7 +5129,9 @@ impl SessionView {
 
                 ui.allocate_ui_with_layout(vec2(sample_w, top_h), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.set_max_width(sample_w);
-                    ui.horizontal(|ui| {
+                    // Wrap: en una columna estrecha esta fila no debe imponer un ancho
+                    // mínimo mayor que el de la columna (agrandaría la ventana).
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new("VISTA").size(9.0).color(T.text_dim));
                         if ui.selectable_label(self.groove_bank == 0, "A").clicked() { self.groove_bank = 0; }
                         if ui.selectable_label(self.groove_bank == 1, "B").clicked() { self.groove_bank = 1; }
@@ -5481,11 +5495,11 @@ impl SessionView {
             self.groove_sample_msg.clear();
         }
 
-        ui.horizontal(|ui| {
+        // Cabecera en horizontal_wrapped: con una columna estrecha el texto hace
+        // wrap en vez de imponer un ancho mínimo que agrandaría la ventana.
+        ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("EDITOR DE MUESTRA").size(11.0).strong().color(T.accent_gold));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("{} · slot {}/8", PIECES[pc].name, slot + 1)).size(10.0).color(T.text_dim));
-            });
+            ui.label(egui::RichText::new(format!("{} · slot {}/8", PIECES[pc].name, slot + 1)).size(10.0).color(T.text_dim));
         });
         ui.add_space(4.0);
 
@@ -5690,7 +5704,7 @@ impl SessionView {
         shared.groove_follow_playhead.store(self.groove_follow_playhead, std::sync::atomic::Ordering::Relaxed);
         shared.mk3_follow_playhead.store(self.groove_follow_playhead, std::sync::atomic::Ordering::Relaxed);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("RACK / PATRÓN").size(11.0).strong().color(T.accent_gold));
             ui.label(egui::RichText::new(format!("Slot {}", active + 1)).size(10.0).color(T.text_dim));
             ui.separator();
@@ -7349,6 +7363,24 @@ fn inspector_target(
     }
 }
 
+/// Reparto horizontal de la fila superior del Groove Machine (pads | editor de
+/// muestra). Garantiza que las columnas + huecos nunca superan `total_w`: si el
+/// mínimo del contenido excede el ancho de la ventana, egui la agranda (y no se
+/// puede volver a reducir). Deja además un margen a la derecha.
+fn groove_main_columns(total_w: f32, gap: f32, spacing: f32) -> (f32, f32) {
+    const RIGHT_MARGIN: f32 = 14.0;
+    let usable = (total_w - gap - spacing - RIGHT_MARGIN).max(240.0);
+    // El mínimo del editor baja con la ventana (nunca 220 fijos).
+    let sample_min = (usable * 0.34).min(220.0).max(150.0);
+    let pads_w = (usable * 0.58)
+        .clamp(300.0, 920.0)
+        .min((usable - sample_min).max(100.0));
+    // Tope al editor: en pantallas muy anchas no crece sin límite; el bloque se
+    // centra y conserva aire a ambos lados.
+    let sample_w = (usable - pads_w).clamp(sample_min.min(usable), 720.0);
+    (pads_w, sample_w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7369,5 +7401,25 @@ mod tests {
         assert_eq!(inspector_target(clip, 1, 2, true), (1, 2));
         assert_eq!(inspector_target(clip, 1, 2, false), (3, 7));
         assert_eq!(inspector_target(None, 1, 2, false), (1, 2));
+    }
+
+    #[test]
+    fn columnas_del_groove_nunca_desbordan_el_ancho() {
+        let gap = 8.0_f32;
+        let spacing = 8.0_f32;
+        for total in [360.0_f32, 480.0, 560.0, 800.0, 1280.0, 1920.0, 2560.0] {
+            let (pads_w, sample_w) = groove_main_columns(total, gap, spacing);
+            assert!(
+                pads_w + sample_w + gap + spacing <= total + 0.01,
+                "las columnas desbordan en {total}: {pads_w} + {sample_w} + huecos"
+            );
+            assert!(pads_w >= 100.0, "pads demasiado estrechos en {total}: {pads_w}");
+            assert!(sample_w >= 100.0, "editor demasiado estrecho en {total}: {sample_w}");
+        }
+        // En pantallas grandes los pads no se comen todo el ancho.
+        assert!(groove_main_columns(2560.0, gap, spacing).0 <= 920.0);
+        // Cerca del ancho mínimo de la ventana el editor conserva tamaño usable.
+        let (_, sample_w) = groove_main_columns(560.0, gap, spacing);
+        assert!(sample_w >= 180.0, "editor minúsculo a 560: {sample_w}");
     }
 }
