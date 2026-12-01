@@ -1938,24 +1938,8 @@ impl SessionView {
                     }
                 }
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(
-                        if audio_on { "● AUDIO" } else { "○ SIN AUDIO" }
-                    ).size(10.0).color(if audio_on { T.accent_green } else { T.text_dim }));
-                    let status = match &*shared.status.lock().unwrap() {
-                        LoadStatus::Idle => String::new(),
-                        LoadStatus::Loading { .. } => "Cargando…".into(),
-                        LoadStatus::Ready => String::new(),
-                        LoadStatus::Error(e) => format!("⚠ {}", e),
-                    };
-                    if !status.is_empty() {
-                        ui.label(egui::RichText::new(status).color(T.clip_rec).size(10.0));
-                    }
-                });
-            });
-
-            // Fila 2: historial + edición + masters analógicos + proyecto
-            ui.horizontal(|ui| {
+                // Historial + edición + masters, en la misma fila que el resto.
+                ui.separator();
                 let can_undo = !self.undo_stack.is_empty();
                 let can_redo = !self.redo_stack.is_empty();
                 if op_button(ui, OpGlyph::Undo, can_undo, "Deshacer (Ctrl+Z)") { do_undo = true; }
@@ -1980,7 +1964,24 @@ impl SessionView {
                     cmds.push(ControlCmd::SetGrooveMasterVol { value: groove_vol });
                 }
 
-                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(
+                        if audio_on { "● AUDIO" } else { "○ SIN AUDIO" }
+                    ).size(10.0).color(if audio_on { T.accent_green } else { T.text_dim }));
+                    let status = match &*shared.status.lock().unwrap() {
+                        LoadStatus::Idle => String::new(),
+                        LoadStatus::Loading { .. } => "Cargando…".into(),
+                        LoadStatus::Ready => String::new(),
+                        LoadStatus::Error(e) => format!("⚠ {}", e),
+                    };
+                    if !status.is_empty() {
+                        ui.label(egui::RichText::new(status).color(T.clip_rec).size(10.0));
+                    }
+                });
+            });
+
+            // Fila 2: nombre del proyecto + último mensaje
+            ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Proyecto").size(10.0).color(T.text_dim));
                 ui.label(egui::RichText::new(format!("{}{}", self.project_name(), if self.dirty { " *" } else { "" })).size(11.0).strong().color(T.text_bright))
                     .on_hover_text(self.project_path.clone());
