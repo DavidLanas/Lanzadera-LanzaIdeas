@@ -55,7 +55,7 @@ pub struct GroovePreset {
 }
 
 /// Layout de ventanas flotantes guardado en el proyecto.
-#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct WindowLayoutState {
     #[serde(default = "default_true")] pub clip_launch: bool,
     #[serde(default)] pub groove_machine: bool,
@@ -75,6 +75,34 @@ pub struct WindowLayoutState {
     /// Ruta anclada del Browser de archivos; se restaura al abrir proyecto.
     #[serde(default)]
     pub browser_pinned_path: Option<String>,
+}
+
+impl Default for WindowLayoutState {
+    /// Disposición de arranque, copiada de `plantilla.lanzadera` (pantalla
+    /// 1920×1080): Inspector a la izquierda, Clip Launch ocupando el centro y
+    /// geometrías ya fijadas para Mixer/Browser/Groove. Se usa al iniciar
+    /// Lanzadera, en proyectos nuevos y como respaldo de proyectos antiguos que
+    /// no guardaron posición/tamaño.
+    fn default() -> Self {
+        WindowLayoutState {
+            clip_launch: true,
+            groove_machine: false,
+            inspector: true,
+            browser: false,
+            mixer: false,
+            clip_launch_pos: Some([255.0, 116.0]),
+            groove_pos: Some([257.0, 93.0]),
+            inspector_pos: Some([2.0, 118.0]),
+            browser_pos: Some([1500.0, 120.0]),
+            mixer_pos: Some([263.0, 458.0]),
+            clip_launch_size: Some([1662.0, 879.43066]),
+            groove_size: Some([1664.0, 929.43066]),
+            inspector_size: Some([251.0, 922.43066]),
+            browser_size: Some([426.0, 975.43066]),
+            mixer_size: Some([1668.0, 482.0]),
+            browser_pinned_path: None,
+        }
+    }
 }
 fn default_true() -> bool { true }
 

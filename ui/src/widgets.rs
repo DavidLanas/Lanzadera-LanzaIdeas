@@ -11,13 +11,26 @@ pub fn knob(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32
     knob_with_effective(ui, value, min, max, default, label, None)
 }
 
+/// Knob compacto para la barra superior: misma interacción, menos alto.
+pub fn knob_compact(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32, label: &str) -> bool {
+    knob_impl(ui, value, min, max, default, label, None, vec2(44.0, 38.0), 10.0)
+}
+
 /// Igual que `knob`, pero marca con un punto dorado la posición *efectiva*
 /// (base + modulación) cuando el control está siendo modulado.
 pub fn knob_with_effective(
     ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32, label: &str,
     effective: Option<f32>,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 50.0), Sense::click_and_drag());
+    knob_impl(ui, value, min, max, default, label, effective, vec2(40.0, 50.0), 13.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn knob_impl(
+    ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32, label: &str,
+    effective: Option<f32>, size: egui::Vec2, r: f32,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let mut changed = false;
     if resp.dragged() {
         let fine = if ui.input(|i| i.modifiers.shift) { 0.15 } else { 1.0 };
@@ -26,8 +39,7 @@ pub fn knob_with_effective(
     }
     if resp.double_clicked() { *value = default; changed = true; }
 
-    let c = rect.center() - vec2(0.0, 6.0);
-    let r = 13.0;
+    let c = rect.center() - vec2(0.0, size.y * 0.12);
     let p = ui.painter();
     p.circle_filled(c, r, T.knob_bg);
     p.circle_stroke(c, r, Stroke::new(1.0, Color32::from_gray(70)));
@@ -48,7 +60,7 @@ pub fn knob_with_effective(
             p.circle_filled(c + vec2(ae.cos(), ae.sin()) * (r + 2.0), 3.0, T.accent_gold);
         }
     }
-    p.text(rect.center_bottom(), Align2::CENTER_BOTTOM, label, FontId::proportional(10.0), T.text_dim);
+    p.text(rect.center_bottom(), Align2::CENTER_BOTTOM, label, FontId::proportional(9.0), T.text_dim);
     changed
 }
 

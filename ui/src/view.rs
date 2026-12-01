@@ -160,6 +160,90 @@ fn window_toggle(ui: &mut egui::Ui, glyph: WindowGlyph, tip: &str, active: bool)
     resp.on_hover_text(tip).clicked()
 }
 
+/// Iconos de historial/edición de la barra superior (también dibujados a mano).
+#[derive(Clone, Copy)]
+enum OpGlyph { Undo, Redo, Cut, Copy, Paste, Duplicate, Delete }
+
+/// Botón cuadrado con icono vectorial y tooltip. `enabled` lo apaga sin que
+/// pierda el tooltip.
+fn op_button(ui: &mut egui::Ui, glyph: OpGlyph, enabled: bool, tip: &str) -> bool {
+    let resp = ui.add_enabled_ui(enabled, |ui| {
+        let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+        let hovered = ui.rect_contains_pointer(rect);
+        let fill = if enabled && hovered { lighten(T.panel_raised, 0.14) } else { T.panel_raised };
+        let col = if enabled { T.text_bright } else { T.text_dim };
+        let border = if enabled { T.strip_border } else { T.strip_border.gamma_multiply(0.55) };
+        let p = ui.painter();
+        p.rect_filled(rect, Rounding::same(4.0), fill);
+        p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0, border));
+        let s = Stroke::new(1.4, col);
+        let c = rect.center();
+        match glyph {
+            OpGlyph::Undo | OpGlyph::Redo => {
+                // Arco por encima con la punta en un extremo (↶ / ↷).
+                let ac = c + vec2(0.0, 2.0);
+                let r = 6.0;
+                let mut pts = Vec::new();
+                for k in 0..=16 {
+                    let a = std::f32::consts::PI
+                        + std::f32::consts::PI * k as f32 / 16.0;
+                    pts.push(ac + vec2(a.cos(), a.sin()) * r);
+                }
+                p.add(egui::Shape::line(pts, s));
+                let undo = matches!(glyph, OpGlyph::Undo);
+                let tip_pt = ac + vec2(if undo { -r } else { r }, 0.0);
+                let back = if undo { 1.0 } else { -1.0 };
+                p.line_segment([tip_pt, tip_pt + vec2(3.2 * back, 1.2)], s);
+                p.line_segment([tip_pt, tip_pt + vec2(0.8 * back, 3.6)], s);
+            }
+            OpGlyph::Cut => {
+                // Tijeras: dos anillas abajo y hojas cruzadas arriba.
+                let a = c + vec2(-3.2, 3.6);
+                let b = c + vec2(3.2, 3.6);
+                p.circle_stroke(a, 2.0, s);
+                p.circle_stroke(b, 2.0, s);
+                p.line_segment([a + vec2(1.3, -1.3), c + vec2(3.4, -6.0)], s);
+                p.line_segment([b + vec2(-1.3, -1.3), c + vec2(-3.4, -6.0)], s);
+            }
+            OpGlyph::Copy => {
+                // Dos hojas superpuestas.
+                p.rect_stroke(Rect::from_center_size(c + vec2(-2.0, -2.0), vec2(9.0, 11.0)),
+                    Rounding::same(1.5), s);
+                p.rect_stroke(Rect::from_center_size(c + vec2(2.0, 2.0), vec2(9.0, 11.0)),
+                    Rounding::same(1.5), s);
+            }
+            OpGlyph::Paste => {
+                // Portapapeles con pinza arriba.
+                let body = Rect::from_center_size(c + vec2(0.0, 1.5), vec2(11.0, 13.0));
+                p.rect_stroke(body, Rounding::same(2.0), s);
+                let clip = Rect::from_center_size(pos2(c.x, body.min.y), vec2(6.0, 3.5));
+                p.rect_filled(clip, Rounding::same(1.0), fill);
+                p.rect_stroke(clip, Rounding::same(1.0), s);
+            }
+            OpGlyph::Duplicate => {
+                // Hoja + signo más.
+                p.rect_stroke(Rect::from_center_size(c + vec2(-1.5, -1.5), vec2(9.0, 10.0)),
+                    Rounding::same(1.5), s);
+                p.line_segment([c + vec2(4.5, -1.0), c + vec2(4.5, 5.0)], s);
+                p.line_segment([c + vec2(1.5, 2.0), c + vec2(7.5, 2.0)], s);
+            }
+            OpGlyph::Delete => {
+                // Papelera.
+                p.line_segment([c + vec2(-4.0, -5.5), c + vec2(4.0, -5.5)], s);
+                p.line_segment([c + vec2(-2.4, -7.2), c + vec2(2.4, -7.2)], s);
+                p.line_segment([c + vec2(-2.4, -7.2), c + vec2(-2.4, -5.5)], s);
+                p.line_segment([c + vec2(2.4, -7.2), c + vec2(2.4, -5.5)], s);
+                p.rect_stroke(Rect::from_center_size(c + vec2(0.0, 1.5), vec2(8.0, 10.0)),
+                    Rounding::same(1.5), s);
+                p.line_segment([c + vec2(-1.4, -2.0), c + vec2(-1.4, 4.6)], s);
+                p.line_segment([c + vec2(1.4, -2.0), c + vec2(1.4, 4.6)], s);
+            }
+        }
+        resp
+    });
+    resp.inner.on_hover_text(tip).clicked()
+}
+
 /// Estado de visibilidad de ventanas flotantes (estilo FL Studio/LMMS)
 pub struct WindowState {
     pub clip_launch_visible: bool,
@@ -182,23 +266,26 @@ pub struct WindowState {
 
 impl Default for WindowState {
     fn default() -> Self {
+        // Misma disposición por defecto que el proyecto (plantilla.lanzadera),
+        // para que al abrir Lanzadera las ventanas arranquen ya colocadas.
+        let wl = lanzadera_core::session::WindowLayoutState::default();
         WindowState {
-            clip_launch_visible: true,
-            groove_machine_visible: false,
-            inspector_visible: true,
-            browser_visible: false,
-            mixer_visible: false,
-            clip_launch_pos: None,
-            groove_pos: None,
-            inspector_pos: None,
-            browser_pos: None,
-            mixer_pos: None,
-            clip_launch_size: None,
-            groove_size: None,
-            inspector_size: None,
-            browser_size: None,
-            mixer_size: None,
-            browser_pinned_path: None,
+            clip_launch_visible: wl.clip_launch,
+            groove_machine_visible: wl.groove_machine,
+            inspector_visible: wl.inspector,
+            browser_visible: wl.browser,
+            mixer_visible: wl.mixer,
+            clip_launch_pos: wl.clip_launch_pos.map(|p| egui::pos2(p[0], p[1])),
+            groove_pos: wl.groove_pos.map(|p| egui::pos2(p[0], p[1])),
+            inspector_pos: wl.inspector_pos.map(|p| egui::pos2(p[0], p[1])),
+            browser_pos: wl.browser_pos.map(|p| egui::pos2(p[0], p[1])),
+            mixer_pos: wl.mixer_pos.map(|p| egui::pos2(p[0], p[1])),
+            clip_launch_size: wl.clip_launch_size.map(|s| egui::vec2(s[0], s[1])),
+            groove_size: wl.groove_size.map(|s| egui::vec2(s[0], s[1])),
+            inspector_size: wl.inspector_size.map(|s| egui::vec2(s[0], s[1])),
+            browser_size: wl.browser_size.map(|s| egui::vec2(s[0], s[1])),
+            mixer_size: wl.mixer_size.map(|s| egui::vec2(s[0], s[1])),
+            browser_pinned_path: wl.browser_pinned_path.clone(),
         }
     }
 }
@@ -938,23 +1025,33 @@ impl SessionView {
         Some((dir.join("autosave.lanzadera"), dir.join("autosave.origin")))
     }
 
-    fn apply_window_layout_from_state(&mut self, shared: &SessionShared) {
+    /// Aplica el layout guardado en el proyecto. La visibilidad manda el
+    /// proyecto; la geometría que falte (proyectos antiguos sin pos/tamaño)
+    /// cae en la disposición por defecto de `WindowLayoutState`.
+    pub fn apply_window_layout_from_state(&mut self, shared: &SessionShared) {
         let wl = { shared.state.lock().unwrap_or_else(|e| e.into_inner()).window_layout.clone() };
+        let def = lanzadera_core::session::WindowLayoutState::default();
         self.windows.clip_launch_visible = wl.clip_launch;
         self.windows.groove_machine_visible = wl.groove_machine;
         self.windows.inspector_visible = wl.inspector;
         self.windows.browser_visible = wl.browser;
         self.windows.mixer_visible = wl.mixer;
-        self.windows.clip_launch_pos = wl.clip_launch_pos.map(|p| egui::pos2(p[0], p[1]));
-        self.windows.groove_pos = wl.groove_pos.map(|p| egui::pos2(p[0], p[1]));
-        self.windows.inspector_pos = wl.inspector_pos.map(|p| egui::pos2(p[0], p[1]));
-        self.windows.browser_pos = wl.browser_pos.map(|p| egui::pos2(p[0], p[1]));
-        self.windows.mixer_pos = wl.mixer_pos.map(|p| egui::pos2(p[0], p[1]));
-        self.windows.clip_launch_size = wl.clip_launch_size.map(|s| egui::vec2(s[0], s[1]));
-        self.windows.groove_size = wl.groove_size.map(|s| egui::vec2(s[0], s[1]));
-        self.windows.inspector_size = wl.inspector_size.map(|s| egui::vec2(s[0], s[1]));
-        self.windows.browser_size = wl.browser_size.map(|s| egui::vec2(s[0], s[1]));
-        self.windows.mixer_size = wl.mixer_size.map(|s| egui::vec2(s[0], s[1]));
+        let pos = |p: Option<[f32; 2]>, d: Option<[f32; 2]>| {
+            p.or(d).map(|p| egui::pos2(p[0], p[1]))
+        };
+        let size = |s: Option<[f32; 2]>, d: Option<[f32; 2]>| {
+            s.or(d).map(|s| egui::vec2(s[0], s[1]))
+        };
+        self.windows.clip_launch_pos = pos(wl.clip_launch_pos, def.clip_launch_pos);
+        self.windows.groove_pos = pos(wl.groove_pos, def.groove_pos);
+        self.windows.inspector_pos = pos(wl.inspector_pos, def.inspector_pos);
+        self.windows.browser_pos = pos(wl.browser_pos, def.browser_pos);
+        self.windows.mixer_pos = pos(wl.mixer_pos, def.mixer_pos);
+        self.windows.clip_launch_size = size(wl.clip_launch_size, def.clip_launch_size);
+        self.windows.groove_size = size(wl.groove_size, def.groove_size);
+        self.windows.inspector_size = size(wl.inspector_size, def.inspector_size);
+        self.windows.browser_size = size(wl.browser_size, def.browser_size);
+        self.windows.mixer_size = size(wl.mixer_size, def.mixer_size);
         self.windows.browser_pinned_path = wl.browser_pinned_path.clone();
         if let Some(p) = &wl.browser_pinned_path {
             let pb = std::path::PathBuf::from(p);
@@ -1655,6 +1752,18 @@ impl SessionView {
         let mut new_q: Option<Quantize> = None;
         let mut do_undo = false;
         let mut do_redo = false;
+        let mut do_cut = false;
+        let mut do_copy = false;
+        let mut do_paste = false;
+        let mut do_dup = false;
+        let mut do_del = false;
+        // ¿Hay clip en la ranura seleccionada? Habilita cortar/copiar/duplicar/borrar.
+        let has_clip = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (t, s) = st.selected_clip.unwrap_or((st.selected_track, st.selected_scene));
+            st.tracks.get(t).and_then(|tr| tr.clips.get(s)).map(|c| c.is_some()).unwrap_or(false)
+        };
+        let can_paste = self.clip_clipboard.is_some();
         egui::TopBottomPanel::top("top_bar")
             .frame(egui::Frame::none()
                 .fill(T.transport_bg)
@@ -1829,17 +1938,6 @@ impl SessionView {
                     }
                 }
 
-                ui.separator();
-                let can_undo = !self.undo_stack.is_empty();
-                let can_redo = !self.redo_stack.is_empty();
-                let hist_btn = |ui: &mut egui::Ui, label: &str, enabled: bool| -> bool {
-                    let fill = if enabled { T.panel_raised } else { T.panel.gamma_multiply(0.5) };
-                    let color = if enabled { T.text_bright } else { T.text_dim };
-                    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(label).size(11.0).color(color)).fill(fill)).clicked()
-                };
-                if hist_btn(ui, "↶ Deshacer", can_undo) { do_undo = true; }
-                if hist_btn(ui, "↷ Rehacer", can_redo) { do_redo = true; }
-
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(
                         if audio_on { "● AUDIO" } else { "○ SIN AUDIO" }
@@ -1856,8 +1954,33 @@ impl SessionView {
                 });
             });
 
-            // Fila 2: nombre del proyecto + último mensaje
+            // Fila 2: historial + edición + masters analógicos + proyecto
             ui.horizontal(|ui| {
+                let can_undo = !self.undo_stack.is_empty();
+                let can_redo = !self.redo_stack.is_empty();
+                if op_button(ui, OpGlyph::Undo, can_undo, "Deshacer (Ctrl+Z)") { do_undo = true; }
+                if op_button(ui, OpGlyph::Redo, can_redo, "Rehacer (Ctrl+Y / Ctrl+Mayús+Z)") { do_redo = true; }
+                if op_button(ui, OpGlyph::Cut, has_clip, "Cortar clip (Ctrl+X)") { do_cut = true; }
+                if op_button(ui, OpGlyph::Copy, has_clip, "Copiar clip (Ctrl+C)") { do_copy = true; }
+                if op_button(ui, OpGlyph::Paste, can_paste, "Pegar clip (Ctrl+V)") { do_paste = true; }
+                if op_button(ui, OpGlyph::Duplicate, has_clip, "Duplicar clip (Ctrl+D)") { do_dup = true; }
+                if op_button(ui, OpGlyph::Delete, has_clip, "Eliminar clip (Supr)") { do_del = true; }
+
+                ui.separator();
+
+                // Masters analógicos: general y Groove Machine.
+                let (mut master, mut groove_vol) = {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    (st.master_volume, st.groove_master)
+                };
+                if widgets::knob_compact(ui, &mut master, 0.0, 1.0, 0.8, "MASTER") {
+                    cmds.push(ControlCmd::SetMasterVol { value: master });
+                }
+                if widgets::knob_compact(ui, &mut groove_vol, 0.0, 1.0, 1.0, "GROOVE") {
+                    cmds.push(ControlCmd::SetGrooveMasterVol { value: groove_vol });
+                }
+
+                ui.separator();
                 ui.label(egui::RichText::new("Proyecto").size(10.0).color(T.text_dim));
                 ui.label(egui::RichText::new(format!("{}{}", self.project_name(), if self.dirty { " *" } else { "" })).size(11.0).strong().color(T.text_bright))
                     .on_hover_text(self.project_path.clone());
@@ -1870,6 +1993,11 @@ impl SessionView {
         if let Some(q) = new_q { shared.edit(|st| st.quantize = q); }
         if do_undo { self.undo(shared); }
         if do_redo { self.redo(shared); }
+        if do_copy { self.copy_selected_clip(shared); }
+        if do_cut { self.cut_selected_clip(shared); }
+        if do_paste { self.paste_clip(shared); }
+        if do_dup { self.duplicate_selected_clip(shared); }
+        if do_del { self.delete_selected_clip(shared); }
     }
 
     // ── CLIP GRID ──────────────────────────────────────────────────────────
@@ -7421,5 +7549,22 @@ mod tests {
         // Cerca del ancho mínimo de la ventana el editor conserva tamaño usable.
         let (_, sample_w) = groove_main_columns(560.0, gap, spacing);
         assert!(sample_w >= 180.0, "editor minúsculo a 560: {sample_w}");
+    }
+
+    #[test]
+    fn ventanas_arrancan_con_la_plantilla() {
+        // Al abrir Lanzadera las ventanas deben salir ya colocadas como en
+        // `plantilla.lanzadera`, no apiladas en la esquina (0,0) o sin tamaño.
+        let wl = lanzadera_core::session::WindowLayoutState::default();
+        let ws = WindowState::default();
+        assert_eq!(ws.clip_launch_visible, wl.clip_launch);
+        assert_eq!(ws.inspector_visible, wl.inspector);
+        assert_eq!(ws.clip_launch_pos, wl.clip_launch_pos.map(|p| egui::pos2(p[0], p[1])));
+        assert_eq!(ws.clip_launch_size, wl.clip_launch_size.map(|s| egui::vec2(s[0], s[1])));
+        assert_eq!(wl.inspector_pos, Some([2.0, 118.0]));
+        assert_eq!(wl.clip_launch_pos, Some([255.0, 116.0]));
+        assert!(ws.inspector_pos.is_some() && ws.inspector_size.is_some());
+        assert!(ws.groove_pos.is_some() && ws.groove_size.is_some());
+        assert!(ws.mixer_pos.is_some() && ws.browser_pos.is_some());
     }
 }

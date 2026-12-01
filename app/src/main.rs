@@ -395,12 +395,18 @@ fn main() {
     }
 
     let mut view = SessionView::default();
+    // Arranque: aplica el layout del proyecto cargado (o el de fábrica, tomado
+    // de plantilla.lanzadera) para que las ventanas aparezcan ya colocadas.
+    view.apply_window_layout_from_state(&shared);
     if let Some(p) = &project { view.project_path = p.clone(); }
     if !audio_err.is_empty() { view.msg = format!("⚠ Audio: {}", audio_err); }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 820.0])
+            // La disposición de `plantilla.lanzadera` está pensada para un
+            // lienzo de 1920×1080; abrimos con ese tamaño para que las ventanas
+            // flotantes aparezcan completas desde el primer frame.
+            .with_inner_size([1920.0, 1040.0])
             .with_title("lanzadera — clip launcher"),
         ..Default::default()
     };
