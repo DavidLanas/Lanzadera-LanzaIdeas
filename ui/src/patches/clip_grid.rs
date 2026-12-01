@@ -29,6 +29,8 @@ pub struct ClipGridActions {
     pub open_audio_modal: Option<(usize, usize)>,
     pub load_file: Option<(usize, usize, String)>,
     pub select_track: Option<usize>,
+    /// Puntero sobre la cabecera de pista: el Inspector debe seguir al hover.
+    pub hover_track: Option<usize>,
     pub toggle_arm: Option<usize>,
     pub toggle_mute: Option<usize>,
     pub toggle_solo: Option<usize>,
@@ -205,6 +207,11 @@ fn track_header(ui: &mut Ui, t: &TrackSnapshot, track_idx: usize, w: f32, h: f32
     p.rect_stroke(stop, 3.0, Stroke::new(1.0, theme::GRID_LINE));
     p.text(stop.center(), Align2::CENTER_CENTER, "■", FontId::proportional(10.0), theme::TEXT_COLOR);
 
+    if resp.hovered() {
+        // Al recorrer pistas con el ratón, el Inspector ya muestra los
+        // parámetros de esa pista; no hace falta hacer click primero.
+        a.hover_track = Some(track_idx);
+    }
     if resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
             if arm.contains(pos) { a.toggle_arm = Some(track_idx); }

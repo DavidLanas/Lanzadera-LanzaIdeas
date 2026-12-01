@@ -329,6 +329,28 @@ impl Drop for AudioHandle {
 
 struct TrackVoice { audio: Option<Arc<SampleData>>, midi: Option<MidiVoice> }
 
+/// Nota en vivo pendiente de cerrar en la grabación.
+/// `sustain_held` marca el note-off ocurrido con el pedal pisado: la duración
+/// definitiva se escribe cuando se suelta el pedal (o al cerrar la grabación).
+#[derive(Clone, Copy)]
+struct RecPendingNote {
+    note: u8,
+    vel: u8,
+    tick: u32,
+    sustain_held: bool,
+}
+
+/// Duración grabada en ticks. Con overdub el note-off puede caer en la vuelta
+/// siguiente, así que envolvemos sobre el largo del loop.
+fn recorded_duration(overdub: bool, loop_ticks: u32, start: u32, now: u32) -> u32 {
+    if overdub {
+        let lt = loop_ticks.max(1);
+        if now >= start { now - start } else { lt.saturating_sub(start) + now }
+    } else {
+        now.saturating_sub(start)
+    }
+}
+
 struct Renderer {
     engine: ClipEngine,
     synth: Synth,
@@ -342,8 +364,8 @@ struct Renderer {
     peaks: [f32; MAX_TRACKS + 1],
     groove_peak: f32,
     was_playing: bool,
-    /// Notas en vivo pendientes de cerrar (grabación): (nota, vel, tick).
-    rec_pending: [Option<(u8, u8, u32)>; 32],
+    /// Notas en vivo pendientes de cerrar (grabación).
+    rec_pending: [Option<RecPendingNote>; 32],
     /// Pedal de sustain por pista (solo sinte interno; los plugins reciben el CC 64).
     sustain_down: [bool; MAX_TRACKS],
     /// Notas con note-off retenido por el pedal, por pista. Arrays fijos: sin alloc en RT.
@@ -541,6 +563,32 @@ impl Renderer {
         }
         let abs = self.engine.global_ticks().saturating_sub(self.rec_origin_ticks);
         (abs % lt) as u32
+    }
+
+    /// Cierra una nota pendiente y la publica en el anillo de grabación.
+    fn flush_rec_note(&mut self, shared: &SessionShared, audio: &SessionAudio, slot: usize) {
+        let Some(p) = self.rec_pending[slot].take() else { return };
+        let (t, sc) = self.rec_clip.unwrap_or((audio.rec_track as usize, audio.rec_scene as usize));
+        let now = self.rec_tick(audio, t);
+        let dur = recorded_duration(audio.overdub, audio.rec_loop_ticks, p.tick, now).max(1);
+        let _ = shared.rec_rx.push(RecNote {
+            track: t as u8, scene: sc as u8, note: p.note, vel: p.vel,
+            tick: p.tick, dur,
+        });
+    }
+
+    /// Cierra la primera nota pendiente que coincide con `note`.
+    fn flush_rec_note_by_pitch(&mut self, shared: &SessionShared, audio: &SessionAudio, note: u8) {
+        let Some(slot) = self.rec_pending.iter().position(|s| matches!(s, Some(p) if p.note == note)) else { return };
+        self.flush_rec_note(shared, audio, slot);
+    }
+
+    /// Cierra todas las notas retenidas por el pedal.
+    fn flush_sustained_rec_notes(&mut self, shared: &SessionShared, audio: &SessionAudio) {
+        for slot in 0..self.rec_pending.len() {
+            let held = matches!(self.rec_pending[slot], Some(p) if p.sustain_held);
+            if held { self.flush_rec_note(shared, audio, slot); }
+        }
     }
 
     /// Escribe los valores efectivos (base + offset) en los plugins. No toca
@@ -811,11 +859,9 @@ impl Renderer {
         if let Some((ft, fs)) = self.rec_free_midi {
             if !(free_rec_now && rec_live) {
                 let now = self.rec_tick(audio, ft);
-                for slot in self.rec_pending.iter_mut() {
-                    if let Some((n, v, st)) = slot.take() {
-                        let dur = now.saturating_sub(st);
-                        let _ = shared.rec_rx.push(RecNote { track: ft as u8, scene: fs as u8, note: n, vel: v, tick: st, dur: dur.max(1) });
-                    }
+                self.rec_clip = Some((ft, fs));
+                for slot in 0..self.rec_pending.len() {
+                    if self.rec_pending[slot].is_some() { self.flush_rec_note(shared, audio, slot); }
                 }
                 let _ = shared.rec_rx.push(RecNote { track: ft as u8, scene: fs as u8, note: 0, vel: 0, tick: now, dur: 0 });
                 self.rec_free_midi = None;
@@ -828,15 +874,8 @@ impl Renderer {
         if self.rec_on && !rec_live && !was_free_midi {
             let (t, sc) = self.rec_clip.unwrap_or((audio.rec_track as usize, audio.rec_scene as usize));
             let now = self.rec_tick(audio, t);
-            for slot in self.rec_pending.iter_mut() {
-                if let Some((n, v, st)) = slot.take() {
-                    let dur = if audio.overdub {
-                        if now >= st { now - st } else { audio.rec_loop_ticks.saturating_sub(st) + now }
-                    } else {
-                        now.saturating_sub(st)
-                    };
-                    let _ = shared.rec_rx.push(RecNote { track: t as u8, scene: sc as u8, note: n, vel: v, tick: st, dur: dur.max(1) });
-                }
+            for slot in 0..self.rec_pending.len() {
+                if self.rec_pending[slot].is_some() { self.flush_rec_note(shared, audio, slot); }
             }
             if !audio.overdub {
                 let _ = shared.rec_rx.push(RecNote { track: t as u8, scene: sc as u8, note: 0, vel: 0, tick: now, dur: 0 });
@@ -955,9 +994,12 @@ impl Renderer {
                             self.sustained[t][(note & 0x7F) as usize] = false;
                             self.note(t, f as u32, MidiMsg::On { note, vel, ch: 0, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0 });
                             if rec_live_midi && t == audio.rec_track as usize {
+                                // Un re-ataque cierra la nota anterior aunque el pedal
+                                // estuviera abajo: si no, se perdería en el anillo.
+                                self.flush_rec_note_by_pitch(shared, audio, note);
                                 let tick = self.rec_tick(audio, t);
                                 if let Some(slot) = self.rec_pending.iter_mut().find(|s| s.is_none()) {
-                                    *slot = Some((note, vel, tick));
+                                    *slot = Some(RecPendingNote { note, vel, tick, sustain_held: false });
                                 }
                             }
                         }
@@ -972,43 +1014,42 @@ impl Renderer {
                                 self.note(t, f as u32, MidiMsg::Off { note, vel: 64, ch: 0 });
                             }
                             if rec_live_midi && t == audio.rec_track as usize {
-                                let now = self.rec_tick(audio, t);
-                                let found = self.rec_pending.iter_mut()
-                                    .find(|s| matches!(s, Some((nn, _, _)) if *nn == note));
-                                if let Some(slot) = found {
-                                    if let Some((nn, v, st)) = slot.take() {
-                                        let dur = if audio.overdub {
-                                            if now >= st { now - st } else { audio.rec_loop_ticks.saturating_sub(st) + now }
-                                        } else {
-                                            now.saturating_sub(st)
-                                        };
-                                        let _ = shared.rec_rx.push(RecNote {
-                                            track: t as u8,
-                                            scene: self.rec_clip.map(|(_, sc)| sc as u8).unwrap_or(audio.rec_scene as u8),
-                                            note: nn, vel: v, tick: st, dur: dur.max(1),
-                                        });
+                                if self.sustain_down[t] {
+                                    // El off real (y la duración grabada) ocurre al soltar el pedal.
+                                    if let Some(p) = self.rec_pending.iter_mut()
+                                        .find(|s| matches!(s, Some(p) if p.note == note))
+                                    {
+                                        if let Some(p) = p.as_mut() { p.sustain_held = true; }
                                     }
+                                } else {
+                                    self.flush_rec_note_by_pitch(shared, audio, note);
                                 }
                             }
                         }
                         ControlCmd::LiveSustain { track, value } => {
                             let t = (track as usize).min(n - 1);
                             let down = value >= 64;
+                            let was_down = self.sustain_down[t];
+                            // El estado del pedal se sigue también con plugin: la
+                            // grabación necesita saber cuándo cerrar las notas, aunque
+                            // el sostenido audible lo aplique el propio plugin.
+                            self.sustain_down[t] = down;
                             if self.has_plugin(t) {
                                 #[cfg(feature = "clap")]
                                 self.pev[t].midi3(f as u32, 0xB0, 64, value);
-                            } else {
-                                let was_down = self.sustain_down[t];
-                                self.sustain_down[t] = down;
-                                if was_down && !down {
-                                    // Pedal suelto: liberar todas las notas retenidas.
-                                    for nn in 0..128usize {
-                                        if self.sustained[t][nn] {
-                                            self.sustained[t][nn] = false;
-                                            self.note(t, f as u32, MidiMsg::Off { note: nn as u8, vel: 64, ch: 0 });
-                                        }
+                            } else if was_down && !down {
+                                // Pedal suelto: liberar todas las notas retenidas.
+                                for nn in 0..128usize {
+                                    if self.sustained[t][nn] {
+                                        self.sustained[t][nn] = false;
+                                        self.note(t, f as u32, MidiMsg::Off { note: nn as u8, vel: 64, ch: 0 });
                                     }
                                 }
+                            }
+                            if was_down && !down && rec_live_midi && t == audio.rec_track as usize {
+                                // Aquí se materializa la "expresión" del pedal: las
+                                // notas grabadas duran hasta el note-off real del pedal.
+                                self.flush_sustained_rec_notes(shared, audio);
                             }
                         }
                         ControlCmd::LivePitchBend { track, value } => {
@@ -2212,4 +2253,21 @@ fn rec_gate(recording: bool, playing: bool, q_ticks: u32, now_tick: u64) -> bool
         }
     }
     REC_ARMED.load(Relaxed)
+}
+
+#[cfg(test)]
+mod rec_duration_tests {
+    use super::recorded_duration;
+
+    #[test]
+    fn sustain_puede_cruzar_el_borde_del_loop() {
+        // Note-on en el tick 460, pedal suelto en el 20 de la vuelta siguiente.
+        assert_eq!(recorded_duration(true, 480, 460, 20), 40);
+        assert_eq!(recorded_duration(true, 480, 100, 300), 200);
+    }
+
+    #[test]
+    fn grabacion_libre_no_envuelve() {
+        assert_eq!(recorded_duration(false, 480, 100, 900), 800);
+    }
 }

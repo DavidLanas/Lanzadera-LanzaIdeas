@@ -48,6 +48,19 @@ pub enum NoteColorMode { Clip, Velocity, Channel, PitchClass }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NoteLane { Velocity, Release, Gain, Pan, Pitch, Timbre, Pressure }
 
+/// "Eliminar expresión" = volver al valor neutro de esa lane.
+fn reset_expr(note: &mut MidiNote, lane: NoteLane) {
+    match lane {
+        NoteLane::Velocity => note.vel = 100,
+        NoteLane::Release => note.release_vel = 64,
+        NoteLane::Gain => note.gain = 1.0,
+        NoteLane::Pan => note.pan = 0.0,
+        NoteLane::Pitch => note.pitch_cents = 0.0,
+        NoteLane::Timbre => note.timbre = 0.0,
+        NoteLane::Pressure => note.pressure = 0.0,
+    }
+}
+
 #[derive(Clone)]
 struct MoveDrag { resize: bool, start_x: f32, start_y: f32,
     orig: Vec<(usize, u32, u32, u8)> }
@@ -353,7 +366,7 @@ impl PianoRoll {
             ui.horizontal_wrapped(|ui| {
                 let mode_txt = match self.mode { RollMode::Draw => "Draw: click crea, arrastra mueve/redimensiona", RollMode::Select => "Select: banda/rango selecciona, arrastra mueve", RollMode::Cut => "Cut: click borra nota", RollMode::Knife => "Knife: click divide nota en grid" };
                 ui.label(egui::RichText::new(mode_txt).size(9.0).color(T.text_dim));
-                ui.label(egui::RichText::new("Ruler drag: rango temporal · doble click limpia · click der. nota: mute").size(9.0).color(T.text_dim));
+                ui.label(egui::RichText::new("Ruler: doble click limpia · lane: doble click borra expresión · click der. nota: mute").size(9.0).color(T.text_dim));
                 ui.separator();
                 ui.label(egui::RichText::new("Zoom").size(10.0).color(T.text_dim));
                 ui.add(egui::Slider::new(&mut self.px_per_tick, 0.03..=0.9).show_value(false));
@@ -891,13 +904,20 @@ impl PianoRoll {
 
     fn interact_velocity(&mut self, resp: &egui::Response, rect: Rect,
         notes: &mut Vec<MidiNote>) -> bool {
-        if !(resp.dragged() || resp.clicked()) { return false; }
         let Some(pos) = resp.interact_pointer_pos() else { return false };
         let px = self.px_per_tick;
         let tk = ((pos.x - rect.left()) / px).max(0.0);
         let hit = notes.iter().position(|n| tk >= n.tick_start as f32
             && tk < (n.tick_start + n.tick_dur.max(1)) as f32);
         if let Some(i) = hit {
+            if resp.double_clicked() {
+                // Doble clic sobre la expresión seleccionada: la borramos
+                // (valor neutro de la lane activa), sin tocar la nota ni su duración.
+                reset_expr(&mut notes[i], self.note_lane);
+                self.sel = vec![i];
+                return true;
+            }
+            if !(resp.dragged() || resp.clicked()) { return false; }
             let v01 = ((rect.bottom() - 3.0 - pos.y) / (rect.height() - 6.0)).clamp(0.0, 1.0);
             let n = &mut notes[i];
             match self.note_lane {
@@ -971,5 +991,33 @@ impl PianoRoll {
             self.sel = (start_idx..notes.len()).collect();
             true
         } else { false }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note() -> MidiNote {
+        MidiNote {
+            tick_start: 0, tick_dur: 120, note: 60, vel: 90, channel: 0,
+            occurrence: 0, probability: 1.0, muted: false, release_vel: 20,
+            gain: 1.7, pan: -0.8, pitch_cents: 220.0, timbre: 0.4, pressure: 0.9,
+        }
+    }
+
+    #[test]
+    fn doble_click_en_lane_restablece_solo_esa_expresion() {
+        let mut n = note();
+        reset_expr(&mut n, NoteLane::Velocity);
+        assert_eq!(n.vel, 100);
+        assert_eq!(n.release_vel, 20);
+        assert!((n.gain - 1.7).abs() < 0.0001);
+
+        let mut n = note();
+        reset_expr(&mut n, NoteLane::Pressure);
+        assert!((n.pressure - 0.0).abs() < 0.0001);
+        assert_eq!(n.vel, 90);
+        assert!((n.pan + 0.8).abs() < 0.0001);
     }
 }

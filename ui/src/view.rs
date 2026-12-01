@@ -73,6 +73,86 @@ fn trunc(s: &str, n: usize) -> String {
     else { s.to_string() }
 }
 
+/// Iconos dibujados a mano para los toggles del panel superior: así no
+/// dependemos de que la fuente del sistema tenga glifos exóticos.
+#[derive(Clone, Copy)]
+enum WindowGlyph { Inspector, ClipLaunch, Mixer, Groove, Browser, PianoRoll }
+
+fn window_toggle(ui: &mut egui::Ui, glyph: WindowGlyph, tip: &str, active: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
+    let fill = if active {
+        T.accent.gamma_multiply(0.38)
+    } else if resp.hovered() {
+        T.panel_raised.gamma_multiply(1.3)
+    } else {
+        T.panel_raised
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, Rounding::same(4.0), fill);
+    p.rect_stroke(rect, Rounding::same(4.0),
+        Stroke::new(1.0, if active { T.accent_gold } else { T.strip_border }));
+    let col = if active { T.text_bright } else { T.text_bright.gamma_multiply(0.82) };
+    let s = Stroke::new(1.2, col);
+    let c = rect.center();
+
+    match glyph {
+        WindowGlyph::Inspector => {
+            p.text(c, Align2::CENTER_CENTER, "ℹ", FontId::proportional(13.0), col);
+        }
+        WindowGlyph::ClipLaunch => {
+            // 3×3 de ranuras de clip.
+            let (cw, ch, gx, gy) = (5.0, 3.5, 3.0, 3.0);
+            let origin = pos2(c.x - (3.0 * cw + 2.0 * gx) * 0.5,
+                              c.y - (3.0 * ch + 2.0 * gy) * 0.5);
+            for row in 0..3 {
+                for col_i in 0..3 {
+                    let cell = Rect::from_min_size(
+                        origin + vec2(col_i as f32 * (cw + gx), row as f32 * (ch + gy)),
+                        vec2(cw, ch));
+                    p.rect_filled(cell, Rounding::same(1.0), col);
+                }
+            }
+        }
+        WindowGlyph::Mixer => {
+            // Tres faders con el cursor en forma de T.
+            for (i, hy) in [-4.0f32, 2.0, -1.0].into_iter().enumerate() {
+                let x = c.x - 8.0 + i as f32 * 8.0;
+                p.line_segment([pos2(x, c.y - 8.0), pos2(x, c.y + 8.0)], s);
+                p.line_segment([pos2(x - 3.5, hy), pos2(x + 3.5, hy)], s);
+                p.rect_filled(Rect::from_min_size(pos2(x - 2.5, hy - 1.5), vec2(5.0, 3.0)),
+                    Rounding::same(1.0), col);
+            }
+        }
+        WindowGlyph::Groove => {
+            // 4×3 de pads.
+            let (pad, gap) = (4.0, 2.5);
+            let origin = pos2(c.x - (4.0 * pad + 3.0 * gap) * 0.5,
+                              c.y - (3.0 * pad + 2.0 * gap) * 0.5);
+            for row in 0..3 {
+                for col_i in 0..4 {
+                    let cell = Rect::from_min_size(
+                        origin + vec2(col_i as f32 * (pad + gap), row as f32 * (pad + gap)),
+                        vec2(pad, pad));
+                    p.rect_filled(cell, Rounding::same(1.0), col);
+                }
+            }
+        }
+        WindowGlyph::Browser => {
+            // Lupa: círculo + asa.
+            p.circle_stroke(pos2(c.x - 2.0, c.y - 2.0), 6.0, s);
+            p.line_segment([pos2(c.x + 2.5, c.y + 2.5), pos2(c.x + 8.0, c.y + 8.0)], s);
+        }
+        WindowGlyph::PianoRoll => {
+            // Compás con tres notas de distinta altura.
+            p.line_segment([pos2(c.x - 10.0, c.y + 7.0), pos2(c.x + 10.0, c.y + 7.0)], s);
+            for (dx, h) in [(-7.0, 6.0), (0.0, 11.0), (7.0, 4.0)] {
+                p.rect_filled(Rect::from_min_size(pos2(c.x + dx - 1.5, c.y + 7.0 - h),
+                    vec2(3.0, h)), Rounding::same(1.0), col);
+            }
+        }
+    }
+    resp.on_hover_text(tip).clicked()
+}
 
 /// Estado de visibilidad de ventanas flotantes (estilo FL Studio/LMMS)
 pub struct WindowState {
@@ -1709,25 +1789,18 @@ impl SessionView {
                 ui.separator();
 
                 // ── Vistas (toggle de paneles) ──
-                let vis_icon = |ui: &mut egui::Ui, icon: &str, tip: &str, visible: bool| -> bool {
-                    let fill = if visible { T.accent.gamma_multiply(0.35) } else { T.panel_raised };
-                    ui.add(egui::Button::new(egui::RichText::new(icon).size(13.0)).fill(fill).min_size(vec2(30.0, 26.0)))
-                        .on_hover_text(tip)
-                        .clicked()
-                };
-
-                if vis_icon(ui, "ℹ", "Inspector", self.windows.inspector_visible) {
+                if window_toggle(ui, WindowGlyph::Inspector, "Inspector", self.windows.inspector_visible) {
                     self.windows.inspector_visible = !self.windows.inspector_visible;
                 }
-                if vis_icon(ui, "▦", "Clip Launch", self.windows.clip_launch_visible) {
+                if window_toggle(ui, WindowGlyph::ClipLaunch, "Clip Launch", self.windows.clip_launch_visible) {
                     self.windows.clip_launch_visible = !self.windows.clip_launch_visible;
                 }
-                if vis_icon(ui, "≋", "Mixer", self.windows.mixer_visible) {
+                if window_toggle(ui, WindowGlyph::Mixer, "Mixer", self.windows.mixer_visible) {
                     self.windows.mixer_visible = !self.windows.mixer_visible;
                 }
                 let groove_on = shared.caja_sched.enabled.load(std::sync::atomic::Ordering::Relaxed);
                 let groove_tip = if groove_on { "Groove Machine (ON)" } else { "Groove Machine" };
-                if vis_icon(ui, "🥁", groove_tip, self.windows.groove_machine_visible) {
+                if window_toggle(ui, WindowGlyph::Groove, groove_tip, self.windows.groove_machine_visible) {
                     let v = !self.windows.groove_machine_visible;
                     self.windows.groove_machine_visible = v;
                     if v {
@@ -1735,10 +1808,10 @@ impl SessionView {
                     }
                     shared.groove_machine_visible.store(v, std::sync::atomic::Ordering::Relaxed);
                 }
-                if vis_icon(ui, "⌕", "Browser", self.windows.browser_visible) {
+                if window_toggle(ui, WindowGlyph::Browser, "Browser", self.windows.browser_visible) {
                     self.windows.browser_visible = !self.windows.browser_visible;
                 }
-                if vis_icon(ui, "𝄞", "Piano Roll", self.roll.open) {
+                if window_toggle(ui, WindowGlyph::PianoRoll, "Piano Roll", self.roll.open) {
                     if self.roll.open {
                         self.roll.open = false;
                     } else {
@@ -1885,9 +1958,18 @@ impl SessionView {
         use lanzadera_core::clip::Quantize;
         let map_t = |vt: usize| -> usize { vis_to_real.get(vt).copied().unwrap_or(vt) };
 
+        if let Some(t) = actions.hover_track {
+            let t = map_t(t);
+            let cur = { shared.state.lock().unwrap_or_else(|e| e.into_inner()).selected_track };
+            if cur != t {
+                shared.edit(|st| { st.selected_track = t; });
+            }
+            self.inspector_focus = InspectorFocus::Track;
+        }
         if let Some(t) = actions.select_track {
             let t = map_t(t);
-            shared.edit(|st| { st.selected_track = t; });
+            let cur = { shared.state.lock().unwrap_or_else(|e| e.into_inner()).selected_track };
+            if cur != t { shared.edit(|st| { st.selected_track = t; }); }
             self.inspector_focus = InspectorFocus::Track;
         }
         if let Some((t, s)) = actions.select_clip {
@@ -2256,14 +2338,20 @@ impl SessionView {
         });
         ui.add_space(4.0);
 
+        let mut hover_track: Option<usize> = None;
         egui::ScrollArea::horizontal().id_source("mixer_scroll").show(ui, |ui| {
             ui.horizontal_top(|ui| {
-                for t in 0..n { self.strip(ui, shared, Some(t), audio_on, &mut cmds); }
-                self.strip(ui, shared, None, audio_on, &mut cmds);
+                for t in 0..n { self.strip(ui, shared, Some(t), audio_on, &mut cmds, &mut hover_track); }
+                self.strip(ui, shared, None, audio_on, &mut cmds, &mut hover_track);
                 self.groove_master_strip(ui, shared, &mut cmds);
                 self.fx_return_strip(ui, shared, &mut cmds);
             });
         });
+        if let Some(t) = hover_track {
+            let cur = { shared.state.lock().unwrap_or_else(|e| e.into_inner()).selected_track };
+            if cur != t { shared.edit(|st| { st.selected_track = t; }); }
+            self.inspector_focus = InspectorFocus::Track;
+        }
         for c in cmds { shared.apply_control(c); }
         if add_track {
             shared.edit(|st| {
@@ -3007,7 +3095,7 @@ impl SessionView {
     }
 
     fn strip(&mut self, ui: &mut egui::Ui, shared: &SessionShared, track: Option<usize>,
-             audio_on: bool, cmds: &mut Vec<ControlCmd>) {
+             audio_on: bool, cmds: &mut Vec<ControlCmd>, hover_track: &mut Option<usize>) {
         let (name, mut vol, mut pan, mute, solo, arm, selected) = match track {
             Some(t) => {
                 let st = shared.state.lock().unwrap();
@@ -3025,7 +3113,7 @@ impl SessionView {
         } else {
             egui::Stroke::new(1.0, T.strip_border)
         };
-        egui::Frame::none()
+        let frame_resp = egui::Frame::none()
             .fill(T.strip_bg)
             .rounding(Rounding::same(6.0))
             .stroke(border)
@@ -3167,6 +3255,9 @@ impl SessionView {
                 }
             });
         });
+        if track.is_some() && frame_resp.response.hovered() {
+            *hover_track = track;
+        }
     }
 
     // ── INSPECTOR (panel derecho contextual) ───────────────────────────────
