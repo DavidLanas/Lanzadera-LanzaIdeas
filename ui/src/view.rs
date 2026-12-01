@@ -1385,7 +1385,10 @@ impl SessionView {
                     }
                     let recents = self.recent_projects.clone();
                     for p in recents {
-                        if ui.button(trunc(&p, 48)).on_hover_text(p.clone()).clicked() {
+                        let name = std::path::Path::new(&p)
+                            .file_name().map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| p.clone());
+                        if ui.button(trunc(&name, 48)).on_hover_text(p.clone()).clicked() {
                             self.request_action(shared, PendingAction::OpenPath(p));
                             ui.close_menu();
                         }
@@ -1670,53 +1673,61 @@ impl SessionView {
                 ui.separator();
 
                 // Tempo: knob analógico + display calculadora
-                ui.label(egui::RichText::new("BPM").size(10.0).color(T.text_dim));
                 let mut bpm_f = tempo as f32;
-                if widgets::knob(ui, &mut bpm_f, 20.0, 666.0, 120.0, "") {
-                    cmds.push(ControlCmd::SetTempo { bpm: bpm_f });
-                }
-                let bpm_text = format!("{:05.1}", bpm_f.clamp(20.0, 666.0));
-                let (lcd_rect, _) = ui.allocate_exact_size(vec2(52.0, 24.0), Sense::hover());
-                ui.painter().rect_filled(lcd_rect, Rounding::same(3.0), Color32::from_rgb(28, 38, 28));
-                ui.painter().rect_stroke(lcd_rect, Rounding::same(3.0), Stroke::new(1.0, Color32::from_rgb(70, 90, 70)));
-                ui.painter().text(lcd_rect.center(), Align2::CENTER_CENTER, bpm_text, FontId::monospace(14.0), Color32::from_rgb(140, 255, 140));
+                let bpm_resp = ui.allocate_ui_with_layout(vec2(0.0, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(egui::RichText::new("BPM").size(10.0).color(T.text_dim));
+                    if widgets::knob(ui, &mut bpm_f, 20.0, 666.0, 120.0, "") {
+                        cmds.push(ControlCmd::SetTempo { bpm: bpm_f });
+                    }
+                    let bpm_text = format!("{:05.1}", bpm_f.clamp(20.0, 666.0));
+                    let (lcd_rect, _) = ui.allocate_exact_size(vec2(52.0, 24.0), Sense::hover());
+                    ui.painter().rect_filled(lcd_rect, Rounding::same(3.0), Color32::from_rgb(28, 38, 28));
+                    ui.painter().rect_stroke(lcd_rect, Rounding::same(3.0), Stroke::new(1.0, Color32::from_rgb(70, 90, 70)));
+                    ui.painter().text(lcd_rect.center(), Align2::CENTER_CENTER, bpm_text, FontId::monospace(14.0), Color32::from_rgb(140, 255, 140));
+                });
+                let _ = bpm_resp;
 
                 ui.separator();
 
                 // Quantize global
-                ui.label(egui::RichText::new("Q").size(10.0).color(T.text_dim));
-                let mut q_mut = q;
-                egui::ComboBox::from_id_source("quantize_global")
-                    .width(90.0)
-                    .selected_text(q_label(q))
-                    .show_ui(ui, |ui| {
-                        for (qq, lbl) in Q_LIST {
-                            ui.selectable_value(&mut q_mut, qq, lbl);
-                        }
-                    });
-                if q_mut != q { new_q = Some(q_mut); }
+                ui.allocate_ui_with_layout(vec2(0.0, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(egui::RichText::new("Q").size(10.0).color(T.text_dim));
+                    let mut q_mut = q;
+                    egui::ComboBox::from_id_source("quantize_global")
+                        .width(90.0)
+                        .selected_text(q_label(q))
+                        .show_ui(ui, |ui| {
+                            for (qq, lbl) in Q_LIST {
+                                ui.selectable_value(&mut q_mut, qq, lbl);
+                            }
+                        });
+                    if q_mut != q { new_q = Some(q_mut); }
+                });
 
                 ui.separator();
 
                 // ── Vistas (toggle de paneles) ──
-                let vis_btn = |ui: &mut egui::Ui, label: &str, visible: bool| -> bool {
+                let vis_icon = |ui: &mut egui::Ui, icon: &str, tip: &str, visible: bool| -> bool {
                     let fill = if visible { T.accent.gamma_multiply(0.35) } else { T.panel_raised };
-                    ui.add(egui::Button::new(egui::RichText::new(label).size(11.0)).fill(fill)).clicked()
+                    ui.add(egui::Button::new(egui::RichText::new(icon).size(13.0)).fill(fill).min_size(vec2(30.0, 26.0)))
+                        .on_hover_text(tip)
+                        .clicked()
                 };
 
-                if vis_btn(ui, "Clip Launch", self.windows.clip_launch_visible) {
+                if vis_icon(ui, "ℹ", "Inspector", self.windows.inspector_visible) {
+                    self.windows.inspector_visible = !self.windows.inspector_visible;
+                }
+                if vis_icon(ui, "▦", "Clip Launch", self.windows.clip_launch_visible) {
                     self.windows.clip_launch_visible = !self.windows.clip_launch_visible;
                 }
+                if vis_icon(ui, "≋", "Mixer", self.windows.mixer_visible) {
+                    self.windows.mixer_visible = !self.windows.mixer_visible;
+                }
                 let groove_on = shared.caja_sched.enabled.load(std::sync::atomic::Ordering::Relaxed);
-                let groove_step = groove_head(shared);
-                let groove_label = if groove_on && groove_step != 255 {
-                    format!("GM {}/16", groove_step + 1)
-                } else if groove_on {
-                    "GM ON".to_string()
-                } else {
-                    "Groove".to_string()
-                };
-                if vis_btn(ui, &groove_label, self.windows.groove_machine_visible) {
+                let groove_tip = if groove_on { "Groove Machine (ON)" } else { "Groove Machine" };
+                if vis_icon(ui, "🥁", groove_tip, self.windows.groove_machine_visible) {
                     let v = !self.windows.groove_machine_visible;
                     self.windows.groove_machine_visible = v;
                     if v {
@@ -1724,29 +1735,19 @@ impl SessionView {
                     }
                     shared.groove_machine_visible.store(v, std::sync::atomic::Ordering::Relaxed);
                 }
-                if vis_btn(ui, "🥁", groove_on) {
-                    shared.caja_sched.enabled.store(!groove_on, std::sync::atomic::Ordering::Relaxed);
+                if vis_icon(ui, "⌕", "Browser", self.windows.browser_visible) {
+                    self.windows.browser_visible = !self.windows.browser_visible;
                 }
-                if vis_btn(ui, "Piano Roll", self.roll.open) {
+                if vis_icon(ui, "𝄞", "Piano Roll", self.roll.open) {
                     if self.roll.open {
                         self.roll.open = false;
                     } else {
-                        // Abre el clip que ya tenía el piano roll, o el clip seleccionado.
                         let (t, s) = match self.roll.target {
                             Some(ts) => ts,
                             None => { let (t, s, _) = shared.state.lock().unwrap().record_target(); (t, s) }
                         };
                         self.roll.open_for(t, s);
                     }
-                }
-                if vis_btn(ui, "Inspector", self.windows.inspector_visible) {
-                    self.windows.inspector_visible = !self.windows.inspector_visible;
-                }
-                if vis_btn(ui, "Browser", self.windows.browser_visible) {
-                    self.windows.browser_visible = !self.windows.browser_visible;
-                }
-                if vis_btn(ui, "Mixer", self.windows.mixer_visible) {
-                    self.windows.mixer_visible = !self.windows.mixer_visible;
                 }
 
                 ui.separator();
@@ -2446,8 +2447,22 @@ impl SessionView {
             }
             ui.separator();
             for (i, p) in pages.iter().enumerate() {
-                if ui.selectable_label(i == page_idx, trunc(&p.name, 10)).clicked() {
+                let mut page_name = p.name.clone();
+                let selected = i == page_idx;
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut page_name)
+                        .desired_width(84.0)
+                        .font(egui::TextStyle::Small)
+                        .text_color(if selected { T.text_bright } else { T.text_dim })
+                        .frame(selected),
+                ).on_hover_text("Click para activar · escribe para renombrar la página");
+                if resp.clicked() && !resp.changed() {
                     shared.queue_remote_cmd(RemoteCmd::SetActivePage { track, device: active_device, page: i });
+                }
+                if resp.changed() {
+                    shared.queue_remote_cmd(RemoteCmd::RenamePage {
+                        track, device: active_device, page: i, name: page_name,
+                    });
                 }
             }
         });
@@ -4918,16 +4933,17 @@ impl SessionView {
             ui.separator();
 
             let avail = ui.available_height().max(200.0);
-            let rack_h = (avail * 0.24).clamp(110.0, 180.0);
-            let top_h = (avail - rack_h - 8.0).max(160.0);
             let gap = 8.0;
+            // SOURCE más compacto para dar altura a PADS y evitar scroll.
+            let rack_h = 92.0_f32.min((avail * 0.14).max(72.0));
+            let top_h = (avail - rack_h - 8.0).max(360.0);
 
-            // Fila superior: pads + editor de muestra + panel lateral (sobre la tira inferior).
+            // Fila superior: pads + editor de muestra. El panel lateral derecho se
+            // eliminó: SAMPLES/PARAMS controlan la vista del Inspector global.
             ui.allocate_ui_with_layout(vec2(ui.available_width(), top_h), egui::Layout::left_to_right(egui::Align::TOP), |ui| {
                 let total_w = ui.available_width().max(1.0);
-                let detail_w = (total_w * 0.30).clamp(290.0, 420.0);
-                let pads_w = (total_w * 0.44).clamp(260.0, 560.0);
-                let sample_w = (total_w - pads_w - detail_w - gap * 2.0).clamp(180.0, 340.0);
+                let pads_w = (total_w * 0.58).clamp(500.0, 920.0);
+                let sample_w = (total_w - pads_w - gap).max(220.0);
 
                 ui.allocate_ui_with_layout(vec2(pads_w, top_h), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.set_max_width(pads_w);
@@ -4953,6 +4969,17 @@ impl SessionView {
                             self.groove_tab = GrooveScreenTab::Step;
                             self.groove_main_focus = GrooveMainFocus::Rack;
                         }
+                        ui.separator();
+                        let samples_on = self.groove_detail_tab == GrooveDetailTab::Chord;
+                        let params_on = self.groove_detail_tab == GrooveDetailTab::Params;
+                        if ui.selectable_label(samples_on, "SAMPLES").clicked() {
+                            self.groove_detail_tab = GrooveDetailTab::Chord;
+                            self.inspector_focus = InspectorFocus::GroovePad;
+                        }
+                        if ui.selectable_label(params_on, "PARAMS").clicked() {
+                            self.groove_detail_tab = GrooveDetailTab::Params;
+                            self.inspector_focus = InspectorFocus::GrooveMixer;
+                        }
                     });
                     ui.add_space(4.0);
                     egui::Frame::none()
@@ -4964,26 +4991,6 @@ impl SessionView {
                             egui::ScrollArea::vertical().id_source("gm_main_sample_scroll").auto_shrink([false, false]).show(ui, |ui| {
                                 self.groove_embedded_sample_editor(ui, shared);
                             });
-                        });
-                });
-
-                ui.add_space(gap);
-
-                // Panel lateral: al lado del editor de muestra, sobre la tira inferior.
-                ui.allocate_ui_with_layout(vec2(detail_w, top_h), egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                    ui.set_max_width(detail_w);
-                    egui::Frame::none()
-                        .fill(Color32::from_rgb(34, 31, 28))
-                        .rounding(Rounding::same(6.0))
-                        .stroke(Stroke::new(1.0, T.accent_gold.gamma_multiply(0.35)))
-                        .inner_margin(8.0)
-                        .show(ui, |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_source("gm_main_detail_scroll")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    self.groove_pad_detail_panel(ui, shared);
-                                });
                         });
                 });
             });
@@ -5098,7 +5105,7 @@ impl SessionView {
             .fill(Color32::from_rgb(40, 36, 32))
             .stroke(Stroke::new(1.0, Color32::from_rgb(74, 67, 58)))
             .rounding(Rounding::same(6.0))
-            .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new("SOURCE").size(9.0).color(T.accent_gold).strong());
@@ -5217,7 +5224,7 @@ impl SessionView {
 
                 let grid_w = ui.available_width().max(240.0);
                 let pad_w = ((grid_w - 24.0) / 4.0).clamp(58.0, 138.0);
-                let pad_h = 78.0;
+                let pad_h = 72.0;
                 egui::Grid::new("gm_pads_unified").num_columns(4).spacing(vec2(8.0, 8.0)).show(ui, |ui| {
                     for i in 0..16 {
                         let slot = self.groove_bank * 16 + i;
@@ -5239,7 +5246,7 @@ impl SessionView {
                         p.rect_stroke(rect, 5.0, Stroke::new(if selected { 2.0 } else { 1.0 }, border_col));
                         p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 4.0), vec2(4.0, rect.height() - 8.0)), 2.0, hue.gamma_multiply(0.95));
 
-                        let wf_rect = Rect::from_min_max(pos2(rect.min.x + 10.0, rect.min.y + 22.0), pos2(rect.max.x - 8.0, rect.max.y - 20.0));
+                        let wf_rect = Rect::from_min_max(pos2(rect.min.x + 10.0, rect.min.y + 20.0), pos2(rect.max.x - 8.0, rect.max.y - 16.0));
                         if !pattern_mode {
                             let peaks = self.groove_pad_wave_peaks(shared, i);
                             if peaks.is_empty() {
@@ -5296,42 +5303,7 @@ impl SessionView {
         peaks
     }
 
-    fn groove_pad_detail_panel(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
-        use caja_core::pieces::{PAD_ORDER, PIECES};
-        let pad = self.groove_sel_pad.min(24);
-        let pc = PAD_ORDER[pad];
-        let note = self.groove_snap.as_ref().map(|s| s.notes[pc]).unwrap_or(36 + pad as u8);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("DETALLE · {} {:02}", PIECES[pc].name, pad + 1)).size(11.0).strong().color(T.accent_gold));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.selectable_label(self.groove_detail_tab == GrooveDetailTab::Params, "PARAMS").clicked() {
-                    self.groove_detail_tab = GrooveDetailTab::Params; self.groove_main_focus = GrooveMainFocus::Detail;
-                    if !self.groove_chords { shared.groove_sub_mode.store(2, std::sync::atomic::Ordering::Relaxed); }
-                }
-                if ui.selectable_label(self.groove_detail_tab == GrooveDetailTab::Chord, "SAMPLES").clicked() {
-                    self.groove_detail_tab = GrooveDetailTab::Chord; self.groove_main_focus = GrooveMainFocus::Detail;
-                }
-            });
-        });
-        ui.label(egui::RichText::new(format!("Pieza {} · nota MIDI {}", pc, note)).size(10.0).color(T.text_dim));
-        ui.separator();
 
-        match self.groove_detail_tab {
-            GrooveDetailTab::Chord => {
-                self.inspector_focus = InspectorFocus::GroovePad;
-                self.inspector_groove_chords(ui, shared);
-            }
-            GrooveDetailTab::Params => {
-                self.inspector_focus = InspectorFocus::GrooveMixer;
-                self.inspector_groove_cell(ui, shared);
-            }
-        }
-        ui.add_space(6.0);
-        ui.small_button("Editar en Inspector").on_hover_text("El inspector global se conserva como acceso paralelo").clicked().then(|| {
-            self.windows.inspector_visible = true;
-            self.inspector_focus = if self.groove_detail_tab == GrooveDetailTab::Params { InspectorFocus::GrooveMixer } else { InspectorFocus::GroovePad };
-        });
-    }
 
     fn groove_embedded_sample_editor(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
         use lanzadera_engine::sample_edit::SampleOp;
@@ -6879,8 +6851,11 @@ impl SessionView {
         ui.label(egui::RichText::new(format!("Slot {}/{}", slot + 1, 8)).color(T.text_dim).size(10.0));
         ui.horizontal(|ui| {
             if ui.button("🎲 Dado").clicked() { kit.roll_slot(pad); }
+        });
+        egui::Grid::new("gm_slot_grid").spacing(vec2(4.0, 2.0)).show(ui, |ui| {
             for s in 0..8u8 {
                 if ui.selectable_label(slot == s as usize, format!("{}", s + 1)).clicked() { kit.set_active_slot(pad, s); }
+                if (s + 1) % 4 == 0 { ui.end_row(); }
             }
         });
 
