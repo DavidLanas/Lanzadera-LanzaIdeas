@@ -78,15 +78,21 @@ fn trunc(s: &str, n: usize) -> String {
 #[derive(Clone, Copy)]
 enum WindowGlyph { Inspector, ClipLaunch, Mixer, Groove, Browser, PianoRoll }
 
-fn window_toggle(ui: &mut egui::Ui, glyph: WindowGlyph, tip: &str, active: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
-    let fill = if active {
+/// Color de fondo del toggle. Aislado para poder testear las tres ramas:
+/// `gamma_multiply` tiene un `debug_assert` de factor en `0.0..=1.0`.
+fn window_toggle_fill(active: bool, hovered: bool) -> Color32 {
+    if active {
         T.accent.gamma_multiply(0.38)
-    } else if resp.hovered() {
-        T.panel_raised.gamma_multiply(1.3)
+    } else if hovered {
+        lighten(T.panel_raised, 0.14)
     } else {
         T.panel_raised
-    };
+    }
+}
+
+fn window_toggle(ui: &mut egui::Ui, glyph: WindowGlyph, tip: &str, active: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
+    let fill = window_toggle_fill(active, resp.hovered());
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(4.0), fill);
     p.rect_stroke(rect, Rounding::same(4.0),
@@ -7261,5 +7267,20 @@ fn follow_label(f: FollowAction) -> String {
     match f {
         FollowAction::JumpTo(n) => format!("Salta a {}", n as usize + 1),
         other => format!("{:?}", other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topbar_toggle_colores_no_panican() {
+        // Cubre activo / hover / normal. Cualquier factor de gamma_multiply
+        // fuera de 0.0..=1.0 dispara el debug_assert y revienta este test.
+        let _ = window_toggle_fill(true, false);
+        let hover = window_toggle_fill(false, true);
+        let idle = window_toggle_fill(false, false);
+        assert_ne!(hover, idle, "el hover debe diferenciarse del reposo");
     }
 }
