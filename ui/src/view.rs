@@ -3551,14 +3551,18 @@ impl SessionView {
         let mut open_roll = None;
         let plugin_load: Option<(usize, String)> = None; // el botón Cargar ya no existe
         let mut plugin_clear: Option<usize> = None;
+        let mut track_cmds: Vec<ControlCmd> = Vec::new();
         {
             ui.heading("Inspector");
             let (sel, sel_track, sel_scene) = {
                 let st = shared.state.lock().unwrap();
                 (st.selected_clip, st.selected_track, st.selected_scene)
             };
-            let (t, s) = sel.unwrap_or((sel_track, sel_scene));
             let track_focus = matches!(self.inspector_focus, InspectorFocus::Track);
+            // Con foco de pista (clic en la cabecera del Clip Launch o en un
+            // strip del mixer) manda `selected_track`, no el clip que quedó
+            // seleccionado antes: si no, se editaban los parámetros de otra pista.
+            let (t, s) = inspector_target(sel, sel_track, sel_scene, track_focus);
             let (mut track_name, track_color, mut scene_name) = {
                 let st = shared.state.lock().unwrap();
                 let tr = st.tracks.get(t);
@@ -3617,7 +3621,66 @@ impl SessionView {
             ui.separator();
             if track_focus {
                 ui.label(egui::RichText::new(format!("Pista: {}", track_name)).size(14.0).strong().color(T.text_bright));
-                ui.label(egui::RichText::new("Selecciona un clip para ver sus parámetros.").size(11.0).color(T.text_dim));
+                ui.label(egui::RichText::new("Parámetros de pista").size(11.0).strong().color(T.accent_gold));
+
+                let (mut vol, mut pan, mute, solo, arm, mut send) = {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let tr = st.tracks.get(t);
+                    (
+                        tr.map(|tr| tr.volume).unwrap_or(1.0),
+                        tr.map(|tr| tr.pan).unwrap_or(0.0),
+                        tr.map(|tr| tr.mute).unwrap_or(false),
+                        tr.map(|tr| tr.solo).unwrap_or(false),
+                        tr.map(|tr| tr.arm).unwrap_or(false),
+                        tr.map(|tr| tr.sends[0]).unwrap_or(0.0),
+                    )
+                };
+                let level = shared.rt.peak(t);
+                let eff_vol = shared.rt.mod_volume(t);
+                let eff_pan = shared.rt.mod_pan(t);
+                ui.horizontal(|ui| {
+                    if widgets::fader_with_effective(ui, &mut vol, 96.0, level, Some(eff_vol)) {
+                        track_cmds.push(ControlCmd::SetVolume { track: t as u8, value: vol });
+                    }
+                    ui.vertical(|ui| {
+                        ui.add_space(6.0);
+                        if widgets::knob_with_effective(ui, &mut pan, -1.0, 1.0, 0.0, "Pan", Some(eff_pan)) {
+                            track_cmds.push(ControlCmd::SetPan { track: t as u8, value: pan });
+                        }
+                        let db = if vol <= 0.0001 { "-inf".to_string() } else { format!("{:.1} dB", 20.0 * vol.log10()) };
+                        ui.label(egui::RichText::new(db).size(9.0).color(T.text_dim));
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ui.add(egui::Button::new(egui::RichText::new("M").size(11.0))
+                        .fill(if mute { Color32::from_rgb(240, 200, 70).gamma_multiply(0.85) } else { T.panel_raised })
+                        .min_size(vec2(28.0, 20.0))).clicked()
+                    {
+                        track_cmds.push(ControlCmd::ToggleMute { track: t as u8 });
+                    }
+                    if ui.add(egui::Button::new(egui::RichText::new("S").size(11.0))
+                        .fill(if solo { Color32::from_rgb(240, 152, 72).gamma_multiply(0.85) } else { T.panel_raised })
+                        .min_size(vec2(28.0, 20.0))).clicked()
+                    {
+                        track_cmds.push(ControlCmd::ToggleSolo { track: t as u8 });
+                    }
+                    if ui.add(egui::Button::new(egui::RichText::new("R").size(11.0))
+                        .fill(if arm { T.clip_rec.gamma_multiply(0.7) } else { T.panel_raised })
+                        .min_size(vec2(28.0, 20.0)))
+                        .on_hover_text("Armar para grabar").clicked()
+                    {
+                        track_cmds.push(ControlCmd::ToggleArm { track: t as u8 });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("FX S1").size(10.0).color(T.accent));
+                    if ui.add(egui::Slider::new(&mut send, 0.0..=1.0).show_value(false)).changed() {
+                        track_cmds.push(ControlCmd::SetSend { track: t as u8, send: 0, value: send });
+                    }
+                });
+                ui.label(egui::RichText::new("EQ, entrada de audio, instrumento y cadenas FX más abajo.")
+                    .size(9.0).color(T.text_dim));
             } else if let Some((_ct, _cs)) = sel {
                 let clip = { shared.state.lock().unwrap().tracks.get(t).and_then(|tr| tr.clips.get(s)).cloned().flatten() };
                 if let Some(mut c) = clip {
@@ -4026,6 +4089,7 @@ impl SessionView {
                 }
             });
         }
+        for c in track_cmds { shared.apply_control(c); }
         if let Some((t, s)) = open_roll { self.roll.open_for(t, s); }
         if let Some((t, p)) = plugin_load {
             if !p.is_empty() {
@@ -7270,6 +7334,21 @@ fn follow_label(f: FollowAction) -> String {
     }
 }
 
+/// Objetivo del Inspector. Con foco de pista se ignora el clip seleccionado
+/// para no editar los parámetros de una pista distinta de la clicada.
+fn inspector_target(
+    selected_clip: Option<(usize, usize)>,
+    selected_track: usize,
+    selected_scene: usize,
+    track_focus: bool,
+) -> (usize, usize) {
+    if track_focus {
+        (selected_track, selected_scene)
+    } else {
+        selected_clip.unwrap_or((selected_track, selected_scene))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7282,5 +7361,13 @@ mod tests {
         let hover = window_toggle_fill(false, true);
         let idle = window_toggle_fill(false, false);
         assert_ne!(hover, idle, "el hover debe diferenciarse del reposo");
+    }
+
+    #[test]
+    fn foco_pista_ignora_el_clip_anterior() {
+        let clip = Some((3usize, 7usize));
+        assert_eq!(inspector_target(clip, 1, 2, true), (1, 2));
+        assert_eq!(inspector_target(clip, 1, 2, false), (3, 7));
+        assert_eq!(inspector_target(None, 1, 2, false), (1, 2));
     }
 }

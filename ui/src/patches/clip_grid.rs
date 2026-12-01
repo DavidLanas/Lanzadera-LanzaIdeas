@@ -213,12 +213,14 @@ fn track_header(ui: &mut Ui, t: &TrackSnapshot, track_idx: usize, w: f32, h: f32
         a.hover_track = Some(track_idx);
     }
     if resp.clicked() {
+        // Cualquier clic izquierdo en la cabecera enfoca la pista (también si
+        // cae sobre M/S/R/Stop), para que el Inspector muestre sus parámetros.
+        a.select_track = Some(track_idx);
         if let Some(pos) = resp.interact_pointer_pos() {
             if arm.contains(pos) { a.toggle_arm = Some(track_idx); }
             else if mute.contains(pos) { a.toggle_mute = Some(track_idx); }
             else if solo.contains(pos) { a.toggle_solo = Some(track_idx); }
             else if stop.contains(pos) { a.stop_track = Some(track_idx); }
-            else { a.select_track = Some(track_idx); }
         }
     }
 }
