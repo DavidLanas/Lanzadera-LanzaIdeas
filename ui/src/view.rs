@@ -4598,6 +4598,25 @@ impl SessionView {
             .rounding(6.0)
     }
 
+    /// Área útil para las ventanas flotantes: debajo de la barra superior y
+    /// dentro del borde visible de la pantalla.
+    fn floating_area(ctx: &egui::Context) -> egui::Rect {
+        ctx.available_rect()
+    }
+
+    /// Encaja una ventana en el área: recorta el tamaño si no cabe y la mueve
+    /// para que su borde inferior no pase del límite de la pantalla.
+    fn fit_window(
+        pos: egui::Pos2,
+        size: egui::Vec2,
+        area: egui::Rect,
+    ) -> (egui::Pos2, egui::Vec2) {
+        let size = egui::vec2(size.x.min(area.width()), size.y.min(area.height()));
+        let x = pos.x.clamp(area.min.x, (area.max.x - size.x).max(area.min.x));
+        let y = pos.y.clamp(area.min.y, (area.max.y - size.y).max(area.min.y));
+        (egui::pos2(x, y), size)
+    }
+
     fn clip_launch_window(&mut self, ctx: &egui::Context, shared: &Arc<SessionShared>, audio_on: bool) {
         let mut open = self.windows.clip_launch_visible;
         let apply_layout = self.window_layout_apply_frames > 0;
@@ -4607,13 +4626,18 @@ impl SessionView {
             .open(&mut open)
             .min_size([320.0, 200.0])
             .max_size([8000.0, 8000.0])
-            .constrain(false)
+            .constrain_to(Self::floating_area(ctx))
             .resizable(true)
             .frame(Self::window_frame());
         if apply_layout {
-            if let Some(s) = saved_sz { win = win.fixed_size(s); }
-            else { win = win.default_size(default_sz); }
-            if let Some(p) = self.windows.clip_launch_pos { win = win.current_pos(p); }
+            let sz = saved_sz.unwrap_or(default_sz);
+            match self.windows.clip_launch_pos {
+                Some(p) => {
+                    let (p, sz) = Self::fit_window(p, sz, Self::floating_area(ctx));
+                    win = win.fixed_size(sz).current_pos(p);
+                }
+                None => { win = win.fixed_size(sz); }
+            }
         } else {
             win = win.default_size(saved_sz.unwrap_or(default_sz));
             if let Some(p) = self.windows.clip_launch_pos { win = win.default_pos(p); }
@@ -4672,17 +4696,16 @@ impl SessionView {
         let mut open = self.windows.groove_machine_visible;
         let apply_layout = self.window_layout_apply_frames > 0;
 
-        let screen = ctx.screen_rect();
-        // Dejar margen para la barra superior de Lanzadera y ocupar casi toda la pantalla.
-        let top_bar = screen.min.y + 56.0;
+        let area = Self::floating_area(ctx);
+        // Ocupar casi toda la pantalla, respetando la barra superior.
         let default_sz = egui::vec2(
-            (screen.width() - 16.0).clamp(900.0, 2400.0),
-            (screen.max.y - top_bar - 8.0).clamp(560.0, 1600.0),
+            (area.width() - 16.0).clamp(900.0, 2400.0),
+            (area.height() - 8.0).clamp(560.0, 1600.0),
         );
-        let default_pos = egui::pos2(screen.min.x + 8.0, top_bar);
+        let default_pos = egui::pos2(area.min.x + 8.0, area.min.y + 4.0);
         let mut win = egui::Window::new("🥁 Groove Machine")
             .open(&mut open)
-            .constrain(false)
+            .constrain_to(area)
             .max_size([8000.0, 8000.0])
             .min_size([560.0, 360.0])
             .resizable(true)
@@ -4694,6 +4717,7 @@ impl SessionView {
         if apply_layout {
             let sz = saved_sz.unwrap_or(default_sz);
             let pos = self.windows.groove_pos.unwrap_or(default_pos);
+            let (pos, sz) = Self::fit_window(pos, sz, area);
             win = win.fixed_size(sz).current_pos(pos);
         } else if !has_good_state {
             // Primera apertura / estado inválido: ocupar pantalla, respetando barra superior.
@@ -6312,15 +6336,20 @@ impl SessionView {
 
         let mut win = egui::Window::new("📁 Browser")
             .open(&mut open)
-            .constrain(false)
+            .constrain_to(Self::floating_area(ctx))
             .max_size([8000.0, 8000.0])
             .min_size([420.0, 360.0])
             .resizable(true)
             .frame(Self::window_frame());
         if apply_layout {
-            if let Some(s) = saved_sz { win = win.fixed_size(s); }
-            else { win = win.default_size(default_sz); }
-            if let Some(p) = self.windows.browser_pos { win = win.current_pos(p); }
+            let sz = saved_sz.unwrap_or(default_sz);
+            match self.windows.browser_pos {
+                Some(p) => {
+                    let (p, sz) = Self::fit_window(p, sz, Self::floating_area(ctx));
+                    win = win.fixed_size(sz).current_pos(p);
+                }
+                None => { win = win.fixed_size(sz); }
+            }
         } else {
             win = win.default_size(saved_sz.unwrap_or(default_sz));
             if let Some(p) = self.windows.browser_pos { win = win.default_pos(p); }
@@ -6579,15 +6608,20 @@ impl SessionView {
 
         let mut win = egui::Window::new("🔍 Inspector")
             .open(&mut open)
-            .constrain(false)
+            .constrain_to(Self::floating_area(ctx))
             .max_size([8000.0, 8000.0])
             .min_size([240.0, 320.0])
             .resizable(true)
             .frame(Self::window_frame());
         if apply_layout {
-            if let Some(s) = saved_sz { win = win.fixed_size(s); }
-            else { win = win.default_size(default_sz); }
-            if let Some(p) = self.windows.inspector_pos { win = win.current_pos(p); }
+            let sz = saved_sz.unwrap_or(default_sz);
+            match self.windows.inspector_pos {
+                Some(p) => {
+                    let (p, sz) = Self::fit_window(p, sz, Self::floating_area(ctx));
+                    win = win.fixed_size(sz).current_pos(p);
+                }
+                None => { win = win.fixed_size(sz); }
+            }
         } else {
             win = win.default_size(saved_sz.unwrap_or(default_sz));
             if let Some(p) = self.windows.inspector_pos { win = win.default_pos(p); }
@@ -6655,15 +6689,20 @@ impl SessionView {
 
         let mut win = egui::Window::new("🎚 Mixer")
             .open(&mut open)
-            .constrain(false)
+            .constrain_to(Self::floating_area(ctx))
             .max_size([8000.0, 8000.0])
             .min_size([420.0, 180.0])
             .resizable(true)
             .frame(Self::window_frame());
         if apply_layout {
-            if let Some(s) = saved_sz { win = win.fixed_size(s); }
-            else { win = win.default_size(default_sz); }
-            if let Some(p) = self.windows.mixer_pos { win = win.current_pos(p); }
+            let sz = saved_sz.unwrap_or(default_sz);
+            match self.windows.mixer_pos {
+                Some(p) => {
+                    let (p, sz) = Self::fit_window(p, sz, Self::floating_area(ctx));
+                    win = win.fixed_size(sz).current_pos(p);
+                }
+                None => { win = win.fixed_size(sz); }
+            }
         } else {
             win = win.default_size(saved_sz.unwrap_or(default_sz));
             if let Some(p) = self.windows.mixer_pos { win = win.default_pos(p); }
@@ -7567,5 +7606,26 @@ mod tests {
         assert!(ws.inspector_pos.is_some() && ws.inspector_size.is_some());
         assert!(ws.groove_pos.is_some() && ws.groove_size.is_some());
         assert!(ws.mixer_pos.is_some() && ws.browser_pos.is_some());
+    }
+
+    #[test]
+    fn las_ventanas_no_pasan_del_borde_inferior() {
+        // Área útil de una pantalla de 1920x1013 con la barra superior arriba.
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 117.0), egui::pos2(1920.0, 1013.0));
+
+        // El Inspector de la plantilla (922 px de alto) se recorta al área y
+        // queda pegado al borde inferior, sin pasarse.
+        let (p, s) = SessionView::fit_window(egui::pos2(2.0, 118.0), egui::vec2(251.0, 922.0), area);
+        assert!((p.y + s.y) <= area.max.y + 0.01, "el Inspector se sale por abajo: {} > {}", p.y + s.y, area.max.y);
+        assert!(s.y <= area.height());
+
+        // Una ventana baja se sube justo hasta que su borde inferior toca el límite.
+        let (p, s) = SessionView::fit_window(egui::pos2(300.0, 800.0), egui::vec2(600.0, 400.0), area);
+        assert_eq!(s, egui::vec2(600.0, 400.0));
+        assert!((p.y + s.y - area.max.y).abs() < 0.01);
+
+        // Tampoco se permite salir por la izquierda ni por arriba.
+        let (p, _) = SessionView::fit_window(egui::pos2(-50.0, 0.0), egui::vec2(300.0, 200.0), area);
+        assert_eq!(p, egui::pos2(area.min.x, area.min.y));
     }
 }
