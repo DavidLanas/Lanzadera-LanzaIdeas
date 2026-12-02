@@ -190,6 +190,13 @@ pub struct SessionState {
     /// Tone / amortiguación del efecto (0.0..1.0, más alto = más brillante).
     #[serde(default = "default_fx_return_tone")]
     pub fx_return_tone: f32,
+    /// Cadena de FX del bus Master. Se procesa sobre la mezcla antes del
+    /// volumen master; admite los mismos plugins CLAP/VST3 que una pista.
+    #[serde(default)]
+    pub master_fx_chain: Vec<crate::track::PluginSlot>,
+    /// Cadena de FX del bus Groove (solo la batería), antes de su master.
+    #[serde(default)]
+    pub groove_fx_chain: Vec<crate::track::PluginSlot>,
     /// Layout de ventanas emergentes (posición/tamaño/visibilidad).
     #[serde(default)]
     pub window_layout: WindowLayoutState,
@@ -254,6 +261,8 @@ impl Default for SessionState {
             fx_return_level: default_fx_return_level(),
             fx_return_time: default_fx_return_time(),
             fx_return_tone: default_fx_return_tone(),
+            master_fx_chain: Vec::new(),
+            groove_fx_chain: Vec::new(),
             window_layout: WindowLayoutState::default(),
             overdub: false,
             rec_seq: 0,

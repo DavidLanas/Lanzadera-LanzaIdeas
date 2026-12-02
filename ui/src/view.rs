@@ -20,7 +20,7 @@ use crate::plugin_window::PluginWindows;
 pub enum BrowserMode { Clap, Vst3 }
 /// A qué ranura de la pista va el plugin que se elige en el browser.
 #[derive(Clone, Copy, PartialEq)]
-pub enum BrowserTarget { Instrument, NoteFx, Fx }
+pub enum BrowserTarget { Instrument, NoteFx, Fx, MasterFx, GrooveFx }
 /// Pestaña del browser global integrado.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BrowserTab { Files, Instruments, NoteFx, Fx }
@@ -340,6 +340,13 @@ pub enum InspectorFocus {
     Browser,
 }
 
+/// Bus del mixer con vista propia en el Inspector (solo permite insertar FX).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusFocus {
+    Master,
+    Groove,
+}
+
 impl Default for InspectorFocus {
     fn default() -> Self {
         InspectorFocus::None
@@ -413,6 +420,12 @@ pub struct SessionView {
     pub groove_sample_pad: usize,
     pub groove_sample_slot: usize,
     pub inspector_focus: InspectorFocus,
+    /// Foco del Inspector en el bus Master o en el bus Groove (no son pistas).
+    pub inspector_bus: Option<BusFocus>,
+    /// Mostrar la fila CH/IN/MONO en las tiras del mixer.
+    pub mixer_show_io: bool,
+    /// Vista ancha (medidor con escala dB) o estrecha (medidor fino).
+    pub mixer_wide: bool,
     pub browser_path: std::path::PathBuf,
     pub browser_filter: String,
     pub browser_favorites_only: bool,
@@ -528,6 +541,9 @@ impl Default for SessionView {
             groove_sample_pad: usize::MAX,
             groove_sample_slot: usize::MAX,
             inspector_focus: InspectorFocus::default(),
+            inspector_bus: None,
+            mixer_show_io: true,
+            mixer_wide: true,
             browser_path: std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())),
             browser_filter: String::new(),
             browser_favorites_only: false,
@@ -2100,17 +2116,28 @@ impl SessionView {
                 shared.edit(|st| { st.selected_track = t; });
             }
             self.inspector_focus = InspectorFocus::Track;
+            self.inspector_bus = None;
         }
         if let Some(t) = actions.select_track {
             let t = map_t(t);
             let cur = { shared.state.lock().unwrap_or_else(|e| e.into_inner()).selected_track };
             if cur != t { shared.edit(|st| { st.selected_track = t; }); }
             self.inspector_focus = InspectorFocus::Track;
+            self.inspector_bus = None;
+        }
+        if actions.hover_groove && actions.hover_track.is_none() && actions.select_track.is_none() {
+            self.inspector_bus = Some(BusFocus::Groove);
+            self.inspector_focus = InspectorFocus::None;
+        }
+        if actions.select_groove {
+            self.inspector_bus = Some(BusFocus::Groove);
+            self.inspector_focus = InspectorFocus::None;
         }
         if let Some((t, s)) = actions.select_clip {
             let t = map_t(t);
             shared.apply_control(ControlCmd::SelectClip { track: t as u8, scene: s as u8 });
             self.inspector_focus = InspectorFocus::Clip;
+            self.inspector_bus = None;
         }
         if let Some((t, s)) = actions.create_clip {
             let t = map_t(t);
@@ -2129,6 +2156,7 @@ impl SessionView {
             // El cuerpo del clip ya no lanza; mantenemos la acción por compatibilidad.
             shared.apply_control(ControlCmd::SelectClip { track: t as u8, scene: s as u8 });
             self.inspector_focus = InspectorFocus::Clip;
+            self.inspector_bus = None;
         }
         if let Some((t, s)) = actions.toggle_clip {
             let t = map_t(t);
@@ -2236,6 +2264,19 @@ impl SessionView {
         }
         if let Some(scene) = actions.export_groove_to_scene {
             self.export_groove_to_clip_launch(shared, scene);
+        }
+        if actions.add_track {
+            let ok = add_track_at_end(shared);
+            self.msg = if ok { "Pista añadida".into() }
+                       else { format!("Máximo {} pistas", MAX_TRACKS) };
+        }
+        if actions.remove_track {
+            let sel = { shared.state.lock().unwrap().selected_track };
+            if remove_track_at(shared, sel) {
+                self.msg = format!("Pista {} eliminada", sel + 1);
+            } else {
+                self.msg = "No se puede eliminar: queda una sola pista".into();
+            }
         }
         if actions.add_scene {
             let ok = shared.edit(|st| {
@@ -2453,84 +2494,118 @@ impl SessionView {
         let n = { shared.state.lock().unwrap().tracks.len() };
         let mut cmds = Vec::new();
         let mut add_track = false;
-        let mut remove_track: Option<usize> = None;
-
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("MIXER").size(11.0).strong().color(T.accent_gold));
-            ui.separator();
-            if ui.button("+ Pista").on_hover_text("Añadir pista de audio/instrumento").clicked() {
-                add_track = true;
-            }
-            if n > 1 {
-                if ui.button("− Pista").on_hover_text("Eliminar la pista seleccionada").clicked() {
-                    let sel = shared.state.lock().unwrap().selected_track;
-                    remove_track = Some(sel.min(n.saturating_sub(1)));
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("{} pistas", n)).size(10.0).color(T.text_dim));
-            });
-        });
-        ui.add_space(4.0);
-
+        let mut remove_track = false;
         let mut hover_track: Option<usize> = None;
-        egui::ScrollArea::horizontal().id_source("mixer_scroll").show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                for t in 0..n { self.strip(ui, shared, Some(t), audio_on, &mut cmds, &mut hover_track); }
-                self.strip(ui, shared, None, audio_on, &mut cmds, &mut hover_track);
-                self.groove_master_strip(ui, shared, &mut cmds);
-                self.fx_return_strip(ui, shared, &mut cmds);
+        let mut hover_bus: Option<BusFocus> = None;
+
+        ui.horizontal_top(|ui| {
+            let col_w = 34.0;
+            let content_w = (ui.available_width() - col_w - 6.0).max(160.0);
+            let content_h = ui.available_height();
+            ui.allocate_ui_with_layout(vec2(content_w, content_h),
+                egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("MIXER").size(11.0).strong().color(T.accent_gold));
+                    ui.separator();
+                    ui.label(egui::RichText::new(format!("{} pistas · vista {}",
+                        n, if self.mixer_wide { "ancha" } else { "estrecha" }))
+                        .size(10.0).color(T.text_dim));
+                });
+                ui.add_space(4.0);
+
+                egui::ScrollArea::horizontal().id_source("mixer_scroll").show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        for t in 0..n {
+                            self.strip(ui, shared, Some(t), audio_on, &mut cmds,
+                                &mut hover_track, &mut hover_bus);
+                        }
+                        self.strip(ui, shared, None, audio_on, &mut cmds,
+                            &mut hover_track, &mut hover_bus);
+                        self.groove_master_strip(ui, shared, &mut cmds, &mut hover_bus);
+                        self.fx_return_strip(ui, shared, &mut cmds);
+                    });
+                });
+            });
+
+            ui.add_space(4.0);
+            // Columna de iconos del borde derecho: CH/IN/MONO, vista y pistas.
+            ui.vertical(|ui| {
+                ui.set_width(30.0);
+                let btn = |ui: &mut egui::Ui, label: &str, tip: &str, active: bool| {
+                    ui.add_sized(vec2(26.0, 24.0), egui::Button::new(
+                        egui::RichText::new(label).size(11.0))
+                        .fill(if active { T.accent.gamma_multiply(0.55) } else { T.panel_raised }))
+                        .on_hover_text(tip)
+                        .clicked()
+                };
+                if btn(ui, "CH", "Mostrar u ocultar los controles CH · IN · MONO", self.mixer_show_io) {
+                    self.mixer_show_io = !self.mixer_show_io;
+                }
+                ui.add_space(4.0);
+                let view_lbl = if self.mixer_wide { "⇔" } else { "⇥" };
+                if btn(ui, view_lbl, if self.mixer_wide {
+                    "Vista ancha con medidor en dB · pulsa para vista estrecha"
+                } else {
+                    "Vista estrecha · pulsa para vista ancha con medidor en dB"
+                }, self.mixer_wide) {
+                    self.mixer_wide = !self.mixer_wide;
+                }
+                ui.separator();
+                if btn(ui, "+", "Añadir pista de audio/instrumento", false) { add_track = true; }
+                ui.add_space(2.0);
+                if btn(ui, "−", "Eliminar la pista seleccionada", false) { remove_track = true; }
             });
         });
+
         if let Some(t) = hover_track {
             let cur = { shared.state.lock().unwrap_or_else(|e| e.into_inner()).selected_track };
             if cur != t { shared.edit(|st| { st.selected_track = t; }); }
             self.inspector_focus = InspectorFocus::Track;
+            self.inspector_bus = None;
+        }
+        if let Some(bus) = hover_bus {
+            self.inspector_bus = Some(bus);
+            self.inspector_focus = InspectorFocus::None;
         }
         for c in cmds { shared.apply_control(c); }
         if add_track {
-            shared.edit(|st| {
-                let mut tr = lanzadera_core::Track::default();
-                tr.name = format!("Pista {}", st.tracks.len() + 1);
-                tr.kind = lanzadera_core::TrackKind::Audio;
-                let _ = st.push_track(tr);
-            });
+            let ok = add_track_at_end(shared);
+            self.msg = if ok { "Pista añadida".into() }
+                       else { format!("Máximo {} pistas", MAX_TRACKS) };
         }
-        if let Some(idx) = remove_track {
-            shared.edit(|st| {
-                if st.tracks.len() > 1 && idx < st.tracks.len() {
-                    st.tracks.remove(idx);
-                    if st.selected_track >= st.tracks.len() {
-                        st.selected_track = st.tracks.len().saturating_sub(1);
-                    }
-                }
-            });
+        if remove_track {
+            let sel = { shared.state.lock().unwrap().selected_track };
+            if !remove_track_at(shared, sel) {
+                self.msg = "No se puede eliminar: queda una sola pista".into();
+            }
         }
     }
 
     /// Master del Groove Machine: regula SOLO la batería. El MASTER general afecta a todo.
-    fn groove_master_strip(&mut self, ui: &mut egui::Ui, shared: &SessionShared, cmds: &mut Vec<ControlCmd>) {
+    fn groove_master_strip(&mut self, ui: &mut egui::Ui, shared: &SessionShared,
+                           cmds: &mut Vec<ControlCmd>, hover_bus: &mut Option<BusFocus>) {
         let mut vol = shared.state.lock().unwrap().groove_master;
         let level = shared.rt.groove_peak();
-        egui::Frame::none()
+        let resp = egui::Frame::none()
             .fill(T.strip_bg)
             .rounding(Rounding::same(6.0))
             .stroke(egui::Stroke::new(1.0, T.accent_gold.gamma_multiply(0.85)))
             .inner_margin(6.0)
             .show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(70.0);
+                    ui.set_width(if self.mixer_wide { 88.0 } else { 68.0 });
                     ui.label(egui::RichText::new("GROOVE").size(11.0).color(T.accent_gold).strong())
                         .on_hover_text("Master del Groove Machine (slider del MK3)");
                     ui.add_space(50.0);
-                    if widgets::fader_with_effective(ui, &mut vol, 120.0, level,
-                        Some(shared.rt.mod_groove_master())) {
+                    if widgets::fader_mixer(ui, &mut vol, 120.0, level,
+                        Some(shared.rt.mod_groove_master()), self.mixer_wide) {
                         cmds.push(ControlCmd::SetGrooveMasterVol { value: vol });
                     }
                     let db = if vol <= 0.0001 { "-inf".to_string() } else { format!("{:.1}", 20.0 * vol.log10()) };
                     ui.label(egui::RichText::new(db).size(9.0).color(T.text_dim));
                 });
             });
+        if resp.response.hovered() { *hover_bus = Some(BusFocus::Groove); }
     }
 
     /// Retorno compartido: los sends de todas las pistas llegan aquí.
@@ -3230,7 +3305,10 @@ impl SessionView {
     }
 
     fn strip(&mut self, ui: &mut egui::Ui, shared: &SessionShared, track: Option<usize>,
-             audio_on: bool, cmds: &mut Vec<ControlCmd>, hover_track: &mut Option<usize>) {
+             audio_on: bool, cmds: &mut Vec<ControlCmd>, hover_track: &mut Option<usize>,
+             hover_bus: &mut Option<BusFocus>) {
+        let wide = self.mixer_wide;
+        let show_io = self.mixer_show_io;
         let (name, mut vol, mut pan, mute, solo, arm, selected) = match track {
             Some(t) => {
                 let st = shared.state.lock().unwrap();
@@ -3255,7 +3333,7 @@ impl SessionView {
             .inner_margin(6.0)
             .show(ui, |ui| {
             ui.vertical(|ui| {
-                ui.set_width(70.0);
+                ui.set_width(if wide { 88.0 } else { 68.0 });
 
                 let head_col = if selected { T.accent_gold } else { T.text_bright };
                 let head = ui.add(
@@ -3269,6 +3347,7 @@ impl SessionView {
                             delta: (t as i32 - cur as i32) as i8,
                         });
                         self.inspector_focus = InspectorFocus::Track;
+                        self.inspector_bus = None;
                     }
                 }
 
@@ -3295,7 +3374,7 @@ impl SessionView {
                 }
 
                 let eff_vol = track.map(|t| shared.rt.mod_volume(t));
-                if widgets::fader_with_effective(ui, &mut vol, 120.0, level, eff_vol) {
+                if widgets::fader_mixer(ui, &mut vol, 120.0, level, eff_vol, wide) {
                     cmds.push(match track {
                         Some(t) => ControlCmd::SetVolume { track: t as u8, value: vol },
                         None => ControlCmd::SetMasterVol { value: vol },
@@ -3329,6 +3408,7 @@ impl SessionView {
                         }
                     });
 
+                    if show_io {
                     // Mono: suma L+R (para una entrada mono que llegó a un solo canal).
                     let mono = shared.state.lock().unwrap().tracks.get(t).map(|tr| tr.mono).unwrap_or(false);
                     if ui.add(egui::Button::new(egui::RichText::new("Mono").size(10.0))
@@ -3387,11 +3467,15 @@ impl SessionView {
                                 }
                             }
                         });
+                    } // show_io
                 }
             });
         });
-        if track.is_some() && frame_resp.response.hovered() {
-            *hover_track = track;
+        if frame_resp.response.hovered() {
+            match track {
+                Some(t) => *hover_track = Some(t),
+                None => *hover_bus = Some(BusFocus::Master),
+            }
         }
     }
 
@@ -3671,6 +3755,146 @@ impl SessionView {
     /// Recibe `ui` en vez de crear su propio SidePanel, para poder vivir dentro
     /// de la ventana global de inspector. Inspector sensible al contexto, como
     /// el "context-sensitive editor" de MAGDA (GPL-3) — concepto, no código.
+    /// Inspector de los buses Master y Groove: mismos controles de nivel y una
+    /// cadena de inserts FX, pero sin instrumento, Note FX ni envíos.
+    fn inspector_bus_body(&mut self, ui: &mut egui::Ui, shared: &SessionShared, bus: BusFocus) {
+        let groove = matches!(bus, BusFocus::Groove);
+        let (title, ruta) = if groove {
+            ("GROOVE", "Master solo de la batería del Groove Machine")
+        } else {
+            ("MASTER", "Mezcla completa de pistas, Groove y retorno FX")
+        };
+        let (mut vol, level, eff) = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if groove {
+                (st.groove_master, shared.rt.groove_peak(), Some(shared.rt.mod_groove_master()))
+            } else {
+                (st.master_volume, shared.rt.peak(MAX_TRACKS), None)
+            }
+        };
+
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(title).size(14.0).strong().color(T.accent_gold));
+            ui.label(egui::RichText::new("· bus").size(10.0).color(T.text_dim));
+        });
+        ui.label(egui::RichText::new(ruta).size(9.0).color(T.text_dim));
+        ui.separator();
+
+        ui.horizontal(|ui| {
+            if widgets::fader_mixer(ui, &mut vol, 120.0, level, eff, self.mixer_wide) {
+                shared.apply_control(if groove {
+                    ControlCmd::SetGrooveMasterVol { value: vol }
+                } else {
+                    ControlCmd::SetMasterVol { value: vol }
+                });
+            }
+            ui.vertical(|ui| {
+                ui.add_space(8.0);
+                let db = if vol <= 0.0001 { "-inf".to_string() } else { format!("{:.1} dB", 20.0 * vol.log10()) };
+                ui.label(egui::RichText::new(db).size(10.0).color(T.text_dim));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Solo inserciones FX").size(9.0).color(T.accent));
+            });
+        });
+
+        ui.separator();
+        let chain: Vec<lanzadera_core::track::PluginSlot> = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if groove { st.groove_fx_chain.clone() } else { st.master_fx_chain.clone() }
+        };
+        egui::Frame::none()
+            .fill(T.panel_raised)
+            .rounding(egui::Rounding::same(6.0))
+            .stroke(egui::Stroke::new(1.0, T.strip_border))
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("FX · bus").size(11.0).strong().color(T.text_bright));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !chain.is_empty() && ui.small_button("🗑").on_hover_text("Vaciar la cadena").clicked() {
+                            shared.set_bus_fx(groove, None, None);
+                        }
+                        if ui.button("＋ FX").on_hover_text("Añadir efecto a la cadena del bus").clicked() {
+                            self.windows.browser_visible = true;
+                            self.browser_tab = BrowserTab::Fx;
+                            self.browser_target = if groove { BrowserTarget::GrooveFx } else { BrowserTarget::MasterFx };
+                            self.browser_mode = if lanzadera_engine::CLAP_ENABLED { BrowserMode::Clap } else { BrowserMode::Vst3 };
+                            self.browser_show_all = false;
+                            self.browser_list = None;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                if chain.is_empty() {
+                    egui::Frame::none()
+                        .fill(T.bg.gamma_multiply(0.85))
+                        .rounding(egui::Rounding::same(4.0))
+                        .stroke(egui::Stroke::new(1.0, T.strip_border.gamma_multiply(0.7)))
+                        .inner_margin(egui::vec2(8.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("Sin FX — añade un EQ o un analizador de espectro").size(10.0).color(T.text_dim));
+                        });
+                }
+                let bus_id = if groove {
+                    lanzadera_engine::clap_gui::GROOVE_BUS
+                } else {
+                    lanzadera_engine::clap_gui::MASTER_BUS
+                };
+                for (i, slot) in chain.iter().enumerate() {
+                    let stem = std::path::Path::new(&slot.path)
+                        .file_stem().and_then(|x| x.to_str()).unwrap_or(&slot.path).to_string();
+                    let slot_fill = if slot.bypass {
+                        T.bg
+                    } else {
+                        Color32::from_rgb(
+                            T.panel.r().saturating_add(12),
+                            T.panel.g().saturating_add(12),
+                            T.panel.b().saturating_add(14),
+                        )
+                    };
+                    let slot_stroke = if slot.bypass { T.strip_border.gamma_multiply(0.7) } else { T.accent.gamma_multiply(0.35) };
+                    egui::Frame::none()
+                        .fill(slot_fill)
+                        .rounding(egui::Rounding::same(4.0))
+                        .stroke(egui::Stroke::new(1.0, slot_stroke))
+                        .inner_margin(egui::vec2(6.0, 4.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let gui_id = lanzadera_engine::clap_gui::fx_gui_id(bus_id, i);
+                                let (has_gui, gui_open) = lanzadera_engine::clap_gui::state(gui_id);
+                                if ui.add_enabled(has_gui, egui::Button::new(if gui_open { "🖥 Cerrar" } else { "🖥" })
+                                    .min_size(vec2(26.0, 18.0)))
+                                    .on_hover_text(if has_gui { "Abrir o cerrar la interfaz de este plugin" } else { "Sin interfaz: al pulsar verás aviso" })
+                                    .clicked()
+                                {
+                                    lanzadera_engine::clap_gui::request_toggle(gui_id);
+                                }
+                                let mut by = slot.bypass;
+                                if ui.checkbox(&mut by, "").on_hover_text("Bypass (se aplica al reiniciar el audio)").changed() {
+                                    shared.edit(|st| {
+                                        let chain = if groove { &mut st.groove_fx_chain } else { &mut st.master_fx_chain };
+                                        if let Some(sl) = chain.get_mut(i) { sl.bypass = by; }
+                                    });
+                                    shared.audio_restart.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                let name_col = if slot.bypass { T.text_dim } else { T.text_bright };
+                                ui.label(egui::RichText::new(trunc(&stem, 18)).size(10.0).color(name_col));
+                                if slot.state.is_some() {
+                                    ui.label(egui::RichText::new("●").size(9.0).color(T.accent_green))
+                                        .on_hover_text("Con parámetros guardados");
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("✕").on_hover_text("Quitar de la cadena").clicked() {
+                                        shared.remove_bus_fx(groove, i);
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(2.0);
+                }
+            });
+    }
+
     fn inspector_clip_body(&mut self, ui: &mut egui::Ui, shared: &SessionShared) {
         let mut clip_edit: Option<(usize, usize, Clip)> = None;
         // t, lo, mid, hi, mid_f, mid_q, hpf_on, lpf_on, hpf_hz, lpf_hz
@@ -4044,7 +4268,8 @@ impl SessionView {
                                         self.windows.browser_visible = true;
                                         self.browser_tab = match target {
                                             BrowserTarget::NoteFx => BrowserTab::NoteFx,
-                                            BrowserTarget::Fx => BrowserTab::Fx,
+                                            BrowserTarget::Fx | BrowserTarget::MasterFx
+                                            | BrowserTarget::GrooveFx => BrowserTab::Fx,
                                             BrowserTarget::Instrument => BrowserTab::Instruments,
                                         };
                                         self.browser_target = target;
@@ -4643,34 +4868,18 @@ impl SessionView {
             if let Some(p) = self.windows.clip_launch_pos { win = win.default_pos(p); }
         }
         let resp = win.show(ctx, |ui| {
-                // Barra de herramientas del grid: +/− pistas
+                // Cabecera del grid: añadir/quitar pistas vive en el vértice
+                // superior izquierdo del Clip Launch, así que aquí solo queda
+                // la etiqueta y el recuento.
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("SESSION").size(11.0).strong().color(T.accent_gold));
                     ui.separator();
-                    if ui.button("+ Pista").on_hover_text("Añadir pista").clicked() {
-                        shared.edit(|st| {
-                            let mut tr = lanzadera_core::Track::default();
-                            tr.name = format!("Pista {}", st.tracks.len() + 1);
-                            tr.kind = lanzadera_core::TrackKind::Audio;
-                            let _ = st.push_track(tr);
-                        });
-                    }
-                    let n = shared.state.lock().unwrap().tracks.len();
-                    if n > 1 {
-                        if ui.button("− Pista").on_hover_text("Eliminar pista seleccionada").clicked() {
-                            shared.edit(|st| {
-                                let idx = st.selected_track.min(st.tracks.len().saturating_sub(1));
-                                if st.tracks.len() > 1 {
-                                    st.tracks.remove(idx);
-                                    if st.selected_track >= st.tracks.len() {
-                                        st.selected_track = st.tracks.len().saturating_sub(1);
-                                    }
-                                }
-                            });
-                        }
-                    }
+                    let (nt, ns) = {
+                        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                        (st.tracks.len(), st.scenes.len())
+                    };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(format!("{} × scenes", n)).size(10.0).color(T.text_dim));
+                        ui.label(egui::RichText::new(format!("{nt} pistas · {ns} escenas")).size(10.0).color(T.text_dim));
                     });
                 });
                 ui.add_space(2.0);
@@ -5166,6 +5375,7 @@ impl SessionView {
                     }
                     GrooveScreenTab::Step => {
                         self.inspector_focus = InspectorFocus::GrooveStep;
+                        self.inspector_bus = None;
                         self.groove_step_tab(ui, shared);
                     }
                 }
@@ -5303,10 +5513,12 @@ impl SessionView {
                         if ui.selectable_label(samples_on, "SAMPLES").clicked() {
                             self.groove_detail_tab = GrooveDetailTab::Chord;
                             self.inspector_focus = InspectorFocus::GroovePad;
+                            self.inspector_bus = None;
                         }
                         if ui.selectable_label(params_on, "PARAMS").clicked() {
                             self.groove_detail_tab = GrooveDetailTab::Params;
                             self.inspector_focus = InspectorFocus::GrooveMixer;
+                    self.inspector_bus = None;
                         }
                     });
                     ui.add_space(4.0);
@@ -5975,6 +6187,7 @@ impl SessionView {
                             if head.clicked() {
                                 self.groove_sel_pad = i;
                                 self.inspector_focus = InspectorFocus::GrooveMixer;
+                    self.inspector_bus = None;
                             }
 
                             // Pan knob
@@ -6502,7 +6715,7 @@ impl SessionView {
         let want = match target {
             BrowserTarget::Instrument => PluginKind::Instrument,
             BrowserTarget::NoteFx => PluginKind::NoteFx,
-            BrowserTarget::Fx => PluginKind::Fx,
+            BrowserTarget::Fx | BrowserTarget::MasterFx | BrowserTarget::GrooveFx => PluginKind::Fx,
         };
         let t = { shared.state.lock().unwrap().selected_track };
 
@@ -6510,8 +6723,13 @@ impl SessionView {
             self.browser_rescan();
         }
 
+        let destino = match target {
+            BrowserTarget::MasterFx => "Master".to_string(),
+            BrowserTarget::GrooveFx => "Groove".to_string(),
+            _ => format!("Pista {}", t + 1),
+        };
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(format!("Destino: Pista {}", t + 1)).color(T.text_dim));
+            ui.label(egui::RichText::new(format!("Destino: {}", destino)).color(T.text_dim));
             if lanzadera_engine::CLAP_ENABLED
                 && ui.selectable_label(self.browser_mode == BrowserMode::Clap, "CLAP").clicked() {
                 self.browser_mode = BrowserMode::Clap;
@@ -6595,6 +6813,14 @@ impl SessionView {
                     shared.set_fx(t, Some(path), Some(id));
                     self.msg = format!("Cargando FX en Pista {} (reiniciando audio)…", t + 1);
                 }
+                BrowserTarget::MasterFx => {
+                    shared.set_bus_fx(false, Some(path), Some(id));
+                    self.msg = "Cargando FX en Master (reiniciando audio)…".into();
+                }
+                BrowserTarget::GrooveFx => {
+                    shared.set_bus_fx(true, Some(path), Some(id));
+                    self.msg = "Cargando FX en Groove (reiniciando audio)…".into();
+                }
             }
             self.browser_list = None;
         }
@@ -6637,7 +6863,7 @@ impl SessionView {
                     InspectorFocus::Clip | InspectorFocus::Track | InspectorFocus::Note => false,
                     _ => self.windows.groove_machine_visible,
                 };
-                if groove_focused {
+                if self.inspector_bus.is_none() && groove_focused {
                     if self.groove_chords || shared.groove_sub_mode.load(std::sync::atomic::Ordering::Relaxed) == 3 {
                         self.inspector_groove_chords(ui, shared);
                         ui.separator();
@@ -6659,6 +6885,10 @@ impl SessionView {
                             }
                         }
                     }
+                } else if let Some(bus) = self.inspector_bus {
+                    // Master / Groove: misma ficha que una pista pero solo
+                    // permite insertar FX (EQ, analizadores, etc.).
+                    self.inspector_bus_body(ui, shared, bus);
                 } else if self.inspector_focus == InspectorFocus::Note {
                     self.inspector_note_body(ui, shared);
                 } else {
@@ -7529,6 +7759,36 @@ fn inspector_target(
     } else {
         selected_clip.unwrap_or((selected_track, selected_scene))
     }
+}
+
+/// Añade una pista de audio al final (Clip Launch y Mixer comparten el flujo).
+fn add_track_at_end(shared: &SessionShared) -> bool {
+    shared.edit(|st| {
+        let mut tr = lanzadera_core::Track::default();
+        tr.name = format!("Pista {}", st.tracks.len() + 1);
+        tr.kind = lanzadera_core::TrackKind::Audio;
+        st.push_track(tr)
+    })
+}
+
+/// Elimina la pista `idx` si queda más de una. Devuelve true si se eliminó.
+fn remove_track_at(shared: &SessionShared, idx: usize) -> bool {
+    shared.edit(|st| {
+        if st.tracks.len() > 1 && idx < st.tracks.len() {
+            st.tracks.remove(idx);
+            if st.selected_track >= st.tracks.len() {
+                st.selected_track = st.tracks.len().saturating_sub(1);
+            }
+            if let Some((t, s)) = st.selected_clip {
+                st.selected_clip = if t == idx { None }
+                    else if t > idx { Some((t - 1, s)) }
+                    else { Some((t, s)) };
+            }
+            true
+        } else {
+            false
+        }
+    })
 }
 
 /// Reparto horizontal de la fila superior del Groove Machine (pads | editor de

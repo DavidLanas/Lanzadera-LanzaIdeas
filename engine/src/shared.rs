@@ -503,6 +503,30 @@ impl SessionShared {
         self.audio_restart.store(true, Ordering::Relaxed);
     }
 
+    /// Añade un FX al bus Master (`groove = false`) o al bus Groove.
+    /// `path = None` vacía la cadena. Reinicia el audio.
+    pub fn set_bus_fx(&self, groove: bool, path: Option<String>, id: Option<String>) {
+        self.edit(|st| {
+            let chain = if groove { &mut st.groove_fx_chain } else { &mut st.master_fx_chain };
+            match path {
+                Some(p) => chain.push(lanzadera_core::track::PluginSlot {
+                    slot_uid: 0, path: p, id, state: None, bypass: false,
+                }),
+                None => chain.clear(),
+            }
+        });
+        self.audio_restart.store(true, Ordering::Relaxed);
+    }
+
+    /// Quita el slot i de la cadena FX del bus Master o Groove.
+    pub fn remove_bus_fx(&self, groove: bool, idx: usize) {
+        self.edit(|st| {
+            let chain = if groove { &mut st.groove_fx_chain } else { &mut st.master_fx_chain };
+            if idx < chain.len() { chain.remove(idx); }
+        });
+        self.audio_restart.store(true, Ordering::Relaxed);
+    }
+
     pub fn set_plugin(&self, t: usize, path: Option<String>, id: Option<String>) {
         let had_path = path.is_some();
         self.edit(|st| {

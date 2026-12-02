@@ -75,7 +75,29 @@ pub fn fader(ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32) -> boo
 pub fn fader_with_effective(
     ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32, effective: Option<f32>,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(34.0, height), Sense::click_and_drag());
+    fader_impl(ui, value, height, level, effective, 34.0, 24.0, 6.0, false)
+}
+
+/// Fader del mixer. En vista ancha el medidor es más grande y lleva
+/// graduaciones en dB (escala de -60 a 0); en vista estrecha mide 6 px como
+/// el fader clásico.
+pub fn fader_mixer(
+    ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32,
+    effective: Option<f32>, wide: bool,
+) -> bool {
+    if wide {
+        fader_impl(ui, value, height, level, effective, 60.0, 22.0, 14.0, true)
+    } else {
+        fader_with_effective(ui, value, height, level, effective)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fader_impl(
+    ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32, effective: Option<f32>,
+    width: f32, meter_x: f32, meter_w: f32, db_scale: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
     let mut changed = false;
     if resp.dragged() {
         let fine = if ui.input(|i| i.modifiers.shift) { 0.15 } else { 1.0 };
@@ -109,14 +131,46 @@ pub fn fader_with_effective(
         }
     }
 
-    // Meter LED (verde → amarillo → rojo).
-    let m = Rect::from_min_size(rect.min + vec2(24.0, 0.0), vec2(6.0, height));
+    // Medidor. En vista ancha usa escala dB con graduaciones; si no, el LED
+    // clásico de 6 px.
+    let m = Rect::from_min_size(rect.min + vec2(meter_x, 0.0), vec2(meter_w, height));
     p.rect_filled(m, Rounding::same(2.0), T.fader_track);
-    let lv = level.clamp(0.0, 1.0).sqrt();
-    let mh = lv * height;
-    let col = if lv > 0.85 { T.meter_high } else if lv > 0.55 { T.meter_mid } else { T.meter_low };
-    if mh > 0.5 {
-        p.rect_filled(Rect::from_min_max(pos2(m.min.x, m.bottom() - mh), m.max), Rounding::same(2.0), col);
+    let denom = height.max(1.0);
+    if db_scale {
+        const MIN_DB: f32 = -60.0;
+        let pos_db = |db: f32| m.bottom() - (db - MIN_DB) / -MIN_DB * denom;
+        let db = if level <= 0.00001 { MIN_DB } else { (20.0 * level.max(1e-6).log10()).clamp(MIN_DB, 0.0) };
+        let fill_top = pos_db(db).clamp(m.top(), m.bottom());
+        let green_top = pos_db(-12.0);
+        let yellow_top = pos_db(-3.0);
+        if fill_top < m.bottom() {
+            let g = Rect::from_min_max(pos2(m.left(), green_top.max(fill_top)), m.max);
+            if g.height() > 0.5 { p.rect_filled(g, Rounding::same(2.0), T.meter_low); }
+        }
+        if fill_top < yellow_top {
+            let y0 = yellow_top.max(fill_top);
+            let yr = Rect::from_min_max(pos2(m.left(), y0), pos2(m.right(), green_top));
+            if yr.height() > 0.5 { p.rect_filled(yr, Rounding::same(2.0), T.meter_mid); }
+        }
+        if fill_top < pos_db(0.0) {
+            let hr = Rect::from_min_max(pos2(m.left(), fill_top), pos2(m.right(), yellow_top));
+            if hr.height() > 0.5 { p.rect_filled(hr, Rounding::same(2.0), T.meter_high); }
+        }
+        for tick in [0.0f32, -12.0, -24.0, -36.0, -48.0, -60.0] {
+            let ty = pos_db(tick).clamp(m.top() + 1.0, m.bottom() - 1.0);
+            p.line_segment([pos2(m.left(), ty), pos2(m.right(), ty)],
+                Stroke::new(0.8, Color32::from_rgba_unmultiplied(0, 0, 0, 120)));
+            let label = if tick == 0.0 { "0".to_string() } else { format!("{}", tick as i32) };
+            p.text(pos2(m.right() + 2.0, ty), Align2::LEFT_CENTER, label,
+                FontId::proportional(7.5), T.text_dim);
+        }
+    } else {
+        let lv = level.clamp(0.0, 1.0).sqrt();
+        let mh = lv * height;
+        let col = if lv > 0.85 { T.meter_high } else if lv > 0.55 { T.meter_mid } else { T.meter_low };
+        if mh > 0.5 {
+            p.rect_filled(Rect::from_min_max(pos2(m.min.x, m.bottom() - mh), m.max), Rounding::same(2.0), col);
+        }
     }
     changed
 }

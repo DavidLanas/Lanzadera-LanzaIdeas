@@ -171,17 +171,29 @@ impl AudioHandle {
         let loaded = self.loaded.clone();
         shared.edit(|st| {
             for (t, kind, i, b) in got {
-                let Some(tr) = st.tracks.get_mut(t) else { continue };
-                let cur = match kind {
-                    0 => tr.plugin_path.clone(),
-                    1 => tr.note_fx_chain.get(i).map(|sl| sl.path.clone()),
-                    _ => tr.fx_chain.get(i).map(|sl| sl.path.clone()),
+                let cur = if t == crate::clap_gui::MASTER_BUS {
+                    st.master_fx_chain.get(i).map(|sl| sl.path.clone())
+                } else if t == crate::clap_gui::GROOVE_BUS {
+                    st.groove_fx_chain.get(i).map(|sl| sl.path.clone())
+                } else {
+                    let Some(tr) = st.tracks.get(t) else { continue };
+                    match kind {
+                        0 => tr.plugin_path.clone(),
+                        1 => tr.note_fx_chain.get(i).map(|sl| sl.path.clone()),
+                        _ => tr.fx_chain.get(i).map(|sl| sl.path.clone()),
+                    }
                 };
                 if !loaded.iter().any(|(lt, lk, li, lp)| *lt == t && *lk == kind && *li == i && Some(lp) == cur.as_ref()) { continue; }
-                match kind {
-                    0 => tr.plugin_state = Some(b),
-                    1 => { if let Some(sl) = tr.note_fx_chain.get_mut(i) { sl.state = Some(b); } }
-                    _ => { if let Some(sl) = tr.fx_chain.get_mut(i) { sl.state = Some(b); } }
+                if t == crate::clap_gui::MASTER_BUS {
+                    if let Some(sl) = st.master_fx_chain.get_mut(i) { sl.state = Some(b); }
+                } else if t == crate::clap_gui::GROOVE_BUS {
+                    if let Some(sl) = st.groove_fx_chain.get_mut(i) { sl.state = Some(b); }
+                } else if let Some(tr) = st.tracks.get_mut(t) {
+                    match kind {
+                        0 => tr.plugin_state = Some(b),
+                        1 => { if let Some(sl) = tr.note_fx_chain.get_mut(i) { sl.state = Some(b); } }
+                        _ => { if let Some(sl) = tr.fx_chain.get_mut(i) { sl.state = Some(b); } }
+                    }
                 }
             }
         });
@@ -226,7 +238,13 @@ impl AudioHandle {
         }
 
         let Some(t) = crate::clap_gui::take_request() else { return };
-        let title = format!("Lanzadera · pista {}", t + 1);
+        let title = if t == crate::clap_gui::MASTER_BUS {
+            "Lanzadera · Master FX".to_string()
+        } else if t == crate::clap_gui::GROOVE_BUS {
+            "Lanzadera · Groove FX".to_string()
+        } else {
+            format!("Lanzadera · pista {}", t + 1)
+        };
 
         #[cfg(feature = "vst3")]
         if let Some((_, plugin)) = self.vst3_handles.iter().find(|(i, _)| *i == t) {
@@ -266,17 +284,23 @@ impl AudioHandle {
         if let Some((_, inst)) = self.fx_instances.iter_mut().find(|(i, _)| *i == t) {
             let pista = crate::clap_gui::gui_id_track(t);
             let kind = if t >= crate::clap_gui::fx_gui_id(0, 0) { "FX" } else { "Note FX" };
-            let ftitle = format!("Lanzadera · {} pista {}", kind, pista + 1);
+            let ftitle = if kind == "FX" && pista == crate::clap_gui::MASTER_BUS {
+                "Lanzadera · Master FX".to_string()
+            } else if kind == "FX" && pista == crate::clap_gui::GROOVE_BUS {
+                "Lanzadera · Groove FX".to_string()
+            } else {
+                format!("Lanzadera · {} pista {}", kind, pista + 1)
+            };
             match crate::clap_gui::toggle(inst, t, &ftitle, &mut self.clap_embed) {
                 Ok(()) => {
                     let (_, open) = crate::clap_gui::state(t);
-                    println!("[gui] {} pista {}: {}", kind, pista + 1, if open { "abierta" } else { "cerrada" });
+                    println!("[gui] {} {}: {}", kind, bus_label(pista), if open { "abierta" } else { "cerrada" });
                 }
-                Err(e) => crate::clap_gui::notify(format!("[gui] {} pista {}: {}", kind, pista + 1, e)),
+                Err(e) => crate::clap_gui::notify(format!("[gui] {} {}: {}", kind, bus_label(pista), e)),
             }
             return;
         }
-        crate::clap_gui::notify(format!("[gui] pista {} no tiene plugin cargado", crate::clap_gui::gui_id_track(t) + 1));
+        crate::clap_gui::notify(format!("[gui] {} no tiene plugin cargado", bus_label(crate::clap_gui::gui_id_track(t))));
     }
 }
 
@@ -387,7 +411,7 @@ struct Renderer {
     last_global_ticks: u64,
     channels: usize,
     sample_rate: u32,
-    bufs: Box<[[[f32; MAX_BLOCK]; 2]; MAX_TRACKS]>,
+    bufs: Box<[[[f32; MAX_BLOCK]; 2]; crate::clap_gui::CHAIN_TRACKS]>,
     #[cfg(feature = "clap")]
     plugins: [Option<Processor>; MAX_TRACKS],
     #[cfg(feature = "vst3")]
@@ -396,7 +420,8 @@ struct Renderer {
     #[cfg(feature = "clap")]
     note_fx: [Vec<Processor>; MAX_TRACKS],
     /// Cadena de FX de audio por pista (CLAP o VST3 mezclados), procesada en orden de inserción.
-    fx_chains: [Vec<FxInst>; MAX_TRACKS],
+    /// Los índices MASTER_BUS y GROOVE_BUS son cadenas de bus.
+    fx_chains: [Vec<FxInst>; crate::clap_gui::CHAIN_TRACKS],
     // Scratch fijo del procesado de Note FX / FX: se reserva una vez, sin alloc en RT.
     #[cfg(feature = "clap")]
     nfx_in: EventBuffer,
@@ -469,6 +494,14 @@ enum FxInst {
     Vst3 { slot: vst3_slot::Vst3Slot, uid: u64 },
 }
 
+/// Nombre legible de una pista o de un bus con cadena FX propia.
+#[inline]
+fn bus_label(t: usize) -> String {
+    if t == crate::clap_gui::MASTER_BUS { "Master".into() }
+    else if t == crate::clap_gui::GROOVE_BUS { "Groove".into() }
+    else { format!("pista {}", t + 1) }
+}
+
 #[cfg(feature = "clap")]
 impl Drop for Renderer {
     fn drop(&mut self) {
@@ -493,6 +526,73 @@ impl Drop for Renderer {
 }
 
 impl Renderer {
+    /// Procesa la cadena de inserts de audio de `t` sobre `self.bufs[t]`.
+    /// `t` puede ser una pista o un bus (MASTER_BUS / GROOVE_BUS).
+    fn process_inserts(&mut self, t: usize, frames: usize) {
+        for ci in 0..self.fx_chains[t].len() {
+            match &mut self.fx_chains[t][ci] {
+                #[cfg(feature = "vst3")]
+                FxInst::Vst3 { slot, .. } => {
+                    if !vst3_slot::process(slot, &[], frames, &self.bufs[t][0][..frames], &self.bufs[t][1][..frames]) {
+                        continue;
+                    }
+                    if slot.buffers.outputs.is_empty() { continue; }
+                    let out_bus = &slot.buffers.outputs[0];
+                    let ch_count = out_bus.channels.len().min(2);
+                    if ch_count == 0 { continue; }
+                    let buf = &mut self.bufs[t];
+                    for f in 0..frames {
+                        let l = out_bus.channels[0][f];
+                        let r = if ch_count >= 2 { out_bus.channels[1][f] } else { l };
+                        buf[0][f] = l;
+                        buf[1][f] = r;
+                    }
+                }
+                #[cfg(feature = "clap")]
+                FxInst::Clap { proc, .. } => {
+                    let Ok(started) = proc.ensure_processing_started() else { continue };
+                    let ok = {
+                        let [il, ir] = &mut *self.fxin;
+                        il[..frames].copy_from_slice(&self.bufs[t][0][..frames]);
+                        ir[..frames].copy_from_slice(&self.bufs[t][1][..frames]);
+                        let [pl, pr] = &mut *self.pbuf;
+                        pl[..frames].fill(0.0);
+                        pr[..frames].fill(0.0);
+                        let in_bufs = self.fx_ports.with_input_buffers([AudioPortBuffer {
+                            latency: 0,
+                            channels: AudioPortBufferType::f32_input_only([
+                                InputChannel::variable(&mut il[..frames]),
+                                InputChannel::variable(&mut ir[..frames]),
+                            ].into_iter()),
+                        }]);
+                        let mut audio_out = self.out_ports.with_output_buffers([AudioPortBuffer {
+                            latency: 0,
+                            channels: AudioPortBufferType::f32_output_only(
+                                [&mut pl[..frames], &mut pr[..frames]].into_iter()
+                            ),
+                        }]);
+                        self.nfx_in.clear();
+                        let input_events = self.nfx_in.as_input();
+                        let mut output_events = OutputEvents::void();
+                        started.process(
+                            &in_bufs, &mut audio_out,
+                            &input_events, &mut output_events,
+                            Some(self.steady), None,
+                        ).is_ok()
+                    };
+                    if !ok { continue; } // si el efecto falla, ese slot no altera la señal
+                    let buf = &mut self.bufs[t];
+                    for f in 0..frames {
+                        buf[0][f] = self.pbuf[0][f];
+                        buf[1][f] = self.pbuf[1][f];
+                    }
+                }
+                #[cfg(not(any(feature = "clap", feature = "vst3")))]
+                _ => {}
+            }
+        }
+    }
+
     #[inline]
     fn has_plugin(&self, t: usize) -> bool {
         #[cfg(feature = "clap")]
@@ -1252,70 +1352,7 @@ impl Renderer {
         // ── FX de audio por pista (insert después del instrumento y de los clips de
         // audio): la mezcla de la pista entra al plugin y su salida la sustituye.
         // Sirve igual para pistas MIDI (salida del instrumento) y de audio.
-        for t in 0..n {
-            for ci in 0..self.fx_chains[t].len() {
-                match &mut self.fx_chains[t][ci] {
-                    #[cfg(feature = "vst3")]
-                    FxInst::Vst3 { slot, .. } => {
-                        if !vst3_slot::process(slot, &[], frames, &self.bufs[t][0][..frames], &self.bufs[t][1][..frames]) {
-                            continue;
-                        }
-                        if slot.buffers.outputs.is_empty() { continue; }
-                        let out_bus = &slot.buffers.outputs[0];
-                        let ch_count = out_bus.channels.len().min(2);
-                        if ch_count == 0 { continue; }
-                        let buf = &mut self.bufs[t];
-                        for f in 0..frames {
-                            let l = out_bus.channels[0][f];
-                            let r = if ch_count >= 2 { out_bus.channels[1][f] } else { l };
-                            buf[0][f] = l;
-                            buf[1][f] = r;
-                        }
-                    }
-                    #[cfg(feature = "clap")]
-                    FxInst::Clap { proc, .. } => {
-                        let Ok(started) = proc.ensure_processing_started() else { continue };
-                        let ok = {
-                            let [il, ir] = &mut *self.fxin;
-                            il[..frames].copy_from_slice(&self.bufs[t][0][..frames]);
-                            ir[..frames].copy_from_slice(&self.bufs[t][1][..frames]);
-                            let [pl, pr] = &mut *self.pbuf;
-                            pl[..frames].fill(0.0);
-                            pr[..frames].fill(0.0);
-                            let in_bufs = self.fx_ports.with_input_buffers([AudioPortBuffer {
-                                latency: 0,
-                                channels: AudioPortBufferType::f32_input_only([
-                                    InputChannel::variable(&mut il[..frames]),
-                                    InputChannel::variable(&mut ir[..frames]),
-                                ].into_iter()),
-                            }]);
-                            let mut audio_out = self.out_ports.with_output_buffers([AudioPortBuffer {
-                                latency: 0,
-                                channels: AudioPortBufferType::f32_output_only(
-                                    [&mut pl[..frames], &mut pr[..frames]].into_iter()
-                                ),
-                            }]);
-                            self.nfx_in.clear();
-                            let input_events = self.nfx_in.as_input();
-                            let mut output_events = OutputEvents::void();
-                            started.process(
-                                &in_bufs, &mut audio_out,
-                                &input_events, &mut output_events,
-                                Some(self.steady), None,
-                            ).is_ok()
-                        };
-                        if !ok { continue; } // si el efecto falla, ese slot no altera la señal
-                        let buf = &mut self.bufs[t];
-                        for f in 0..frames {
-                            buf[0][f] = self.pbuf[0][f];
-                            buf[1][f] = self.pbuf[1][f];
-                        }
-                    }
-                    #[cfg(not(any(feature = "clap", feature = "vst3")))]
-                    _ => {}
-                }
-            }
-        }
+        for t in 0..n { self.process_inserts(t, frames); }
         #[cfg(feature = "clap")]
         { self.steady = self.steady.wrapping_add(frames as u64); }
 
@@ -1488,6 +1525,23 @@ impl Renderer {
             }
         }
 
+        // Inserts del bus Groove: la batería ya mezclada pasa por su cadena
+        // antes de sumarse al master.
+        {
+            let gb = crate::clap_gui::GROOVE_BUS;
+            if !self.fx_chains[gb].is_empty() {
+                for f in 0..frames {
+                    self.bufs[gb][0][f] = self.caja_buf[0][f];
+                    self.bufs[gb][1][f] = self.caja_buf[1][f];
+                }
+                self.process_inserts(gb, frames);
+                for f in 0..frames {
+                    self.caja_buf[0][f] = self.bufs[gb][0][f];
+                    self.caja_buf[1][f] = self.bufs[gb][1][f];
+                }
+            }
+        }
+
         // ── EQ + mezcla final + metrónomo ──
         // ticks por sample: (BPM/60) * (PPQ) / sr  con PPQ = TICKS_PER_BAR/4
         let ticks_per_sample = if audio.playing && self.sample_rate > 0 {
@@ -1601,6 +1655,44 @@ impl Renderer {
             audio.fx_return_mode, audio.fx_return_level,
             audio.fx_return_time, audio.fx_return_tone,
         );
+        // Suma del retorno al premaster: así los inserts del bus Master
+        // también procesan la señal húmeda.
+        for f in 0..frames {
+            let base = f * channels;
+            if channels == 1 {
+                out[base] += (self.fx_wet_l[f] + self.fx_wet_r[f]) * 0.5;
+            } else {
+                out[base] += self.fx_wet_l[f];
+                out[base + 1] += self.fx_wet_r[f];
+            }
+        }
+        // Inserts del bus Master sobre la mezcla completa (antes del volumen).
+        {
+            let mb = crate::clap_gui::MASTER_BUS;
+            if !self.fx_chains[mb].is_empty() {
+                for f in 0..frames {
+                    let base = f * channels;
+                    if channels == 1 {
+                        let m = out[base];
+                        self.bufs[mb][0][f] = m;
+                        self.bufs[mb][1][f] = m;
+                    } else {
+                        self.bufs[mb][0][f] = out[base];
+                        self.bufs[mb][1][f] = out[base + 1];
+                    }
+                }
+                self.process_inserts(mb, frames);
+                for f in 0..frames {
+                    let base = f * channels;
+                    if channels == 1 {
+                        out[base] = self.bufs[mb][0][f];
+                    } else {
+                        out[base] = self.bufs[mb][0][f];
+                        out[base + 1] = self.bufs[mb][1][f];
+                    }
+                }
+            }
+        }
         for f in 0..frames {
             let base = f * channels;
             let (l, r) = if channels == 1 {
@@ -1609,8 +1701,8 @@ impl Renderer {
             } else {
                 (out[base], out[base + 1])
             };
-            let l = (l + self.fx_wet_l[f]) * audio.master_volume;
-            let r = (r + self.fx_wet_r[f]) * audio.master_volume;
+            let l = l * audio.master_volume;
+            let r = r * audio.master_volume;
             let mp = l.abs().max(r.abs());
             if mp > self.peaks[MAX_TRACKS] { self.peaks[MAX_TRACKS] = mp; }
             if channels == 1 { out[base] = (l + r) * 0.5; }
@@ -1948,7 +2040,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     #[cfg(feature = "clap")]
     let mut note_fx: [Vec<Processor>; MAX_TRACKS] = std::array::from_fn(|_| Vec::new());
     #[allow(unused_mut)]
-    let mut fx_chains: [Vec<FxInst>; MAX_TRACKS] = std::array::from_fn(|_| Vec::new());
+    let mut fx_chains: [Vec<FxInst>; crate::clap_gui::CHAIN_TRACKS] = std::array::from_fn(|_| Vec::new());
     #[cfg(feature = "clap")]
     let mut fx_instances: Vec<(usize, clap_host::Instance)> = Vec::new();
     #[cfg(feature = "vst3")]
@@ -1957,16 +2049,19 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         type Chain = Vec<lanzadera_core::track::PluginSlot>;
         let slots: Vec<(usize, Chain, Chain, bool)> = {
             let st = shared.state.lock().unwrap();
-            st.tracks.iter().enumerate().take(MAX_TRACKS).map(|(i, tr)| (
+            let mut slots: Vec<(usize, Chain, Chain, bool)> = st.tracks.iter().enumerate().take(MAX_TRACKS).map(|(i, tr)| (
                 i,
                 tr.note_fx_chain.clone(),
                 tr.fx_chain.clone(),
                 tr.plugin_path.is_some(),
-            )).collect()
+            )).collect();
+            slots.push((crate::clap_gui::MASTER_BUS, Vec::new(), st.master_fx_chain.clone(), false));
+            slots.push((crate::clap_gui::GROOVE_BUS, Vec::new(), st.groove_fx_chain.clone(), false));
+            slots
         };
         for (t, nchain, fchain, has_instr) in slots {
             if nchain.len() > crate::clap_gui::CHAIN_MAX || fchain.len() > crate::clap_gui::CHAIN_MAX {
-                crate::clap_gui::notify(format!("⚠ Pista {}: máximo {} plugins por cadena; el resto se ignora", t + 1, crate::clap_gui::CHAIN_MAX));
+                crate::clap_gui::notify(format!("⚠ {}: máximo {} plugins por cadena; el resto se ignora", bus_label(t), crate::clap_gui::CHAIN_MAX));
             }
             if !has_instr && nchain.iter().any(|sl| !sl.bypass) {
                 crate::clap_gui::notify(format!("⚠ Note FX pista {}: la pista no tiene instrumento plugin; no se aplica", t + 1));
@@ -2009,9 +2104,9 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                     match vst3_slot::load(&slot.path, sample_rate, MAX_BLOCK as u32) {
                         Ok(vslot) => {
                             if vslot.is_instrument {
-                                crate::clap_gui::notify(format!("⚠ FX pista {}: «{}» es un instrumento, no un efecto", t + 1, vslot.name));
+                                crate::clap_gui::notify(format!("⚠ FX {}: «{}» es un instrumento, no un efecto", bus_label(t), vslot.name));
                             } else {
-                                println!("[lanzadera] FX VST3 {} pista {}: {}", i + 1, t + 1, vslot.name);
+                                println!("[lanzadera] FX VST3 {} en {}: {}", i + 1, bus_label(t), vslot.name);
                                 #[cfg(feature = "clap")]
                                 {
                                     crate::clap_gui::set_avail(gui_id, vslot.has_editor);
@@ -2028,13 +2123,13 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                                 fx_chains[t].push(FxInst::Vst3 { slot: vslot, uid: slot.slot_uid });
                             }
                         }
-                        Err(e) => crate::clap_gui::notify(format!("⚠ FX VST3 {} pista {}: {}", i + 1, t + 1, e)),
+                        Err(e) => crate::clap_gui::notify(format!("⚠ FX VST3 {} en {}: {}", i + 1, bus_label(t), e)),
                     }
                 } else {
                     #[cfg(feature = "clap")]
                     match clap_host::load(&slot.path, slot.id.as_deref(), sample_rate, MAX_BLOCK as u32, gui_id) {
                         Ok((mut inst, proc, name, _params)) => {
-                            println!("[lanzadera] FX CLAP {} pista {}: {}", i + 1, t + 1, name);
+                            println!("[lanzadera] FX CLAP {} en {}: {}", i + 1, bus_label(t), name);
                             crate::clap_gui::probe(&mut inst, gui_id);
                             if let Some(bytes) = slot.state.as_deref().and_then(lanzadera_core::b64::decode) {
                                 let _ = clap_host::load_state(&mut inst, &bytes);
@@ -2043,7 +2138,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                             fx_chains[t].push(FxInst::Clap { proc, uid: slot.slot_uid });
                             fx_instances.push((gui_id, inst));
                         }
-                        Err(e) => crate::clap_gui::notify(format!("⚠ FX CLAP {} pista {}: {}", i + 1, t + 1, e)),
+                        Err(e) => crate::clap_gui::notify(format!("⚠ FX CLAP {} en {}: {}", i + 1, bus_label(t), e)),
                     }
                 }
             }
@@ -2107,7 +2202,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         last_global_ticks: 0,
         channels,
         sample_rate,
-        bufs: Box::new([[[0.0; MAX_BLOCK]; 2]; MAX_TRACKS]),
+        bufs: Box::new([[[0.0; MAX_BLOCK]; 2]; crate::clap_gui::CHAIN_TRACKS]),
         #[cfg(feature = "clap")]
         plugins,
         #[cfg(feature = "vst3")]
