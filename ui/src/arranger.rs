@@ -324,8 +324,10 @@ fn render_tracks(
                         shared.edit(move |st| st.selected_track = idx);
                     }
                     let painter = ui.painter();
-                    let bg = if selected { T.panel_raised } else { T.bg };
-                    painter.rect_filled(rect, 0.0, bg);
+                    let base_bg = if selected { T.panel_raised } else { T.bg };
+                    // Pista con color del launcher + overlay muy sutil, no capa blanca/gris opaca.
+                    painter.rect_filled(rect, 0.0, base_bg);
+                    painter.rect_filled(rect, 0.0, color.gamma_multiply(if selected { 0.16 } else { 0.10 }));
                     painter.rect_filled(
                         egui::Rect::from_min_max(
                             rect.left_top(),
@@ -416,11 +418,12 @@ fn render_canvas(
                             Color32::from_rgb(12, 12, 14)
                         };
                         painter.rect_filled(row, 0.0, bg);
+                        let color = Color32::from_rgb(tr.color[0], tr.color[1], tr.color[2]);
+                        painter.rect_filled(row, 0.0, color.gamma_multiply(0.075));
                         painter.line_segment(
                             [row.left_bottom(), row.right_bottom()],
                             Stroke::new(1.0, T.strip_border),
                         );
-                        let color = Color32::from_rgb(tr.color[0], tr.color[1], tr.color[2]);
                         painter.rect_filled(
                             egui::Rect::from_min_max(
                                 row.left_top(),
@@ -465,6 +468,7 @@ fn render_canvas(
                             );
                             painter.rect_stroke(r, 2.0, Stroke::new(1.0, col.gamma_multiply(0.5)));
                             paint_clip_waveform(&painter, r, shared, clip, col);
+                            paint_midi_preview(&painter, r, shared, clip, col);
                             if w > 24.0 {
                                 painter.text(
                                     r.left_top() + Vec2::new(4.0, 3.0),
@@ -1117,4 +1121,26 @@ fn paint_clip_waveform(painter: &egui::Painter, r: egui::Rect, shared: &SessionS
         painter.line_segment([egui::pos2(x, mid - amp), egui::pos2(x, mid + amp)], Stroke::new(1.0, col.gamma_multiply(0.95)));
     }
     let _ = n;
+}
+
+
+fn paint_midi_preview(painter: &egui::Painter, r: egui::Rect, shared: &SessionShared, clip: &ArrangeClip, col: Color32) {
+    // Dibujo MIDI dentro del clip, no solo audio. No consume CPU fuera de pista visible.
+    let source = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.arrangement.source(clip.source_id).cloned()
+    };
+    let Some(source) = source else { return; };
+    let lanzadera_core::ClipSourceKind::Midi { notes, length_tick } = source.kind else { return; };
+    if notes.is_empty() || r.width() < 4.0 || r.height() < 8.0 { return; }
+    let len = length_tick.max(1) as f32;
+    let usable = r.height() - 8.0;
+    for n in &notes {
+        if n.muted { continue; }
+        let nx = r.left() + 2.0 + (n.tick_start as f32 / len) * (r.width() - 4.0).max(1.0);
+        let nw = ((n.tick_dur as f32 / len) * (r.width() - 4.0)).max(1.0);
+        let ny = r.top() + 4.0 + ((127 - n.note as i32).clamp(0, 127) as f32 / 127.0) * (usable - 4.0).max(1.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(nx, ny), Vec2::new(nw.min(r.right() - nx), 2.0));
+        painter.rect_filled(rect, 0.5, col.gamma_multiply(0.95));
+    }
 }

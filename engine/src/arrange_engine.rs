@@ -140,7 +140,7 @@ impl ArrangeEngine {
     /// Clip de audio activo en `track` en `tick` (M3 básico). No bloquea ni reserva.
     pub fn active_audio(rt: &ArrangementRt, track: usize, tick: f64, samples_per_tick: f64, stream_sample_rate: f64) -> Option<ArrangeAudioInfo> {
         let spt = samples_per_tick.max(1.0);
-        let _ = stream_sample_rate;
+        let stream_sr = stream_sample_rate.max(1.0);
         for c in &rt.clips {
             if c.muted { continue; }
             if c.track_index as usize != track { continue; }
@@ -149,8 +149,10 @@ impl ArrangeEngine {
             let end = c.end_tick() as f64;
             if tick < start || tick >= end { continue; }
             let total_frames = frames;
-            // Mapeo source_frames por tick del clip. `content_offset`, `loop_start`, `loop_length` independientes.
-            let frames_per_tick = total_frames.max(1) as f64 / c.length_tick.max(1) as f64;
+            // Sample-accurate source→output mapping. La duración del clip NO re-escala el audio (sin pitch/rate change).
+            // source_sample_rate == stream rate tras loader; `source_frames_per_tick` usa `samples_per_tick` + ratio.
+            let source_sr = sample_rate.max(1) as f64;
+            let frames_per_tick = spt * source_sr / stream_sr;
             let loop_ticks = c.loop_len() as f64;
             let local = tick - start;
             let looped = if loop_ticks > 0.0 { local % loop_ticks } else { local };
@@ -160,7 +162,6 @@ impl ArrangeEngine {
             let phase_in_loop = phase % loop_frames;
             let reverse_phase = if c.reverse { (loop_frames - phase_in_loop) % loop_frames } else { phase_in_loop };
             let start_frame = loop_start_frame.round().max(0.0) as usize;
-            let _ = total_frames;
             // Fades no-destructivos (ticks); gain del clip.
             let local_ticks = local;
             let fade_in = c.fade_in_tick as f64;
