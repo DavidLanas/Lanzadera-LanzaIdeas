@@ -197,64 +197,8 @@ impl PianoRoll {
             .min_size(egui::vec2(520.0, 220.0));
         if let Some(pos) = self.window_pos { win = win.default_pos(pos); }
         let resp = win.show(ctx, |ui| {
-                let mut toolbar_action: Option<PianoToolbarAction> = None;
-                self.show_toolbar(ui, &clip, &mut notes, t, s, &mut changed, &mut close, &mut toolbar_action);
-                if let Some(act) = toolbar_action {
-                    match act {
-                        PianoToolbarAction::Copy => self.copy_notes(&notes),
-                        PianoToolbarAction::Cut => { changed |= self.cut_notes(&mut notes); }
-                        PianoToolbarAction::Paste => { changed |= self.paste_notes(&mut notes, loop_ticks); }
-                        PianoToolbarAction::Duplicate => { changed |= self.duplicate_notes(&mut notes, loop_ticks); }
-                    }
-                }
-                ui.separator();
-
-                if self.follow_head && shared.rt.active_scene(t) == Some(s as u8) {
-                    let head_px = shared.rt.playhead(t) as f32 * self.px_per_tick;
-                    self.h_scroll_offset = (head_px - 120.0).max(0.0);
-                }
-
-                let w_notes = (loop_ticks as f32 * self.px_per_tick).max(300.0);
-                let h_keys = self.n_rows as f32 * self.row_h;
-                let h_vel = 56.0;
-                let ruler_h = 18.0;
-
-                ui.horizontal(|ui| {
-                    let (krect, _) = ui.allocate_exact_size(vec2(KEY_W, h_keys + h_vel + ruler_h + 8.0), Sense::hover());
-                    let krect_keys = krect.with_min_y(krect.top() + ruler_h).with_max_y(krect.top() + ruler_h + h_keys);
-                    let kresp = ui.interact(krect_keys, egui::Id::new(("roll_kbd", t, s)), Sense::click());
-                    self.paint_keyboard(ui, krect_keys, &notes);
-                    if kresp.clicked() {
-                        if let Some(pos) = kresp.interact_pointer_pos() {
-                            let key = self.key_at_full(krect_keys, pos.y);
-                            self.sel = notes.iter().enumerate().filter_map(|(i, n)| (n.note == key).then_some(i)).collect();
-                        }
-                    }
-
-                    let scroll_id = egui::Id::new(("roll_hscroll", t, s));
-                    egui::ScrollArea::horizontal().id_source(scroll_id)
-                        .scroll_offset([self.h_scroll_offset, 0.0].into()).show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            let (rrect, rresp) = ui.allocate_exact_size(vec2(w_notes, ruler_h), Sense::click_and_drag());
-                            self.paint_ruler(ui, rrect, loop_ticks);
-                            self.interact_ruler(&rresp, rrect, &mut notes, loop_ticks);
-
-                            egui::ScrollArea::vertical()
-                                .id_source(egui::Id::new(("roll_vscroll", t, s)))
-                                .max_height(h_keys).show(ui, |ui| {
-                                let h_full = 128.0 * self.row_h;
-                                let (rect, resp) = ui.allocate_exact_size(vec2(w_notes, h_full), Sense::click_and_drag());
-                                self.paint_notes(ui, rect, &notes, loop_ticks, t, s, shared);
-                                changed |= self.interact_notes(&resp, rect, &mut notes, loop_ticks, shared);
-                                self.paint_band_rect(ui, rect);
-                            });
-                            let (vrect, vresp) = ui.allocate_exact_size(vec2(w_notes, h_vel), Sense::click_and_drag());
-                            self.paint_velocity(ui, vrect, &notes, t, shared);
-                            changed |= self.interact_velocity(&vresp, vrect, &mut notes);
-                        });
-                    });
-                });
-            });
+            self.show_body(ui, &clip, &mut notes, t, s, shared, loop_ticks, &mut changed, &mut close);
+        });
         if let Some(r) = &resp {
             self.window_pos = Some(r.response.rect.left_top());
             self.window_size = Some(r.response.rect.size());
@@ -284,6 +228,110 @@ impl PianoRoll {
             });
             shared.sync_midi(t, s);
         }
+    }
+
+    /// M4 piano roll acoplado para `ClipSourceKind::Midi` de arranger. No relanza clip.
+    pub fn show_embedded(&mut self, ui: &mut egui::Ui, shared: &SessionShared, source_id: u64) {
+        let source = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.arrangement.source(source_id).cloned()
+        };
+        let Some(source) = source else { return; };
+        let lanzadera_core::ClipSourceKind::Midi { notes, length_tick } = source.kind else { return; };
+        let mut notes = notes;
+        let loop_ticks = length_tick.clamp(1, u32::MAX as u64) as u32;
+        let mut clip = lanzadera_core::Clip::default();
+        clip.name = "Arranger".into();
+        clip.loop_bars = ((loop_ticks / TICKS_PER_BAR as u32).max(1)) as u8;
+        clip.midi_notes = notes.clone();
+        let mut changed = false;
+        let mut close = false;
+        self.show_body(ui, &clip, &mut notes, 0, 0, shared, loop_ticks, &mut changed, &mut close);
+        if self.focus_notes_on_open { self.focus_on_notes(&notes); self.focus_notes_on_open = false; }
+        if changed {
+            let new_loop_bars = self.pending_loop_bars.take();
+            shared.edit(|st| {
+                if let Some(src) = st.arrangement.source_mut(source_id) {
+                    if let lanzadera_core::ClipSourceKind::Midi { notes: n, length_tick } = &mut src.kind {
+                        *n = notes.clone();
+                        if let Some(lb) = new_loop_bars { *length_tick = lb.max(1) as u64 * TICKS_PER_BAR; }
+                    }
+                }
+            });
+        }
+        // `show_embedded` no relanza el clip; audición sigue siendo live por armada.
+    }
+
+    fn show_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        clip: &lanzadera_core::Clip,
+        notes: &mut Vec<MidiNote>,
+        t: usize,
+        s: usize,
+        shared: &SessionShared,
+        loop_ticks: u32,
+        changed: &mut bool,
+        close: &mut bool,
+    ) {
+        let notes = notes; // silence
+        let mut toolbar_action: Option<PianoToolbarAction> = None;
+        self.show_toolbar(ui, clip, notes, t, s, changed, close, &mut toolbar_action);
+        if let Some(act) = toolbar_action {
+            match act {
+                PianoToolbarAction::Copy => self.copy_notes(notes),
+                PianoToolbarAction::Cut => { *changed |= self.cut_notes(notes); }
+                PianoToolbarAction::Paste => { *changed |= self.paste_notes(notes, loop_ticks); }
+                PianoToolbarAction::Duplicate => { *changed |= self.duplicate_notes(notes, loop_ticks); }
+            }
+        }
+        ui.separator();
+
+        if self.follow_head && shared.rt.active_scene(t) == Some(s as u8) {
+            let head_px = shared.rt.playhead(t) as f32 * self.px_per_tick;
+            self.h_scroll_offset = (head_px - 120.0).max(0.0);
+        }
+
+        let w_notes = (loop_ticks as f32 * self.px_per_tick).max(300.0);
+        let h_keys = self.n_rows as f32 * self.row_h;
+        let h_vel = 56.0;
+        let ruler_h = 18.0;
+
+        ui.horizontal(|ui| {
+            let (krect, _) = ui.allocate_exact_size(vec2(KEY_W, h_keys + h_vel + ruler_h + 8.0), Sense::hover());
+            let krect_keys = krect.with_min_y(krect.top() + ruler_h).with_max_y(krect.top() + ruler_h + h_keys);
+            let kresp = ui.interact(krect_keys, egui::Id::new(("roll_kbd", t, s)), Sense::click());
+            self.paint_keyboard(ui, krect_keys, notes);
+            if kresp.clicked() {
+                if let Some(pos) = kresp.interact_pointer_pos() {
+                    let key = self.key_at_full(krect_keys, pos.y);
+                    self.sel = notes.iter().enumerate().filter_map(|(i, n)| (n.note == key).then_some(i)).collect();
+                }
+            }
+
+            let scroll_id = egui::Id::new(("roll_hscroll", t, s));
+            egui::ScrollArea::horizontal().id_source(scroll_id)
+                .scroll_offset([self.h_scroll_offset, 0.0].into()).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    let (rrect, rresp) = ui.allocate_exact_size(vec2(w_notes, ruler_h), Sense::click_and_drag());
+                    self.paint_ruler(ui, rrect, loop_ticks);
+                    self.interact_ruler(&rresp, rrect, notes, loop_ticks);
+
+                    egui::ScrollArea::vertical()
+                        .id_source(egui::Id::new(("roll_vscroll", t, s)))
+                        .max_height(h_keys).show(ui, |ui| {
+                        let h_full = 128.0 * self.row_h;
+                        let (rect, resp) = ui.allocate_exact_size(vec2(w_notes, h_full), Sense::click_and_drag());
+                        self.paint_notes(ui, rect, notes, loop_ticks, t, s, shared);
+                        *changed |= self.interact_notes(&resp, rect, notes, loop_ticks, shared);
+                        self.paint_band_rect(ui, rect);
+                    });
+                    let (vrect, vresp) = ui.allocate_exact_size(vec2(w_notes, h_vel), Sense::click_and_drag());
+                    self.paint_velocity(ui, vrect, notes, t, shared);
+                    *changed |= self.interact_velocity(&vresp, vrect, notes);
+                });
+            });
+        });
     }
 
     fn show_toolbar(&mut self, ui: &mut egui::Ui, clip: &lanzadera_core::Clip,

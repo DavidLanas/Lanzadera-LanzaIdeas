@@ -420,6 +420,8 @@ impl SessionShared {
                 }
             }
             s.apply_control(r);
+            let tick = self.transport_ticks.load(Ordering::Relaxed);
+            record_automation(s, r, tick);
             (r, updates)
         });
         for u in remote_updates { self.queue_plugin_param_by_id(u); }
@@ -1521,4 +1523,60 @@ impl SessionShared {
             }
         }
     }
+}
+
+
+// M5 write/touch/latch: grabar automatización mientras `s.playing`.
+fn record_automation(st: &mut lanzadera_core::SessionState, cmd: ControlCmd, tick: u64) {
+    if !st.playing { return; }
+    use lanzadera_core::arrangement::Curve;
+    use lanzadera_core::remote::DeviceRef;
+    use lanzadera_core::{AutomationMode, AutomationTarget, ParamTarget};
+    let (track_opt, target, value): (Option<usize>, AutomationTarget, f32) = match cmd {
+        ControlCmd::SetVolume { track, value } => (Some(resolve_track(st, track)), AutomationTarget::Volume, value),
+        ControlCmd::SetPan { track, value } => (Some(resolve_track(st, track)), AutomationTarget::Pan, value),
+        ControlCmd::SetSend { track, send, value } => (Some(resolve_track(st, track)), AutomationTarget::Send(send), value),
+        ControlCmd::SetMasterVol { value } => (None, AutomationTarget::MasterVolume, value),
+        ControlCmd::SetGrooveMasterVol { value } => (None, AutomationTarget::GrooveMaster, value),
+        ControlCmd::SetTempo { bpm } => (None, AutomationTarget::Tempo, bpm),
+        ControlCmd::SetPluginParam { track, param_idx, value } => {
+            let t = (track as usize).min(st.tracks.len().saturating_sub(1));
+            let param_id = st.tracks.get(t)
+                .and_then(|tr| tr.plugin_params.get(param_idx as usize))
+                .map(|(id, _, _)| id.clone())
+                .unwrap_or_else(|| param_idx.to_string());
+            (Some(t), AutomationTarget::Plugin(ParamTarget { device: DeviceRef::Instrument, param_id }), value)
+        }
+        _ => return,
+    };
+    let snapped = st.arrangement.snap_tick(tick);
+    let mut add_global = None;
+    if let Some(track) = track_opt {
+        if let Some(tr) = st.tracks.get_mut(track) {
+            for lane in &mut tr.automation {
+                if lane.target != target { continue; }
+                if !matches!(lane.mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch) { continue; }
+                lane.points.retain(|p| p.tick != snapped);
+                lane.points.push(lanzadera_core::arrangement::AutomationPoint { tick: snapped, value, curve: Curve::Linear });
+                lane.points.sort_by_key(|p| p.tick);
+            }
+        }
+    } else { add_global = Some((target.clone(), value)); }
+    // Pistas globales (Master/Groove): aplicar a todas las pistas que tengan ese target no; se guarda en primera pista.
+    if let Some((target, value)) = add_global {
+        if let Some(tr) = st.tracks.first_mut() {
+            for lane in &mut tr.automation {
+                if lane.target != target { continue; }
+                if !matches!(lane.mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch) { continue; }
+                lane.points.retain(|p| p.tick != snapped);
+                lane.points.push(lanzadera_core::arrangement::AutomationPoint { tick: snapped, value, curve: Curve::Linear });
+                lane.points.sort_by_key(|p| p.tick);
+            }
+        }
+    }
+}
+
+fn resolve_track(st: &lanzadera_core::SessionState, track: u8) -> usize {
+    let t = if track == lanzadera_core::control::TRACK_CURSOR { st.selected_track } else { track as usize };
+    t.min(st.tracks.len().saturating_sub(1))
 }

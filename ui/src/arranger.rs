@@ -651,6 +651,12 @@ fn render_dock(
                                 if ui.button("Split").clicked() { let id=clip.id; let at=snap.arrangement.view.cursor_tick.clamp(clip.start_tick, clip.start_tick+clip.length_tick); shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::SplitClip { id, at_tick: at })); }
                             });
                             ui.label("Piano roll / editor: usa Ctrl+Q, Ctrl+↑/↓, Ctrl+L, cuchilla; doble clic no relanza.");
+                            // M4 piano roll acoplado para ClipSourceKind::Midi (sin relanzar).
+                            let is_midi = source.map(|s| matches!(s.kind, lanzadera_core::ClipSourceKind::Midi { .. })).unwrap_or(false);
+                            if is_midi {
+                                ui.separator();
+                                view.roll.show_embedded(ui, shared, clip.source_id);
+                            }
                         } else { ui.label("Selecciona un clip. Editor acoplado."); }
                     }
                     DockTab::Mixer => {
