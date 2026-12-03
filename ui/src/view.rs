@@ -823,7 +823,7 @@ impl SessionView {
 
         if self.app_mode == crate::arranger::AppMode::Arranger {
             crate::arranger::handle_shortcuts(ctx, shared, self);
-            crate::arranger::render(ctx, shared, self);
+            crate::arranger::render(ctx, shared, self, audio_on);
             return;
         }
 
@@ -2583,7 +2583,7 @@ impl SessionView {
     }
 
     // ── MIXER (strips estilo consola analógica) ────────────────────────────
-    fn mixer(&mut self, ui: &mut egui::Ui, shared: &SessionShared, audio_on: bool) {
+    pub fn mixer(&mut self, ui: &mut egui::Ui, shared: &SessionShared, audio_on: bool) {
         let n = { shared.state.lock().unwrap().tracks.len() };
         let mut cmds = Vec::new();
         let mut add_track = false;

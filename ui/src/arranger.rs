@@ -55,7 +55,7 @@ pub struct ArrangerDrag {
 }
 
 /// Render del modo Arranger. `view` es la sesión egui; el modelo vive en `SessionState.arrangement`.
-pub fn render(ctx: &egui::Context, shared: &SessionShared, view: &mut SessionView) {
+pub fn render(ctx: &egui::Context, shared: &SessionShared, view: &mut SessionView, audio_on: bool) {
     // Snapshot suficiente para pintar sin mantener el lock durante el painting.
     let snap = {
         let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -72,7 +72,7 @@ pub fn render(ctx: &egui::Context, shared: &SessionShared, view: &mut SessionVie
         .load(std::sync::atomic::Ordering::Relaxed);
 
     render_ruler(ctx, shared, view, &snap, play_tick);
-    render_dock(ctx, shared, view, &snap);
+    render_dock(ctx, shared, view, &snap, audio_on);
     render_status(ctx, shared, view, &snap, play_tick);
     render_tracks(ctx, shared, view, &snap);
     render_canvas(ctx, shared, view, &snap, play_tick);
@@ -519,6 +519,17 @@ fn render_canvas(
                         }
                     }
 
+                    // Doble clic abre editor acoplado sin relanzar.
+                    if resp.double_clicked() {
+                        if let Some(p) = pos {
+                            let track_index = track_at(p);
+                            if let Some(h) = hit_test_clip(snap, track_index, p, rect, scroll, zoom, track_h) {
+                                set_selection(shared, view, vec![h.id]);
+                                shared.edit(|st| { st.arrangement.view.dock_open = true; st.arrangement.view.dock_tab = DockTab::Editor; });
+                            }
+                        }
+                    }
+
                     // Pointer drag: move / resize both edges. Ctrl=copy on release.
                     if resp.drag_started() {
                         if let Some(p) = pos {
@@ -583,8 +594,9 @@ fn render_canvas(
 fn render_dock(
     ctx: &egui::Context,
     shared: &SessionShared,
-    _view: &mut SessionView,
+    view: &mut SessionView,
     snap: &ArrangerSnap,
+    audio_on: bool,
 ) {
     let open = snap.arrangement.view.dock_open;
     let height = snap.arrangement.view.dock_height.max(120.0);
@@ -619,13 +631,35 @@ fn render_dock(
                 ui.separator();
                 match snap.arrangement.view.dock_tab {
                     DockTab::Editor => {
-                        ui.label("Editor (piano roll / audio) — doble clic en un clip abre aquí sin relanzar.");
+                        // M4: editor acoplado. Clip MIDI → info + acciones; audio → source.
+                        let sel_id = snap.arrangement.view.selected_clip;
+                        let clip = sel_id.and_then(|id| snap.arrangement.clip(id));
+                        if let Some(clip) = clip {
+                            let source = snap.arrangement.source(clip.source_id);
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(&clip.name).strong());
+                                ui.label(format!("ticks {}..{}", clip.start_tick, clip.start_tick + clip.length_tick));
+                                if let Some(lanzadera_core::ClipSourceKind::Midi { notes, length_tick }) = source.map(|s| &s.kind) {
+                                    ui.label(format!("notas {} · len {}", notes.len(), length_tick));
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.button("Cuantizar").clicked() { let id=clip.id; shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::QuantizeClip { id, grid: snap.arrangement.view.grid.snap.ticks().max(1), amount: 1.0 })); }
+                                if ui.button("+1").clicked() { let id=clip.id; shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::TransposeClip { id, semitones: 1 })); }
+                                if ui.button("-1").clicked() { let id=clip.id; shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::TransposeClip { id, semitones: -1 })); }
+                                if ui.button("Legato").clicked() { let id=clip.id; shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::LegatoClip { id })); }
+                                if ui.button("Split").clicked() { let id=clip.id; let at=snap.arrangement.view.cursor_tick.clamp(clip.start_tick, clip.start_tick+clip.length_tick); shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::SplitClip { id, at_tick: at })); }
+                            });
+                            ui.label("Piano roll / editor: usa Ctrl+Q, Ctrl+↑/↓, Ctrl+L, cuchilla; doble clic no relanza.");
+                        } else { ui.label("Selecciona un clip. Editor acoplado."); }
                     }
                     DockTab::Mixer => {
-                        ui.label("Mixer compartido con el launcher.");
+                        // M4 mixer compartido con el launcher.
+                        view.mixer(ui, shared, audio_on);
                     }
                     DockTab::Automation => {
-                        ui.label("Carriles de automatización por pista.");
+                        // M5 pendiente; snapshot ya soporta AutomationLane.
+                        ui.label("Carriles de automatización por pista (modelo ready; UI M5).");
                     }
                     DockTab::Inspector => {
                         ui.label("Inspector de pista/clip.");
@@ -814,6 +848,15 @@ pub fn handle_shortcuts(ctx: &egui::Context, shared: &SessionShared, view: &mut 
     if cmd && key(Key::V) { paste_clipboard(shared, view, snap.arrangement.view.cursor_tick); }
     if cmd && !shift && key(Key::D) { duplicate_selection(shared, view, &snap); }
     if cmd && key(Key::J) { apply_edit(shared, ArrangeEdit::JoinClips { ids: sel.iter().map(|c| c.id).collect() }); }
+
+    // M4 quantize/transpose/legato
+    if cmd && key(Key::Q) {
+        let grid = snap.arrangement.view.grid.snap.ticks().max(1);
+        for c in &sel { apply_edit(shared, ArrangeEdit::QuantizeClip { id: c.id, grid, amount: 1.0 }); }
+    }
+    if cmd && key(Key::ArrowUp) { for c in &sel { apply_edit(shared, ArrangeEdit::TransposeClip { id: c.id, semitones: 1 }); } }
+    if cmd && key(Key::ArrowDown) { for c in &sel { apply_edit(shared, ArrangeEdit::TransposeClip { id: c.id, semitones: -1 }); } }
+    if cmd && key(Key::L) { for c in &sel { apply_edit(shared, ArrangeEdit::LegatoClip { id: c.id }); } }
 
     // Delete
     if key(Key::Delete) || key(Key::Backspace) {

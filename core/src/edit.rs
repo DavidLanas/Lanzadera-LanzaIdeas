@@ -65,6 +65,12 @@ pub enum ArrangeEdit {
     },
     /// Unir clips seleccionados en un clip MIDI (source independiente).
     JoinClips { ids: Vec<u64> },
+    /// Cuantizar notas MIDI del clip (`grid` ticks; `amount` 0..1).
+    QuantizeClip { id: u64, grid: u64, amount: f32 },
+    /// Transponer notas MIDI (`semitones`, 0..127 clamp).
+    TransposeClip { id: u64, semitones: i32 },
+    /// Legato: extender nota hasta la siguiente del mismo canal.
+    LegatoClip { id: u64 },
     InsertTime {
         at_tick: u64,
         len_tick: u64,
@@ -166,6 +172,9 @@ pub fn apply_arrange_edit(st: &mut SessionState, cmd: ArrangeEdit) {
         } => duplicate_clip(st, id, dx_ticks, n, linked),
         ArrangeEdit::SplitClip { id, at_tick } => split_clip(st, id, at_tick),
         ArrangeEdit::JoinClips { ids } => join_clips(st, ids),
+        ArrangeEdit::QuantizeClip { id, grid, amount } => quantize_clip(st, id, grid, amount),
+        ArrangeEdit::TransposeClip { id, semitones } => transpose_clip(st, id, semitones),
+        ArrangeEdit::LegatoClip { id } => legato_clip(st, id),
         ArrangeEdit::InsertTime { at_tick, len_tick } => st.insert_time(at_tick, len_tick),
         ArrangeEdit::DeleteTime { at_tick, len_tick } => st.delete_time(at_tick, len_tick),
         ArrangeEdit::AddMarker { marker } => st.arrangement.markers.push(marker),
@@ -291,6 +300,45 @@ fn join_clips(st: &mut SessionState, ids: Vec<u64>) {
         loop_start_tick: 0, loop_length_tick: src_len, loop_count: 0, name, color, muted: false, gain_db: 0.0,
         fade_in: crate::Fade::default(), fade_out: crate::Fade::default(), reverse: false, take: None, linked: false,
     });
+}
+
+fn source_notes_mut(st: &mut SessionState, clip_id: u64) -> Option<&mut Vec<crate::MidiNote>> {
+    let source_id = st.arrangement.clip(clip_id)?.source_id;
+    let src = st.arrangement.source_mut(source_id)?;
+    match &mut src.kind { crate::ClipSourceKind::Midi { notes, .. } => Some(notes), _ => None }
+}
+
+fn snap_tick_round(tick: u32, grid: u64) -> u32 {
+    let g = grid.max(1) as u32;
+    ((tick + g / 2) / g) * g
+}
+
+fn quantize_clip(st: &mut SessionState, id: u64, grid: u64, amount: f32) {
+    let amount = amount.clamp(0.0, 1.0);
+    let grid = grid.max(1);
+    let Some(notes) = source_notes_mut(st, id) else { return; };
+    for n in notes.iter_mut() {
+        let target = snap_tick_round(n.tick_start, grid);
+        n.tick_start = (n.tick_start as f32 + (target as f32 - n.tick_start as f32) * amount).max(0.0) as u32;
+        let end = n.tick_start + n.tick_dur;
+        let target_end = snap_tick_round(end, grid).max(n.tick_start + 1);
+        n.tick_dur = (n.tick_dur as f32 + (target_end as f32 - end as f32) * amount).max(1.0) as u32;
+    }
+}
+
+fn transpose_clip(st: &mut SessionState, id: u64, semitones: i32) {
+    let Some(notes) = source_notes_mut(st, id) else { return; };
+    for n in notes.iter_mut() { n.note = (n.note as i32 + semitones).clamp(0, 127) as u8; }
+}
+
+fn legato_clip(st: &mut SessionState, id: u64) {
+    let Some(notes) = source_notes_mut(st, id) else { return; };
+    notes.sort_by_key(|n| (n.tick_start, n.note, n.channel));
+    let len = notes.len();
+    for i in 0..len {
+        let next_start = notes.iter().skip(i + 1).find(|m| m.channel == notes[i].channel).map(|m| m.tick_start);
+        if let Some(ns) = next_start { if ns > notes[i].tick_start { notes[i].tick_dur = (ns - notes[i].tick_start).max(1); } }
+    }
 }
 
 #[cfg(test)]
