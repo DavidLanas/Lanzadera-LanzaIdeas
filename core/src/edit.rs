@@ -51,6 +51,8 @@ pub enum ArrangeEdit {
         id: u64,
         reverse: bool,
     },
+    SetClipFadeIn { id: u64, length_tick: u64 },
+    SetClipFadeOut { id: u64, length_tick: u64 },
     /// `n` copias independientes a `dx_ticks` una tras otra; `linked` comparte source_id.
     DuplicateClip {
         id: u64,
@@ -171,6 +173,12 @@ pub fn apply_arrange_edit(st: &mut SessionState, cmd: ArrangeEdit) {
             if let Some(c) = st.arrangement.clip_mut(id) {
                 c.reverse = reverse;
             }
+        }
+        ArrangeEdit::SetClipFadeIn { id, length_tick } => {
+            if let Some(c) = st.arrangement.clip_mut(id) { c.fade_in.length_tick = length_tick.min(c.length_tick); }
+        }
+        ArrangeEdit::SetClipFadeOut { id, length_tick } => {
+            if let Some(c) = st.arrangement.clip_mut(id) { c.fade_out.length_tick = length_tick.min(c.length_tick); }
         }
         ArrangeEdit::DuplicateClip {
             id,

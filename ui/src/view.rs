@@ -369,6 +369,10 @@ pub struct SessionView {
     pub arranger_selected: Vec<u64>,
     /// Arrastre en curso en el arranger.
     pub arranger_drag: Option<crate::arranger::ArrangerDrag>,
+    /// Repetición configurable para `Pasar escena →`.
+    pub arranger_pass_repeats: u32,
+    /// Longitud configurable en ticks para `Pasar escena →`; 0 = longitud de escena.
+    pub arranger_pass_length_ticks: u64,
     /// Portapapeles de clips arranger (clip + source).
     pub arranger_clipboard: Vec<(lanzadera_core::ArrangeClip, lanzadera_core::ClipSource)>,
     pub groove_tab: GrooveScreenTab,
@@ -513,6 +517,8 @@ impl Default for SessionView {
             app_mode: crate::arranger::AppMode::Launcher,
             arranger_selected: Vec::new(),
             arranger_drag: None,
+            arranger_pass_repeats: 1,
+            arranger_pass_length_ticks: 0,
             arranger_clipboard: Vec::new(),
             groove_tab: GrooveScreenTab::default(),
             groove_detail_tab: GrooveDetailTab::default(),

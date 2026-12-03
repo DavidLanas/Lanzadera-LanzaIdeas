@@ -464,6 +464,7 @@ fn render_canvas(
                                 col.gamma_multiply(if clip.muted { 0.3 } else { 0.85 }),
                             );
                             painter.rect_stroke(r, 2.0, Stroke::new(1.0, col.gamma_multiply(0.5)));
+                            paint_clip_waveform(&painter, r, shared, clip, col);
                             if w > 24.0 {
                                 painter.text(
                                     r.left_top() + Vec2::new(4.0, 3.0),
@@ -612,13 +613,24 @@ fn render_dock(
                     set_view(shared, |v| v.dock_open = !v.dock_open);
                 }
                 ui.separator();
-                // M3 puente launcher → arranger
+                // M3 puente launcher → arranger: repetición + longitud configurables.
+                let mut repeats = view.arranger_pass_repeats;
+                let mut length = view.arranger_pass_length_ticks;
+                if ui.add(egui::DragValue::new(&mut repeats).speed(1.0).range(1..=64).prefix("rep ")).changed() { view.arranger_pass_repeats = repeats; }
+                if ui.add(egui::DragValue::new(&mut length).speed(480.0).range(0..=1_000_000).prefix("len ")).changed() { view.arranger_pass_length_ticks = length; }
                 if ui.button("Pasar escena →").on_hover_text("Crea clips en el arranger desde la escena seleccionada").clicked() {
                     let (scene, at) = {
                         let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                         (st.selected_scene, snap.arrangement.view.cursor_tick)
                     };
-                    let _ = pass_scene_to_arranger(shared, scene, at, 1, None);
+                    let length_ticks = if length == 0 { None } else { Some(length) };
+                    let _ = pass_scene_to_arranger(shared, scene, at, repeats, length_ticks);
+                }
+                // M3 captura real-time launcher → arranger.
+                let capturing = shared.arranger_capture.load(std::sync::atomic::Ordering::Relaxed);
+                if ui.selectable_label(capturing, "Capturar launcher").on_hover_text("Graba lanzamientos/cambios de escena en arranger").clicked() {
+                    shared.arranger_capture.store(!capturing, std::sync::atomic::Ordering::Relaxed);
+                    // Al activar, preparar la vista ARRANGER; launcher sigue lanzando.
                 }
                 if open {
                     for tab in [DockTab::Editor, DockTab::Mixer, DockTab::Automation, DockTab::Inspector] {
@@ -658,6 +670,55 @@ fn render_dock(
                             if is_midi {
                                 ui.separator();
                                 view.roll.show_embedded(ui, shared, clip.source_id);
+                            }
+                            // M2/M4 editor de audio no destructivo: waveform + offset/loop/gain/fades/reverse.
+                            let is_audio = source.map(|s| matches!(s.kind, ClipSourceKind::Audio { .. })).unwrap_or(false);
+                            if is_audio {
+                                ui.separator();
+                                ui.label(egui::RichText::new("Editor de audio").strong());
+                                let id = clip.id;
+                                let mut length = clip.length_tick;
+                                let mut content_offset = clip.content_offset_tick;
+                                let mut loop_start = clip.loop_start_tick;
+                                let mut loop_len = clip.loop_length_tick;
+                                let mut loop_count = clip.loop_count;
+                                let mut gain = clip.gain_db;
+                                let mut fade_in = clip.fade_in.length_tick;
+                                let mut fade_out = clip.fade_out.length_tick;
+                                let mut reverse = clip.reverse;
+                                ui.horizontal(|ui| {
+                                    ui.label("longitud");
+                                    if ui.add(egui::DragValue::new(&mut length).speed(10.0).range(1..=1_000_000)).changed() {
+                                        let start = clip.start_tick;
+                                        shared.edit(move |st| apply_arrange_edit(st, ArrangeEdit::ResizeClip { id, start_tick: start, length_tick: length }));
+                                    }
+                                    ui.label("contenido");
+                                    if ui.add(egui::DragValue::new(&mut content_offset).speed(10.0).range(0..=1_000_000)).changed() {
+                                        shared.edit(move |st| apply_arrange_edit(st, ArrangeEdit::SetClipContentOffset { id, content_offset_tick: content_offset }));
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("loop in");
+                                    if ui.add(egui::DragValue::new(&mut loop_start).speed(10.0).range(0..=1_000_000)).changed() ||
+                                       ui.add(egui::DragValue::new(&mut loop_len).speed(10.0).range(1..=1_000_000)).changed() {
+                                        shared.edit(move |st| apply_arrange_edit(st, ArrangeEdit::SetClipLoop { id, loop_start_tick: loop_start, loop_length_tick: loop_len, loop_count }));
+                                    }
+                                    ui.label("rep");
+                                    if ui.add(egui::DragValue::new(&mut loop_count).speed(1.0).range(0..=64)).changed() {
+                                        shared.edit(move |st| apply_arrange_edit(st, ArrangeEdit::SetClipLoop { id, loop_start_tick: loop_start, loop_length_tick: loop_len, loop_count }));
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut reverse, "Reversa").changed() { shared.edit(move |st| apply_arrange_edit(st, ArrangeEdit::SetClipReverse { id, reverse })); }
+                                    ui.label("gain dB");
+                                    if ui.add(egui::DragValue::new(&mut gain).speed(0.1).range(-60.0..=12.0)).changed() { shared.edit(move |st| apply_arrange_edit(st, ArrangeEdit::SetClipGain { id, gain_db: gain })); }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("fade in");
+                                    if ui.add(egui::DragValue::new(&mut fade_in).speed(10.0).range(0..=1_000_000)).changed() { shared.edit(move |st| apply_arrange_edit(st, ArrangeEdit::SetClipFadeIn { id, length_tick: fade_in })); }
+                                    ui.label("fade out");
+                                    if ui.add(egui::DragValue::new(&mut fade_out).speed(10.0).range(0..=1_000_000)).changed() { shared.edit(move |st| apply_arrange_edit(st, ArrangeEdit::SetClipFadeOut { id, length_tick: fade_out })); }
+                                });
                             }
                         } else { ui.label("Selecciona un clip. Editor acoplado."); }
                     }
@@ -1037,4 +1098,23 @@ pub fn create_audio_clip(shared: &SessionShared, track_id: u64, at_tick: u64, pa
         src_id
     });
     shared.request_arrange_load(source_id, path);
+}
+
+
+fn paint_clip_waveform(painter: &egui::Painter, r: egui::Rect, shared: &SessionShared, clip: &ArrangeClip, col: Color32) {
+    // Waveform para `ClipSourceKind::Audio`, usando picos pre-calculados por el loader.
+    let is_audio = shared.state.lock().unwrap_or_else(|e| e.into_inner()).arrangement.source(clip.source_id).map(|s| matches!(s.kind, ClipSourceKind::Audio { .. })).unwrap_or(false);
+    if !is_audio { return; }
+    let Some(sample) = shared.arrange_samples.load(clip.source_id) else { return; };
+    if sample.peaks.is_empty() || r.width() < 3.0 { return; }
+    let mid = r.center().y;
+    let h = (r.height() * 0.42).max(1.0);
+    let n = sample.peaks.len();
+    let step = r.width() / n as f32;
+    for (i, peak) in sample.peaks.iter().enumerate() {
+        let x = r.left() + step * i as f32 + step * 0.5;
+        let amp = peak.clamp(0.0, 1.0) * h;
+        painter.line_segment([egui::pos2(x, mid - amp), egui::pos2(x, mid + amp)], Stroke::new(1.0, col.gamma_multiply(0.95)));
+    }
+    let _ = n;
 }

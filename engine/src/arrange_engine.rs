@@ -149,17 +149,18 @@ impl ArrangeEngine {
             let end = c.end_tick() as f64;
             if tick < start || tick >= end { continue; }
             let total_frames = frames;
-            // Mapeo source_frames por tick del clip (source length ~= clip length M3).
+            // Mapeo source_frames por tick del clip. `content_offset`, `loop_start`, `loop_length` independientes.
             let frames_per_tick = total_frames.max(1) as f64 / c.length_tick.max(1) as f64;
-            let start_frame = ((c.content_offset_tick as f64 * frames_per_tick) as usize).min(total_frames.saturating_sub(1) as usize);
             let loop_ticks = c.loop_len() as f64;
             let local = tick - start;
             let looped = if loop_ticks > 0.0 { local % loop_ticks } else { local };
             let phase = (looped + c.content_offset_tick as f64) * frames_per_tick;
-            let loop_frames = if c.loop_count == 0 && loop_ticks > 0.0 {
-                (loop_ticks * frames_per_tick).max(1.0)
-            } else { f64::MAX };
-            let reverse_phase = if c.reverse { total_frames as f64 - phase } else { phase };
+            let loop_frames = if loop_ticks > 0.0 { (loop_ticks * frames_per_tick).max(1.0) } else { f64::MAX };
+            let loop_start_frame = (c.loop_start_tick as f64 * frames_per_tick).min(total_frames.saturating_sub(1) as f64);
+            let phase_in_loop = phase % loop_frames;
+            let reverse_phase = if c.reverse { (loop_frames - phase_in_loop) % loop_frames } else { phase_in_loop };
+            let start_frame = loop_start_frame.round().max(0.0) as usize;
+            let _ = total_frames;
             // Fades no-destructivos (ticks); gain del clip.
             let local_ticks = local;
             let fade_in = c.fade_in_tick as f64;
@@ -303,16 +304,18 @@ pub fn pass_scene(st: &mut SessionState, scene: usize, at_tick: u64, repeats: u3
         .collect();
     for (track, clip) in tracks {
         let Some(track_id) = st.tracks.get(track).map(|tr| tr.id) else { continue; };
-        // Una fuente MIDI independiente por pista/escena.
+        // Una fuente independiente por pista/escena: MIDI o Audio.
         let src_id = st.arrangement.alloc_id();
         let mut notes = clip.midi_notes.clone();
         notes.sort_by_key(|n| (n.tick_start, n.note));
         let src_len = clip.loop_bars.max(1) as u64 * TICKS_PER_BAR;
-        st.arrangement.sources.push(lanzadera_core::ClipSource {
-            id: src_id,
-            kind: ClipSourceKind::Midi { notes, length_tick: src_len },
-            automation: vec![],
-        });
+        let loop_start_tick = ((clip.loop_start_sec.max(0.0) as f64 * st.tempo.max(1.0) / 60.0 * lanzadera_core::PPQ as f64).round() as u64).max(0);
+        let kind = if let Some(path) = clip.audio_path.clone() {
+            ClipSourceKind::Audio { path, sample_rate: 48_000, channels: 2, frames: 0 }
+        } else {
+            ClipSourceKind::Midi { notes, length_tick: src_len }
+        };
+        st.arrangement.sources.push(lanzadera_core::ClipSource { id: src_id, kind, automation: vec![] });
         for k in 0..repeats {
             let id = st.arrangement.alloc_id();
             let source = src_id; // linked repeats share source
@@ -322,9 +325,9 @@ pub fn pass_scene(st: &mut SessionState, scene: usize, at_tick: u64, repeats: u3
                 source_id: source,
                 start_tick: at_tick.saturating_add(len.saturating_mul(k as u64)),
                 length_tick: len,
-                content_offset_tick: 0,
-                loop_start_tick: 0,
-                loop_length_tick: src_len.min(len),
+                content_offset_tick: loop_start_tick,
+                loop_start_tick,
+                loop_length_tick: src_len,
                 loop_count: 0,
                 name: clip.name.clone(),
                 color: clip.color,

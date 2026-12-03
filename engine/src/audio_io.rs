@@ -1090,6 +1090,19 @@ impl Renderer {
                 if let ClipEvent::StateChange { track, scene, new_state } = ev {
                     let t = track as usize;
                     shared.rt.set_clip_state(t, scene as usize, new_state);
+                    // M3 captura real-time launcher → arranger. Sin locks/alloc en callback.
+                    if shared.arranger_capture.load(std::sync::atomic::Ordering::Relaxed) {
+                        let kind = match new_state {
+                            ClipState::Playing => Some(crate::capture::CAPTURE_START),
+                            ClipState::Stopping | ClipState::Empty => Some(crate::capture::CAPTURE_STOP),
+                            _ => None,
+                        };
+                        if let Some(kind) = kind {
+                            let _ = shared.capture_rx.push(crate::capture::CaptureEvent {
+                                track, scene, at_tick: self.engine.global_ticks(), kind,
+                            });
+                        }
+                    }
                     match new_state {
                         ClipState::Playing => {
                             self.voices[t].audio = shared.samples.load(t, scene as usize);
@@ -1272,7 +1285,7 @@ impl Renderer {
                             let df = sd.data.len() / ch;
                             if df > 0 {
                                 let loop_len = info.loop_frames.max(1.0).min(df as f64).max(1.0);
-                                let p = info.start_frame as f64 + (info.phase_frames % loop_len);
+                                let p = info.start_frame as f64 + info.phase_frames;
                                 let i0 = (p as usize).min(df - 1);
                                 let i1 = if info.reverse { i0.saturating_sub(1) } else { (i0 + 1) % df };
                                 let fr = (p - i0 as f64) as f32;

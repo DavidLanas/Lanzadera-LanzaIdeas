@@ -21,6 +21,7 @@ pub mod midi;
 pub mod synth;
 pub mod eq;
 pub mod rec;
+pub mod capture;
 #[cfg(feature = "clap")]
 pub mod xwin;
 #[cfg(feature = "clap")]

@@ -205,6 +205,11 @@ impl eframe::App for LanzaderaApp {
                 }
             }
         }
+        // Drenar captura real-time launcher → arranger.
+        while let Some(ev) = self.shared.capture_rx.pop() {
+            self.shared.apply_arranger_capture(ev);
+        }
+
         // Sincronizar vista pública con controladores.
         self.shared.view_mode.store(if self.view.app_mode == lanzadera_ui::arranger::AppMode::Arranger { 1 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
         // Las operaciones de presets son costosas: ejecutarlas aquí, fuera

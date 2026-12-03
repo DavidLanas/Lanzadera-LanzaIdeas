@@ -93,6 +93,12 @@ pub struct SessionShared {
     pub live_rx: Spsc,
     /// Notas grabadas: audio → UI (anillo POD lock-free).
     pub rec_rx: RecRing,
+    /// Launcher → arranger capture ring.
+    pub capture_rx: crate::capture::CaptureRing,
+    /// `true` mientras "Capturar launcher" está activo.
+    pub arranger_capture: AtomicBool,
+    /// clip id activo por pista/escena para cerrar CaptureStop.
+    pub active_capture: [AtomicU64; lanzadera_core::MAX_TRACKS * lanzadera_core::MAX_SCENES],
     /// CC MIDI entrante: escrito por los callbacks midir, leído por el hilo de
     /// audio sin locks. Alimenta las fuentes de modulación `Midi`.
     pub midi_cc_bank: MidiCcBank,
@@ -237,6 +243,9 @@ impl SessionShared {
             ctrl_rx: Arc::new(Spsc::default()), trig_rx: Spsc::default(),
             live_rx: Spsc::default(),
             rec_rx: RecRing::new(),
+            capture_rx: crate::capture::CaptureRing::new(),
+            arranger_capture: AtomicBool::new(false),
+            active_capture: std::array::from_fn(|_| AtomicU64::new(0)),
             midi_cc_bank: MidiCcBank::default(),
             rt: Arc::new(RtStore::new()),
             transport_ticks: AtomicU64::new(0),
@@ -469,7 +478,98 @@ impl SessionShared {
 
     /// Puente launcher → arranger: `pass_scene`. Crea clips MIDI + ownership arranger.
     pub fn pass_scene(&self, scene: usize, at_tick: u64, repeats: u32, length_ticks: Option<u64>) -> Vec<u64> {
-        self.edit(|st| crate::arrange_engine::pass_scene(st, scene, at_tick, repeats, length_ticks))
+        let created = self.edit(|st| crate::arrange_engine::pass_scene(st, scene, at_tick, repeats, length_ticks));
+        // Reusar muestras del launcher ya decodificadas; si no, decodificar por loader sin bloquear audio.
+        let mut pending_loads = Vec::new();
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for clip_id in &created {
+                let Some(clip) = st.arrangement.clip(*clip_id) else { continue; };
+                let Some(src) = st.arrangement.source(clip.source_id) else { continue; };
+                let lanzadera_core::ClipSourceKind::Audio { path, .. } = &src.kind else { continue; };
+                let track = st.tracks.iter().position(|tr| tr.id == clip.track_id);
+                let reused = track.and_then(|t| self.samples.load(t, scene));
+                if let Some(sample) = reused {
+                    let ch = sample.channels.max(1) as usize;
+                    let frames = (sample.data.len() / ch) as u64;
+                    let sr = sample.sample_rate; let source_id = src.id;
+                    self.arrange_samples.store(source_id, sample);
+                    pending_loads.push((source_id, sr, ch.min(255) as u8, frames, None));
+                } else {
+                    pending_loads.push((src.id, 48_000, 2, 0, Some(path.clone())));
+                }
+            }
+        }
+        for (source_id, sr, ch, frames, path) in pending_loads {
+            if let Some(p) = path { self.request_arrange_load(source_id, p); continue; }
+            self.edit(|st| {
+                if let Some(src) = st.arrangement.sources.iter_mut().find(|s| s.id == source_id) {
+                    if let lanzadera_core::ClipSourceKind::Audio { sample_rate, channels, frames: fr, .. } = &mut src.kind {
+                        *sample_rate = sr; *channels = ch; *fr = frames;
+                    }
+                }
+            });
+        }
+        created
+    }
+
+    /// Aplica un `CaptureEvent` del launcher capturado en tiempo real.
+    pub fn apply_arranger_capture(&self, ev: crate::capture::CaptureEvent) {
+        if !self.arranger_capture.load(Ordering::Relaxed) { return; }
+        let track = ev.track as usize;
+        let scene = ev.scene as usize;
+        if track >= lanzadera_core::MAX_TRACKS || scene >= lanzadera_core::MAX_SCENES { return; }
+        let slot = track * lanzadera_core::MAX_SCENES + scene;
+        match ev.kind {
+            crate::capture::CAPTURE_START => {
+                let mut pending_audio = None;
+                let source_id = self.edit(|st| {
+                    let Some(tr) = st.tracks.get(track) else { return 0; };
+                    let Some(clip) = tr.clips.get(scene).and_then(|c| c.clone()) else { return 0; };
+                    let track_id = tr.id;
+                    let src_len = clip.loop_bars.max(1) as u64 * lanzadera_core::TICKS_PER_BAR;
+                    let loop_start_tick = ((clip.loop_start_sec.max(0.0) as f64 * st.tempo.max(1.0) / 60.0 * lanzadera_core::PPQ as f64).round() as u64).max(0);
+                    let src_id = st.arrangement.alloc_id();
+                    let kind = if let Some(path) = clip.audio_path.clone() {
+                        lanzadera_core::ClipSourceKind::Audio { path, sample_rate: 48_000, channels: 2, frames: 0 }
+                    } else {
+                        let mut notes = clip.midi_notes.clone(); notes.sort_by_key(|n| (n.tick_start, n.note));
+                        lanzadera_core::ClipSourceKind::Midi { notes, length_tick: src_len }
+                    };
+                    st.arrangement.sources.push(lanzadera_core::ClipSource { id: src_id, kind, automation: vec![] });
+                    let id = st.arrangement.alloc_id();
+                    st.arrangement.add_clip(lanzadera_core::ArrangeClip {
+                        id, track_id, source_id: src_id, start_tick: ev.at_tick, length_tick: src_len,
+                        content_offset_tick: loop_start_tick, loop_start_tick, loop_length_tick: src_len, loop_count: 0,
+                        name: clip.name.clone(), color: clip.color, muted: false, gain_db: 0.0,
+                        fade_in: lanzadera_core::Fade::default(), fade_out: lanzadera_core::Fade::default(), reverse: false, take: None, linked: false,
+                    });
+                    if let Some(tr) = st.tracks.get_mut(track) { tr.source_mode = lanzadera_core::TrackSourceMode::Arranger; }
+                    pending_audio = clip.audio_path.clone().map(|p| (src_id, p));
+                    self.active_capture[slot].store(id, Ordering::Relaxed);
+                    src_id
+                });
+                if source_id == 0 { return; }
+                if let Some((src_id, path)) = pending_audio {
+                    if let Some(sample) = self.samples.load(track, scene) {
+                        let ch = sample.channels.max(1) as usize;
+                        let frames = (sample.data.len() / ch) as u64; let sr = sample.sample_rate; let c = sample.channels;
+                        self.arrange_samples.store(src_id, sample);
+                        self.edit(|st| { if let Some(src) = st.arrangement.sources.iter_mut().find(|s| s.id == src_id) { if let lanzadera_core::ClipSourceKind::Audio { sample_rate, channels, frames: fr, .. } = &mut src.kind { *sample_rate=sr; *channels=c; *fr=frames; } } });
+                    } else { self.request_arrange_load(src_id, path); }
+                }
+            }
+            crate::capture::CAPTURE_STOP => {
+                let id = self.active_capture[slot].swap(0, Ordering::Relaxed);
+                if id == 0 { return; }
+                self.edit(|st| {
+                    let Some(c) = st.arrangement.clip_mut(id) else { return; };
+                    let len = ev.at_tick.saturating_sub(c.start_tick).max(1);
+                    c.length_tick = len;
+                });
+            }
+            _ => {}
+        }
     }
 
     /// Carga audio para `ClipSource::Audio` de arranger (`source_id`). `track == usize::MAX` marca arranger.

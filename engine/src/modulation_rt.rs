@@ -543,7 +543,7 @@ mod tests {
         c.params.push(("123".into(), "Cutoff".into(), 0.2));
         let id = fuente_constante(&mut st);
         let mut r = ModRouting::new(id, ModTarget::Param(lanzadera_core::ParamTarget {
-            device: DeviceRef::Fx { slot_uid: uid }, param_id: "123".into(),
+            device: DeviceRef::Fx { slot_uid: uid }, param_id: "123".into(), slot: 0,
         }));
         r.curve = ModCurve::Positive;
         r.max = 0.5;
