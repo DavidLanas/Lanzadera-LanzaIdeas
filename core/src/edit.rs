@@ -71,6 +71,14 @@ pub enum ArrangeEdit {
     TransposeClip { id: u64, semitones: i32 },
     /// Legato: extender nota hasta la siguiente del mismo canal.
     LegatoClip { id: u64 },
+    // ── M5 automatización ──
+    /// Pista: `track_id`; `track_lane=true` usa `Track.automation`, si no `ClipSource.automation` + `clip_id`.
+    AddAutomationLane { track_id: u64, target: crate::AutomationTarget, track_lane: bool, clip_id: Option<u64> },
+    RemoveAutomationLane { track_id: u64, lane_index: usize, track_lane: bool, clip_id: Option<u64> },
+    SetAutomationMode { track_id: u64, lane_index: usize, mode: crate::AutomationMode, track_lane: bool, clip_id: Option<u64> },
+    AddAutomationPoint { track_id: u64, lane_index: usize, tick: u64, value: f32, curve: crate::arrangement::Curve, track_lane: bool, clip_id: Option<u64> },
+    RemoveAutomationPoint { track_id: u64, lane_index: usize, tick: u64, track_lane: bool, clip_id: Option<u64> },
+    ClearAutomationPoints { track_id: u64, lane_index: usize, track_lane: bool, clip_id: Option<u64> },
     InsertTime {
         at_tick: u64,
         len_tick: u64,
@@ -175,6 +183,12 @@ pub fn apply_arrange_edit(st: &mut SessionState, cmd: ArrangeEdit) {
         ArrangeEdit::QuantizeClip { id, grid, amount } => quantize_clip(st, id, grid, amount),
         ArrangeEdit::TransposeClip { id, semitones } => transpose_clip(st, id, semitones),
         ArrangeEdit::LegatoClip { id } => legato_clip(st, id),
+        ArrangeEdit::AddAutomationLane { track_id, target, track_lane, clip_id } => add_automation_lane(st, track_id, target, track_lane, clip_id),
+        ArrangeEdit::RemoveAutomationLane { track_id, lane_index, track_lane, clip_id } => remove_automation_lane(st, track_id, lane_index, track_lane, clip_id),
+        ArrangeEdit::SetAutomationMode { track_id, lane_index, mode, track_lane, clip_id } => set_automation_mode(st, track_id, lane_index, mode, track_lane, clip_id),
+        ArrangeEdit::AddAutomationPoint { track_id, lane_index, tick, value, curve, track_lane, clip_id } => add_automation_point(st, track_id, lane_index, tick, value, curve, track_lane, clip_id),
+        ArrangeEdit::RemoveAutomationPoint { track_id, lane_index, tick, track_lane, clip_id } => remove_automation_point(st, track_id, lane_index, tick, track_lane, clip_id),
+        ArrangeEdit::ClearAutomationPoints { track_id, lane_index, track_lane, clip_id } => clear_automation_points(st, track_id, lane_index, track_lane, clip_id),
         ArrangeEdit::InsertTime { at_tick, len_tick } => st.insert_time(at_tick, len_tick),
         ArrangeEdit::DeleteTime { at_tick, len_tick } => st.delete_time(at_tick, len_tick),
         ArrangeEdit::AddMarker { marker } => st.arrangement.markers.push(marker),
@@ -339,6 +353,52 @@ fn legato_clip(st: &mut SessionState, id: u64) {
         let next_start = notes.iter().skip(i + 1).find(|m| m.channel == notes[i].channel).map(|m| m.tick_start);
         if let Some(ns) = next_start { if ns > notes[i].tick_start { notes[i].tick_dur = (ns - notes[i].tick_start).max(1); } }
     }
+}
+
+fn lane_source_id(st: &SessionState, track_lane: bool, clip_id: Option<u64>, track_id: u64) -> Option<u64> {
+    let _ = track_id;
+    if track_lane { None } else { clip_id.and_then(|id| st.arrangement.clip(id).map(|c| c.source_id)) }
+}
+
+fn with_lanes<F: FnOnce(&mut Vec<crate::AutomationLane>)>(st: &mut SessionState, track_id: u64, track_lane: bool, clip_id: Option<u64>, f: F) {
+    if track_lane {
+        if let Some(tr) = st.tracks.iter_mut().find(|t| t.id == track_id) { f(&mut tr.automation); }
+    } else {
+        let source_id = lane_source_id(st, track_lane, clip_id, track_id);
+        if let Some(sid) = source_id {
+            if let Some(src) = st.arrangement.source_mut(sid) { f(&mut src.automation); }
+        }
+    }
+}
+
+fn add_automation_lane(st: &mut SessionState, track_id: u64, target: crate::AutomationTarget, track_lane: bool, clip_id: Option<u64>) {
+    with_lanes(st, track_id, track_lane, clip_id, |lanes| lanes.push(crate::AutomationLane::new(target)));
+}
+
+fn remove_automation_lane(st: &mut SessionState, track_id: u64, lane_index: usize, track_lane: bool, clip_id: Option<u64>) {
+    with_lanes(st, track_id, track_lane, clip_id, |lanes| { if lane_index < lanes.len() { lanes.remove(lane_index); } });
+}
+
+fn set_automation_mode(st: &mut SessionState, track_id: u64, lane_index: usize, mode: crate::AutomationMode, track_lane: bool, clip_id: Option<u64>) {
+    with_lanes(st, track_id, track_lane, clip_id, |lanes| { if let Some(l) = lanes.get_mut(lane_index) { l.mode = mode; } });
+}
+
+fn add_automation_point(st: &mut SessionState, track_id: u64, lane_index: usize, tick: u64, value: f32, curve: crate::arrangement::Curve, track_lane: bool, clip_id: Option<u64>) {
+    with_lanes(st, track_id, track_lane, clip_id, |lanes| {
+        if let Some(l) = lanes.get_mut(lane_index) {
+            l.points.retain(|p| p.tick != tick);
+            l.points.push(crate::arrangement::AutomationPoint { tick, value, curve });
+            l.points.sort_by_key(|p| p.tick);
+        }
+    });
+}
+
+fn remove_automation_point(st: &mut SessionState, track_id: u64, lane_index: usize, tick: u64, track_lane: bool, clip_id: Option<u64>) {
+    with_lanes(st, track_id, track_lane, clip_id, |lanes| { if let Some(l) = lanes.get_mut(lane_index) { l.points.retain(|p| p.tick != tick); } });
+}
+
+fn clear_automation_points(st: &mut SessionState, track_id: u64, lane_index: usize, track_lane: bool, clip_id: Option<u64>) {
+    with_lanes(st, track_id, track_lane, clip_id, |lanes| { if let Some(l) = lanes.get_mut(lane_index) { l.points.clear(); } });
 }
 
 #[cfg(test)]

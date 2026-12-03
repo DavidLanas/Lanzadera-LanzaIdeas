@@ -930,3 +930,32 @@ mod tests {
         assert_eq!(back.loop_length_tick, 1920);
     }
 }
+
+
+/// Evaluar una `AutomationLane` en `tick`. `Off` → `None`; `Read/Touch/Latch/Write` leen.
+pub fn automation_value(lane: &AutomationLane, tick: u64) -> Option<f32> {
+    if lane.mode == AutomationMode::Off { return None; }
+    if lane.points.is_empty() { return None; }
+    // Sorted por tick; usar slice order (migración normaliza). Buscar segmento.
+    let pts = &lane.points;
+    if tick <= pts[0].tick { return Some(pts[0].value); }
+    if tick >= pts[pts.len()-1].tick { return Some(pts[pts.len()-1].value); }
+    let mut i = 0;
+    while i + 1 < pts.len() && pts[i+1].tick <= tick { i += 1; }
+    let a = pts[i]; let b = pts[i+1];
+    let span = (b.tick - a.tick).max(1) as f32;
+    let t = ((tick - a.tick) as f32 / span).clamp(0.0, 1.0);
+    let v = match a.curve {
+        Curve::Hold => a.value,
+        Curve::Linear => a.value + (b.value - a.value) * t,
+        Curve::Exponential => a.value + (b.value - a.value) * (t * t),
+        Curve::SCurve => {
+            let s = t * t * (3.0 - 2.0 * t);
+            a.value + (b.value - a.value) * s
+        }
+    };
+    Some(v)
+}
+
+/// Puntos de una `Curve` en forma (no requiere UI).
+pub fn curve_is_ramp(c: Curve) -> bool { !matches!(c, Curve::Hold) }

@@ -735,7 +735,7 @@ impl Renderer {
     }
 
     fn render(&mut self, out: &mut [f32], shared: &SessionShared) {
-        let audio = shared.audio.latest();
+        let audio = *shared.audio.latest();
         
         // Leer el snapshot POD publicado por GrooveKit, sin locks.
         self.caja_kit_live = shared.kit.mix_snapshot();
@@ -913,10 +913,10 @@ impl Renderer {
         let audio_stopped;
         let audio: &SessionAudio = if forced_stop {
             self.rec_seq_seen = audio.rec_seq;
-            audio_stopped = SessionAudio { recording: false, ..*audio };
+            audio_stopped = SessionAudio { recording: false, ..audio };
             &audio_stopped
         } else {
-            audio
+            &audio
         };
         if audio.recording && self.rec_clip.is_none() { self.rec_seq_seen = audio.rec_seq; }
 
@@ -1017,20 +1017,20 @@ impl Renderer {
         }
 
         self.events.clear();
-        // ── Arranger M3: scheduling de clips sobre launcher ──
-        {
-            let rt_arc = shared.arrangement_rt.load_full()
-                .unwrap_or_else(|| std::sync::Arc::new(crate::arrange_engine::ArrangementRt::default()));
-            self.arrange.process_block(
-                &audio,
-                &rt_arc,
-                self.engine.position_ticks(),
-                frames as u32,
-                self.engine.samples_per_tick(),
-                &mut self.events,
-            );
-            self.arrange_rt_arc = Some(rt_arc);
-        }
+        // ── Arranger M3 scheduling + M5 automatización read ──
+        let rt_arc = shared.arrangement_rt.load_full()
+            .unwrap_or_else(|| std::sync::Arc::new(crate::arrange_engine::ArrangementRt::default()));
+        self.arrange.process_block(
+            audio,
+            &rt_arc,
+            self.engine.position_ticks(),
+            frames as u32,
+            self.engine.samples_per_tick(),
+            &mut self.events,
+        );
+        let audio_owned = crate::arrange_engine::apply_arranger_automation(*audio, &rt_arc, self.engine.position_ticks());
+        let audio = &audio_owned; // snapshot con automatización aplicada (Copy; sin locks)
+        self.arrange_rt_arc = Some(rt_arc);
         for f in 0..frames {
             self.engine.process(audio, &shared.trig_rx, &mut self.events, 1);
             if f == 0 {

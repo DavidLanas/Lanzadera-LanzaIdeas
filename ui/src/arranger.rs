@@ -658,8 +658,50 @@ fn render_dock(
                         view.mixer(ui, shared, audio_on);
                     }
                     DockTab::Automation => {
-                        // M5 pendiente; snapshot ya soporta AutomationLane.
-                        ui.label("Carriles de automatización por pista (modelo ready; UI M5).");
+                        // M5 carriles por pista + automatización de clip. Read/Touch/Latch/Write.
+                        let track_id = snap.arrangement.view.selected_track;
+                        let track = track_id.and_then(|id| snap.tracks.iter().find(|t| t.id == id)).or_else(|| snap.tracks.first());
+                        if let Some(track) = track {
+                            let track_id = track.id;
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("Automación · {}", track.name)).strong());
+                                for (label, target) in [
+                                    ("Vol", lanzadera_core::AutomationTarget::Volume),
+                                    ("Pan", lanzadera_core::AutomationTarget::Pan),
+                                    ("S1", lanzadera_core::AutomationTarget::Send(0)),
+                                    ("S2", lanzadera_core::AutomationTarget::Send(1)),
+                                    ("Master", lanzadera_core::AutomationTarget::MasterVolume),
+                                    ("Tempo", lanzadera_core::AutomationTarget::Tempo),
+                                ] {
+                                    if ui.button(label).clicked() {
+                                        let target = target.clone();
+                                        shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::AddAutomationLane { track_id, target, track_lane: true, clip_id: None }));
+                                    }
+                                }
+                            });
+                            egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                                for (li, lane) in track.automation.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(lane.target.label());
+                                        let mut mode = lane.mode;
+                                        egui::ComboBox::from_id_source(("auto_mode", track_id, li)).selected_text(format!("{:?}", mode)).width(70.0).show_ui(ui, |ui| {
+                                            for m in [lanzadera_core::AutomationMode::Read, lanzadera_core::AutomationMode::Off, lanzadera_core::AutomationMode::Touch, lanzadera_core::AutomationMode::Latch, lanzadera_core::AutomationMode::Write] {
+                                                ui.selectable_value(&mut mode, m, format!("{:?}", m));
+                                            }
+                                        });
+                                        if mode != lane.mode { shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::SetAutomationMode { track_id, lane_index: li, mode, track_lane: true, clip_id: None })); }
+                                        if ui.small_button("+pt").clicked() {
+                                            let tick = snap.arrangement.view.cursor_tick;
+                                            shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::AddAutomationPoint { track_id, lane_index: li, tick, value: 0.5, curve: lanzadera_core::arrangement::Curve::Linear, track_lane: true, clip_id: None }));
+                                        }
+                                        if ui.small_button("clr").clicked() { shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::ClearAutomationPoints { track_id, lane_index: li, track_lane: true, clip_id: None })); }
+                                        if ui.small_button("×").clicked() { shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::RemoveAutomationLane { track_id, lane_index: li, track_lane: true, clip_id: None })); }
+                                        ui.label(format!("{} pts", lane.points.len()));
+                                    });
+                                }
+                            });
+                            ui.label("Plugin (CLAP/VST3)/macros: targets persistidos; aplicación RT aparte. Clip automation en ClipSource.");
+                        }
                     }
                     DockTab::Inspector => {
                         ui.label("Inspector de pista/clip.");

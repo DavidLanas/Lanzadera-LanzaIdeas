@@ -10,6 +10,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use lanzadera_core::audio_state::SessionAudio;
 use lanzadera_core::{ClipSourceKind, MidiNote, SessionState, TrackSourceMode, MAX_TRACKS, TICKS_PER_BAR};
+use lanzadera_core::AutomationLane;
 use crate::clip_engine::ClipEvent;
 
 pub type ArrangementRtShared = ArcSwapOption<ArrangementRt>;
@@ -25,6 +26,7 @@ pub enum RtSource {
 #[derive(Clone)]
 pub struct RtClip {
     pub id: u64,
+    pub automation: Vec<AutomationLane>,
     pub track_index: u8,
     pub source: RtSource,
     pub start_tick: u64,
@@ -49,6 +51,8 @@ impl RtClip {
 #[derive(Clone, Default)]
 pub struct ArrangementRt {
     pub rev: u64,
+    /// Automatización de timeline por pista (`Track.automation`).
+    pub track_automation: Vec<Vec<AutomationLane>>,
     /// Clips ordenados por (track_index, start_tick, id).
     pub clips: Vec<RtClip>,
     pub loop_region: Option<(u64, u64)>,
@@ -80,8 +84,10 @@ impl ArrangementRt {
                 }
                 None => RtSource::Empty,
             };
+            let automation = st.arrangement.source(c.source_id).map(|s| s.automation.clone()).unwrap_or_default();
             clips.push(RtClip {
                 id: c.id,
+                automation,
                 track_index: track_index.min(MAX_TRACKS - 1) as u8,
                 source,
                 start_tick: c.start_tick,
@@ -99,8 +105,10 @@ impl ArrangementRt {
         }
         clips.sort_by_key(|c| (c.track_index, c.start_tick, c.id));
         let lr = st.arrangement.loop_region;
+        let track_automation: Vec<Vec<AutomationLane>> = st.tracks.iter().map(|t| t.automation.clone()).collect();
         ArrangementRt {
             rev,
+            track_automation,
             clips,
             loop_region: if lr.enabled && lr.end_tick > lr.start_tick { Some((lr.start_tick, lr.end_tick)) } else { None },
             markers: st.arrangement.markers.iter().map(|m| m.tick).collect(),
@@ -344,4 +352,50 @@ fn scene_length_ticks(st: &SessionState, scene: usize) -> u64 {
         }
     }
     max
+}
+
+
+/// M5: aplicar automatización `Read` sobre snapshot `SessionAudio` (sin locks en RT).
+pub fn apply_arranger_automation(mut audio: lanzadera_core::audio_state::SessionAudio, rt: &ArrangementRt, tick: f64) -> lanzadera_core::audio_state::SessionAudio {
+    let tick_u = tick.floor().max(0.0) as u64;
+    let n = audio.track_count as usize;
+    // Timeline automation por pista.
+    for t in 0..n.min(rt.track_automation.len()) {
+        for lane in &rt.track_automation[t] {
+            if lane.mode == lanzadera_core::AutomationMode::Off { continue; }
+            if let Some(v) = lanzadera_core::arrangement::automation_value(lane, tick_u) {
+                apply_target(&mut audio, t, &lane.target, v);
+            }
+        }
+    }
+    // Clip automation (`ClipSource.automation`) local; gana sobre timeline.
+    for c in &rt.clips {
+        if c.muted { continue; }
+        let t = c.track_index as usize;
+        if t >= n { continue; }
+        let start = c.start_tick as f64; let end = c.end_tick() as f64;
+        if tick < start || tick >= end { continue; }
+        let local = (tick - start) as u64 + c.content_offset_tick;
+        for lane in &c.automation {
+            if lane.mode == lanzadera_core::AutomationMode::Off { continue; }
+            if let Some(v) = lanzadera_core::arrangement::automation_value(lane, local) {
+                apply_target(&mut audio, t, &lane.target, v);
+            }
+        }
+    }
+    audio
+}
+
+fn apply_target(audio: &mut lanzadera_core::audio_state::SessionAudio, t: usize, target: &lanzadera_core::AutomationTarget, value: f32) {
+    use lanzadera_core::AutomationTarget::*;
+    match target {
+        Volume => { if let Some(tr) = audio.tracks.get_mut(t) { tr.volume = value.clamp(0.0, 1.0); } }
+        Pan => { if let Some(tr) = audio.tracks.get_mut(t) { tr.pan = value.clamp(-1.0, 1.0); } }
+        Send(i) => { if let Some(tr) = audio.tracks.get_mut(t) { if let Some(s)=tr.sends.get_mut(*i as usize){ *s = value.clamp(0.0,1.0); } } }
+        MasterVolume => audio.master_volume = value.clamp(0.0, 1.0),
+        GrooveMaster => audio.groove_master = value.clamp(0.0, 1.0),
+        Tempo => audio.tempo = (value as f64).clamp(20.0, 999.0),
+        // Plugin/Macro: targets estables; audio RT no bloquea colas. Aplicados por capa UI/M4/M8.
+        Plugin(_) | Macro(_) => {}
+    }
 }
