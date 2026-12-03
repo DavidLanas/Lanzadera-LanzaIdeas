@@ -1796,6 +1796,22 @@ impl SessionView {
                         ("D / S / C", "Piano roll: dibujar / seleccionar / cortar"),
                         ("Ctrl+A", "Piano roll: seleccionar todo"),
                         ("Supr", "Piano roll: borrar la selección"),
+                        // ── M8 Arranger (mouse + teclado + controladores) ──
+                        ("Ctrl+Z / Ctrl+Y", "Deshacer / rehacer global (launcher + arranger)"),
+                        ("Espacio", "Play / stop"),
+                        ("L", "Loop / legato (arranger: Ctrl+L legato)"),
+                        ("Ctrl+Q", "Cuantizar clip"),
+                        ("Ctrl+J", "Unir clips"),
+                        ("Ctrl+D", "Duplicar"),
+                        ("Ctrl+Shift+I / Ctrl+Shift+D", "Insertar / eliminar tiempo"),
+                        ("← / →", "Nudge; Ctrl+←/→ por barra; Ctrl+Inicio volver"),
+                        ("V / P / B / E / M", "Puntero / lápiz / cuchilla / borrador / silenciar"),
+                        ("+ / -", "Zoom horizontal"),
+                        ("Doble clic", "Abrir editor acoplado sin relanzar"),
+                        ("Shift+RWD MK3 / Shift+RWD KeyLab", "Alternar Launcher/Arranger"),
+                        ("MK3 Shift+TAP", "Añadir marcador"),
+                        ("MK3 Shift+LEFT/RIGHT", "Marcador anterior/siguiente"),
+                        ("KeyLab LOOP en Arranger", "Loop region"),
                     ] {
                         ui.label(egui::RichText::new(k).strong());
                         ui.label(d);

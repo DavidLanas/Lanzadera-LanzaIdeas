@@ -712,6 +712,37 @@ impl SessionState {
             ControlCmd::CajaPattern { .. } | ControlCmd::CajaStep { .. } | ControlCmd::CajaBpm { .. } => {}
             // Remote page cycling se resuelve en SessionShared con acceso a remote controls.
             ControlCmd::RemotePageDelta { .. } => {}
+            // ── M8 Arranger / controladores ──
+            ControlCmd::ToggleArranger => {} // app_mode vive en UI; shared.view_mode refleja en SessionShared
+            ControlCmd::ToggleLoop => { let l = &mut self.arrangement.loop_region; l.enabled = !l.enabled; }
+            ControlCmd::MarkerPrev => move_cursor_to_marker(self, -1),
+            ControlCmd::MarkerNext => move_cursor_to_marker(self, 1),
+            ControlCmd::JumpToMarker { index } => {
+                if let Some(m) = self.arrangement.markers.get(index as usize) { self.arrangement.view.cursor_tick = m.tick; }
+            }
+            ControlCmd::AddMarker => {
+                let id = self.arrangement.alloc_id();
+                let tick = self.arrangement.view.cursor_tick;
+                self.arrangement.markers.push(crate::arrangement::Marker { id, tick, name: format!("Marcador {}", id), color: [200, 160, 60] });
+                self.arrangement.markers.sort_by_key(|m| m.tick);
+            }
+            ControlCmd::RemoveMarker { index } => { if index as usize >= self.arrangement.markers.len() { } else { self.arrangement.markers.remove(index as usize); } }
+            ControlCmd::CursorLeft => cursor_nudge(self, -1),
+            ControlCmd::CursorRight => cursor_nudge(self, 1),
+            ControlCmd::CursorLeftBar => { let step = crate::TICKS_PER_BAR as i64; self.arrangement.view.cursor_tick = (self.arrangement.view.cursor_tick as i64 - step).max(0) as u64; }
+            ControlCmd::CursorRightBar => { self.arrangement.view.cursor_tick = self.arrangement.view.cursor_tick.saturating_add(crate::TICKS_PER_BAR); }
+            ControlCmd::CursorHome => { self.arrangement.view.cursor_tick = 0; }
+            ControlCmd::SetSnap { snap } => { self.arrangement.view.grid.snap = snap_from_u8(snap); }
+            ControlCmd::SetArrangerTool { tool } => { self.arrangement.view.tool = tool_from_u8(tool); }
+            ControlCmd::SetSourceMode { track, mode } => {
+                let t = self.resolve_track(track);
+                if let Some(tr) = self.tracks.get_mut(t) { tr.source_mode = if mode == 1 { crate::arrangement::TrackSourceMode::Arranger } else { crate::arrangement::TrackSourceMode::Launcher }; }
+            }
+            ControlCmd::PassScene { scene, repeats } => { let s = self.resolve_scene(scene); let _ = s; let _ = repeats; } // aplicado en SessionShared::apply_control (necesita arrange_engine)
+            ControlCmd::ArrangerDuplicate | ControlCmd::ArrangerSplit | ControlCmd::ArrangerJoin | ControlCmd::ArrangerMute => {} // edición arranger en UI; comando disponible para controlador
+            ControlCmd::Undo | ControlCmd::Redo => {} // historial global en UI
+            ControlCmd::ZoomIn => { self.arrangement.view.zoom_x = (self.arrangement.view.zoom_x * 1.25).min(0.5); }
+            ControlCmd::ZoomOut => { self.arrangement.view.zoom_x = (self.arrangement.view.zoom_x * 0.8).max(0.002); }
         }
     }
 }
@@ -1192,4 +1223,44 @@ mod live_routing_tests {
             other => panic!("comando inesperado: {other:?}"),
         }
     }
+}
+
+
+fn snap_from_u8(v: u8) -> crate::arrangement::Snap {
+    match v {
+        0 => crate::arrangement::Snap::Bar,
+        1 => crate::arrangement::Snap::Beat,
+        2 => crate::arrangement::Snap::Half,
+        3 => crate::arrangement::Snap::Quarter,
+        4 => crate::arrangement::Snap::Eighth,
+        5 => crate::arrangement::Snap::Sixteenth,
+        6 => crate::arrangement::Snap::ThirtySecond,
+        7 => crate::arrangement::Snap::Triplet,
+        _ => crate::arrangement::Snap::Off,
+    }
+}
+
+fn tool_from_u8(v: u8) -> crate::arrangement::ArrangerTool {
+    match v {
+        1 => crate::arrangement::ArrangerTool::Pencil,
+        2 => crate::arrangement::ArrangerTool::Blade,
+        3 => crate::arrangement::ArrangerTool::Eraser,
+        4 => crate::arrangement::ArrangerTool::Mute,
+        _ => crate::arrangement::ArrangerTool::Pointer,
+    }
+}
+
+fn cursor_nudge(st: &mut SessionState, dir: i64) {
+    let step = if st.arrangement.view.grid.off { 1 } else { st.arrangement.view.grid.snap.ticks().max(1) } as i64;
+    st.arrangement.view.cursor_tick = (st.arrangement.view.cursor_tick as i64 + dir * step).max(0) as u64;
+}
+
+fn move_cursor_to_marker(st: &mut SessionState, dir: i64) {
+    let cur = st.arrangement.view.cursor_tick;
+    let next = if dir < 0 {
+        st.arrangement.markers.iter().rev().find(|m| m.tick < cur).map(|m| m.tick)
+    } else {
+        st.arrangement.markers.iter().find(|m| m.tick > cur).map(|m| m.tick)
+    };
+    if let Some(t) = next { st.arrangement.view.cursor_tick = t; }
 }

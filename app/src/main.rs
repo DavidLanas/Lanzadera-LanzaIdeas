@@ -177,6 +177,12 @@ impl eframe::App for LanzaderaApp {
                     ControlCmd::ToggleMetronome => {
                         self.shared.edit(|st| st.metronome = !st.metronome);
                     }
+                    ControlCmd::ToggleArranger => {
+                        self.view.app_mode = if self.view.app_mode == lanzadera_ui::arranger::AppMode::Arranger { lanzadera_ui::arranger::AppMode::Launcher } else { lanzadera_ui::arranger::AppMode::Arranger };
+                        self.shared.view_mode.store(if self.view.app_mode == lanzadera_ui::arranger::AppMode::Arranger { 1 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    ControlCmd::Undo => self.view.undo(&self.shared),
+                    ControlCmd::Redo => self.view.redo(&self.shared),
                     ControlCmd::TapTempo => {
                         let now = Instant::now();
                         if let Some(last) = self.taps.last() {
@@ -199,6 +205,8 @@ impl eframe::App for LanzaderaApp {
                 }
             }
         }
+        // Sincronizar vista pública con controladores.
+        self.shared.view_mode.store(if self.view.app_mode == lanzadera_ui::arranger::AppMode::Arranger { 1 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
         // Las operaciones de presets son costosas: ejecutarlas aquí, fuera
         // del callback MIDI de midir. Los bitmasks agrupan peticiones pendientes
         // y evitan perder pulsaciones de distintos slots entre frames.

@@ -209,10 +209,10 @@ impl Mk3Bridge {
             CC_SLIDER => emit(ControlCmd::SetGrooveMasterVol { value: value as f32 / 127.0 }),
             CC_SHIFT => self.shift = press,
             CC_SELECT => self.select = press,
-            CC_PLAY if press => emit(ControlCmd::Play),
+            CC_PLAY if press => { if self.shift { emit(ControlCmd::ToggleArranger); } else { emit(ControlCmd::Play); } }
             CC_STOP if press => emit(ControlCmd::Stop),
             CC_REC if press => emit(ControlCmd::Record),
-            CC_SCENE if press => emit(ControlCmd::LaunchScene { scene: self.selected_scene }),
+            CC_SCENE if press => { if self.shift { emit(ControlCmd::PassScene { scene: self.selected_scene, repeats: 1 }); } else { emit(ControlCmd::LaunchScene { scene: self.selected_scene }); } }
             CC_PATTERN if press => {
                 if self.groove_active { self.groove_sub_mode = GrooveSubMode::Pad; }
                 else { self.mode = Mk3Mode::Session; }
@@ -234,7 +234,7 @@ impl Mk3Bridge {
             }
             CC_SOLO if press => emit(ControlCmd::ToggleSolo { track: TRACK_CURSOR }),
             CC_MUTE if press => emit(ControlCmd::ToggleMute { track: TRACK_CURSOR }),
-            CC_TAP if press => emit(ControlCmd::TapTempo),
+            CC_TAP if press => { if self.shift { emit(ControlCmd::AddMarker); } else { emit(ControlCmd::TapTempo); } },
             CC_VOLUME if press => {
                 if self.groove_active && self.groove_sub_mode == GrooveSubMode::Pad {
                     // Sub-modo Drum Cell Param (equivale al script v4.8)
@@ -248,8 +248,10 @@ impl Mk3Bridge {
                 }
             }
             CC_FIXED_VEL if press => self.fixed_vel = !self.fixed_vel,
-            CC_LEFT if press => { self.scene_bank = self.scene_bank.saturating_sub(1); emit(ControlCmd::SelectScene { delta: -1 }); }
-            CC_RIGHT if press => { self.scene_bank = (self.scene_bank + 1).min(1); emit(ControlCmd::SelectScene { delta: 1 }); }
+            CC_LEFT if press => { if self.shift { emit(ControlCmd::MarkerPrev); } else { self.scene_bank = self.scene_bank.saturating_sub(1); emit(ControlCmd::SelectScene { delta: -1 }); } }
+            CC_RIGHT if press => { if self.shift { emit(ControlCmd::MarkerNext); } else { self.scene_bank = (self.scene_bank + 1).min(1); emit(ControlCmd::SelectScene { delta: 1 }); } }
+            CC_MASCHINE if press => emit(ControlCmd::ToggleArranger),
+            CC_FOLLOW if press => { if self.shift { emit(ControlCmd::ToggleLoop); } },
             _ => {}
         }
     }

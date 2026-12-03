@@ -89,6 +89,32 @@ pub enum ControlCmd {
     SetFxReturnLevel { value: f32 },
     SetFxReturnTime { value: f32 },
     SetFxReturnTone { value: f32 },
+    // ── M8 Arranger / controladores (additive; mouse + MIDI) ──
+    /// Alternar Launcher ↔ Arranger. `app_mode` vive en UI; `shared.view_mode` refleja.
+    ToggleArranger,
+    ToggleLoop,
+    MarkerPrev,
+    MarkerNext,
+    JumpToMarker { index: u8 },
+    AddMarker,
+    RemoveMarker { index: u8 },
+    CursorLeft,
+    CursorRight,
+    CursorLeftBar,
+    CursorRightBar,
+    CursorHome,
+    SetSnap { snap: u8 },
+    SetArrangerTool { tool: u8 },
+    SetSourceMode { track: u8, mode: u8 },
+    PassScene { scene: u8, repeats: u8 },
+    ArrangerDuplicate,
+    ArrangerSplit,
+    ArrangerJoin,
+    ArrangerMute,
+    Undo,
+    Redo,
+    ZoomIn,
+    ZoomOut,
 }
 
 const OP_LAUNCH_CLIP: u32 = 1;
@@ -137,6 +163,8 @@ const OP_SET_FX_RETURN_MODE: u32 = 43;
 const OP_SET_FX_RETURN_LEVEL: u32 = 44;
 const OP_SET_FX_RETURN_TIME: u32 = 45;
 const OP_SET_FX_RETURN_TONE: u32 = 46;
+const OP_ARRANGER: u32 = 47;
+// M8 subcommands in `a` (5 bits); `b`/`val14` aux. Opcode remains 6-bit.
 
 #[inline] fn pack_unit(v: f32) -> u32 { (v.clamp(0.0, 1.0) * 16383.0).round() as u32 }
 #[inline] fn unpack_unit(v: u32) -> f32 { v as f32 / 16383.0 }
@@ -195,6 +223,31 @@ impl ControlCmd {
             ControlCmd::SetFxReturnLevel { value } => (OP_SET_FX_RETURN_LEVEL, 0, 0, pack_unit(value), false, false),
             ControlCmd::SetFxReturnTime { value } => (OP_SET_FX_RETURN_TIME, 0, 0, pack_unit(value), false, false),
             ControlCmd::SetFxReturnTone { value } => (OP_SET_FX_RETURN_TONE, 0, 0, pack_unit(value), false, false),
+            // M8 arranger: OP_ARRANGER + sub en `a`.
+            ControlCmd::ToggleArranger => (OP_ARRANGER, 0, 0, 0, false, false),
+            ControlCmd::ToggleLoop => (OP_ARRANGER, 1, 0, 0, false, false),
+            ControlCmd::MarkerPrev => (OP_ARRANGER, 2, 0, 0, false, false),
+            ControlCmd::MarkerNext => (OP_ARRANGER, 3, 0, 0, false, false),
+            ControlCmd::JumpToMarker { index } => (OP_ARRANGER, 4, index, 0, false, false),
+            ControlCmd::AddMarker => (OP_ARRANGER, 5, 0, 0, false, false),
+            ControlCmd::RemoveMarker { index } => (OP_ARRANGER, 6, index, 0, false, false),
+            ControlCmd::CursorLeft => (OP_ARRANGER, 7, 0, 0, false, false),
+            ControlCmd::CursorRight => (OP_ARRANGER, 8, 0, 0, false, false),
+            ControlCmd::CursorLeftBar => (OP_ARRANGER, 9, 0, 0, false, false),
+            ControlCmd::CursorRightBar => (OP_ARRANGER, 10, 0, 0, false, false),
+            ControlCmd::CursorHome => (OP_ARRANGER, 11, 0, 0, false, false),
+            ControlCmd::SetSnap { snap } => (OP_ARRANGER, 12, snap, 0, false, false),
+            ControlCmd::SetArrangerTool { tool } => (OP_ARRANGER, 13, tool, 0, false, false),
+            ControlCmd::SetSourceMode { track, mode } => (OP_ARRANGER, 14, mode, track as u32, false, false),
+            ControlCmd::PassScene { scene, repeats } => (OP_ARRANGER, 15, scene, repeats as u32, false, false),
+            ControlCmd::ArrangerDuplicate => (OP_ARRANGER, 16, 0, 0, false, false),
+            ControlCmd::ArrangerSplit => (OP_ARRANGER, 17, 0, 0, false, false),
+            ControlCmd::ArrangerJoin => (OP_ARRANGER, 18, 0, 0, false, false),
+            ControlCmd::ArrangerMute => (OP_ARRANGER, 19, 0, 0, false, false),
+            ControlCmd::Undo => (OP_ARRANGER, 20, 0, 0, false, false),
+            ControlCmd::Redo => (OP_ARRANGER, 21, 0, 0, false, false),
+            ControlCmd::ZoomIn => (OP_ARRANGER, 22, 0, 0, false, false),
+            ControlCmd::ZoomOut => (OP_ARRANGER, 23, 0, 0, false, false),
         };
         let a5 = if tc { 0 } else { a.min(31) } as u32;
         let b5 = if sc { 0 } else { b.min(31) } as u32;
@@ -257,6 +310,33 @@ impl ControlCmd {
             OP_SET_FX_RETURN_LEVEL => ControlCmd::SetFxReturnLevel { value: unpack_unit(v) },
             OP_SET_FX_RETURN_TIME => ControlCmd::SetFxReturnTime { value: unpack_unit(v) },
             OP_SET_FX_RETURN_TONE => ControlCmd::SetFxReturnTone { value: unpack_unit(v) },
+            OP_ARRANGER => match a {
+                0 => ControlCmd::ToggleArranger,
+                1 => ControlCmd::ToggleLoop,
+                2 => ControlCmd::MarkerPrev,
+                3 => ControlCmd::MarkerNext,
+                4 => ControlCmd::JumpToMarker { index: b },
+                5 => ControlCmd::AddMarker,
+                6 => ControlCmd::RemoveMarker { index: b },
+                7 => ControlCmd::CursorLeft,
+                8 => ControlCmd::CursorRight,
+                9 => ControlCmd::CursorLeftBar,
+                10 => ControlCmd::CursorRightBar,
+                11 => ControlCmd::CursorHome,
+                12 => ControlCmd::SetSnap { snap: b },
+                13 => ControlCmd::SetArrangerTool { tool: b },
+                14 => ControlCmd::SetSourceMode { track: (v & 0xFF) as u8, mode: b },
+                15 => ControlCmd::PassScene { scene: b, repeats: v as u8 },
+                16 => ControlCmd::ArrangerDuplicate,
+                17 => ControlCmd::ArrangerSplit,
+                18 => ControlCmd::ArrangerJoin,
+                19 => ControlCmd::ArrangerMute,
+                20 => ControlCmd::Undo,
+                21 => ControlCmd::Redo,
+                22 => ControlCmd::ZoomIn,
+                23 => ControlCmd::ZoomOut,
+                _ => return None,
+            },
             _ => return None,
         })
     }
@@ -419,5 +499,30 @@ mod create_clip_tests {
         let b = ControlCmd::LaunchClip { track: 3, scene: 5 }.encode();
         assert_ne!(a, b);
         assert_eq!(a >> 26, 36);
+    }
+
+    #[test]
+    fn m8_arranger_opcode47_roundtrip_y_no_choca() {
+        // M8 usa OP_ARRANGER=47 + subcomando; 6-bit opcode sigue siendo válido.
+        let cmds = [
+            ControlCmd::ToggleArranger,
+            ControlCmd::ToggleLoop,
+            ControlCmd::MarkerNext,
+            ControlCmd::JumpToMarker { index: 2 },
+            ControlCmd::CursorRightBar,
+            ControlCmd::SetSnap { snap: 4 },
+            ControlCmd::SetArrangerTool { tool: 2 },
+            ControlCmd::PassScene { scene: 3, repeats: 2 },
+            ControlCmd::SetSourceMode { track: 1, mode: 1 },
+            ControlCmd::Undo,
+            ControlCmd::Redo,
+            ControlCmd::ZoomIn,
+        ];
+        for cmd in cmds {
+            let raw = cmd.encode();
+            assert_eq!(raw >> 26, 47);
+            let back = ControlCmd::decode(raw).expect("M8 decode");
+            assert_eq!(back.encode(), raw);
+        }
     }
 }

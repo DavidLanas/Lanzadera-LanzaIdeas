@@ -99,6 +99,8 @@ pub struct SessionShared {
     pub rt: Arc<RtStore>,
     /// Transporte global actual en ticks enteros (PPQ=480), publicado por el hilo de audio para UI/arranger.
     pub transport_ticks: AtomicU64,
+    /// 0=Launcher 1=Arranger; UI sincroniza, controladores leen.
+    pub view_mode: AtomicU8,
     pub load_queue: Arc<Mutex<VecDeque<LoadRequest>>>,
     /// Comandos estructurales de remote controls/macros (no RT).
     pub remote_queue: Mutex<VecDeque<RemoteCmd>>,
@@ -238,6 +240,7 @@ impl SessionShared {
             midi_cc_bank: MidiCcBank::default(),
             rt: Arc::new(RtStore::new()),
             transport_ticks: AtomicU64::new(0),
+            view_mode: AtomicU8::new(0),
             load_queue: Arc::new(Mutex::new(VecDeque::new())),
             remote_queue: Mutex::new(VecDeque::new()),
             mod_queue: Mutex::new(VecDeque::new()),
@@ -419,12 +422,21 @@ impl SessionShared {
                     }
                 }
             }
+            if matches!(r, ControlCmd::ToggleArranger) {
+                let cur = self.view_mode.load(Ordering::Relaxed);
+                self.view_mode.store(if cur == 0 { 1 } else { 0 }, Ordering::Relaxed);
+            }
             s.apply_control(r);
             let tick = self.transport_ticks.load(Ordering::Relaxed);
             record_automation(s, r, tick);
             (r, updates)
         });
         for u in remote_updates { self.queue_plugin_param_by_id(u); }
+        // M8 PassScene no se resuelve dentro del reductor core; crea clips arranger aquí.
+        if let ControlCmd::PassScene { scene, repeats } = resolved {
+            let at_tick = self.state.lock().unwrap_or_else(|e| e.into_inner()).arrangement.view.cursor_tick;
+            let _ = self.pass_scene(scene as usize, at_tick, repeats as u32, None);
+        }
         if matches!(resolved,
             ControlCmd::LaunchClip { .. } | ControlCmd::StopClip { .. } |
             ControlCmd::LaunchScene { .. } | ControlCmd::StopAll)

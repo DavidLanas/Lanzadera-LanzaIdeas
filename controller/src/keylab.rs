@@ -421,6 +421,8 @@ impl KeyLabBridge {
                         h.plugin_gui_toggle.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
+                NOTE_LOOP | NOTE_ENC_CLICK => emit(ControlCmd::AddMarker),
+                NOTE_FFW => emit(ControlCmd::PassScene { scene: self.scene_bank, repeats: 1 }),
                 _ => {}
             }
             return;
@@ -430,13 +432,19 @@ impl KeyLabBridge {
             NOTE_REC => emit(ControlCmd::Record),
             NOTE_SAVE => emit(ControlCmd::ToggleMute { track: TRACK_CURSOR }),
             NOTE_METRO => emit(ControlCmd::ToggleMetronome),
-            // LOOP: para la pista seleccionada (el launcher no tiene
-            // loop de arranger, así que el botón queda libre).
-            NOTE_LOOP => emit(ControlCmd::StopClip { track: TRACK_CURSOR }),
+            // LOOP: en Arranger = loop region; en Launcher = parar pista seleccionada.
+            NOTE_LOOP => {
+                let arranger = self.host.as_ref().map(|h| h.view_mode.load(std::sync::atomic::Ordering::Relaxed) == 1).unwrap_or(false);
+                if arranger { emit(ControlCmd::ToggleLoop); }
+                else { emit(ControlCmd::StopClip { track: TRACK_CURSOR }); }
+            }
+            NOTE_ENC_CLICK => emit(ControlCmd::AddMarker),
             // ◄►: en modo Device cambian página de macros; en otros modos conservan comportamiento.
             NOTE_ENC_LEFT | NOTE_ENC_RIGHT => {
                 let d: i16 = if note == NOTE_ENC_RIGHT { 1 } else { -1 };
-                if matches!(self.pads_bank, PadsBank::Scenes | PadsBank::Clips) {
+                let arranger = self.host.as_ref().map(|h| h.view_mode.load(std::sync::atomic::Ordering::Relaxed) == 1).unwrap_or(false);
+                if arranger { emit(if d < 0 { ControlCmd::CursorLeft } else { ControlCmd::CursorRight }); }
+                else if matches!(self.pads_bank, PadsBank::Scenes | PadsBank::Clips) {
                     let max_bank = ((lanzadera_core::MAX_SCENES - 1) / 8 * 8) as i16;
                     let next = (self.scene_bank as i16 + d * 8).clamp(0, max_bank) as u8;
                     if next != self.scene_bank {
@@ -459,12 +467,17 @@ impl KeyLabBridge {
                         );
                     }
                 } else {
-                    // Modo Device: las flechas cambian página de macros, no pista.
                     emit(ControlCmd::RemotePageDelta { delta: d as i8 });
                 }
             }
-            NOTE_RWD => emit(ControlCmd::SelectScene { delta: -1 }),
-            NOTE_FFW => emit(ControlCmd::SelectScene { delta: 1 }),
+            NOTE_RWD => {
+                let arranger = self.host.as_ref().map(|h| h.view_mode.load(std::sync::atomic::Ordering::Relaxed) == 1).unwrap_or(false);
+                if arranger { emit(ControlCmd::CursorLeftBar); } else { emit(ControlCmd::SelectScene { delta: -1 }); }
+            }
+            NOTE_FFW => {
+                let arranger = self.host.as_ref().map(|h| h.view_mode.load(std::sync::atomic::Ordering::Relaxed) == 1).unwrap_or(false);
+                if arranger { emit(ControlCmd::CursorRightBar); } else { emit(ControlCmd::SelectScene { delta: 1 }); }
+            }
             _ => {} // LOOP/PUNCH/UNDO/ENC_CLICK: pendientes de comandos (Fase A2)
         }
     }
