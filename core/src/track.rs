@@ -7,7 +7,7 @@ use crate::remote::DeviceRemoteControls;
 use crate::modulation::ModPatch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TrackKind { Instrument, Audio, Return, Master }
+pub enum TrackKind { Instrument, Audio, Group, Return, Master }
 
 /// Rol de un plugin según lo que declara (CLAP `features`, VST3 `sub_categories`).
 /// `Unknown` = no se pudo saber sin cargarlo; el browser lo muestra en todas las listas.
@@ -128,6 +128,34 @@ pub struct Track {
     /// Canal de entrada (0-based) que alimenta esta pista: 0 = Entrada 1.
     #[serde(default)]
     pub input_channel: u8,
+    // ── Arranger (formato v4; serde default = proyectos antiguos) ──
+    /// Identidad estable de pista para clips de arranger/routing, independiente del índice.
+    #[serde(default)]
+    pub id: u64,
+    /// Altura de la pista en el arranger (px). 0 = usar global.
+    #[serde(default)]
+    pub height: f32,
+    /// Pista plegada en el arranger.
+    #[serde(default)]
+    pub folded: bool,
+    /// Grupo al que pertenece (carpeta) o bus `TrackKind::Group` destino. None = sin grupo.
+    #[serde(default)]
+    pub group_id: Option<u64>,
+    /// Quién manda en esta pista: launcher o arranger.
+    #[serde(default)]
+    pub source_mode: crate::arrangement::TrackSourceMode,
+    /// Automatización de timeline por pista.
+    #[serde(default)]
+    pub automation: Vec<crate::arrangement::AutomationLane>,
+    /// Configuración de grabación en arranger por pista.
+    #[serde(default)]
+    pub record: crate::arrangement::TrackRecordSettings,
+    /// Offset de latencia de entrada en samples (compensación; negativo = mover antes).
+    #[serde(default)]
+    pub latency_offset_samples: i32,
+    /// Routing de salida a pista `Group` (None = master/return por defecto). Implementación M7.
+    #[serde(default)]
+    pub output: Option<u64>,
 }
 
 fn def_hpf_hz() -> f32 { 20.0 }
@@ -174,6 +202,15 @@ impl Default for Track {
             modulation: ModPatch::default(),
             mono: false,
             input_channel: 0,
+            id: 0,
+            height: 0.0,
+            folded: false,
+            group_id: None,
+            source_mode: crate::arrangement::TrackSourceMode::Launcher,
+            automation: Vec::new(),
+            record: crate::arrangement::TrackRecordSettings::default(),
+            latency_offset_samples: 0,
+            output: None,
         }
     }
 }

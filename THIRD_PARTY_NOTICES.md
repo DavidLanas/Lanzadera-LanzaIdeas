@@ -1,0 +1,29 @@
+# Third-party notices & credits
+
+Lanzadera es AGPL-3.0-or-later. Este documento registra **ideas, patrones y
+inspiración** tomados de proyectos open source. Salvo que se indique lo
+contrario, **no se copia código**: implementaciones son limpias.
+
+## Referencia de diseño (sin código copiado)
+
+- **SoundCraft** — https://github.com/storytold/soundcraft — Apache-2.0.
+  Conceptos: comandos tipados, mixer, automation curves, offline render.
+  Si se adapta código Apache-2.0, conservar copyright + NOTICE y indicar modificaciones.
+- **magda-core** — https://github.com/Conceptual-Machines/magda-core — GPL-3.0-or-later.
+  Conceptos: session→arrangement capture, clip placement. Solo referencia.
+- **vibez** — https://github.com/alexanderwanyoike/vibez — GPL-3.0.
+  Conceptos: geometría de clip, loop/offset, fades. Solo referencia.
+- **Lemon Studio** — https://github.com/ItsAlphaNeon/Lemon-Studio — GPL-3.0.
+  Conceptos de arranger/UI. No se copia código; **no** es MIT.
+- **deadlina (LINA)** — https://github.com/hogib/deadlina (antes hogib/LINA) — GPL-3.0-or-later.
+  Docs de diseño; tiempo musical entero; automation. Solo referencia.
+- **Tracktion Engine** — https://github.com/Tracktion/tracktion_engine — GPL / comercial.
+  Referencia conceptual; sin código.
+- **hikaru-openlive** — URL listada no disponible (404). No se analiza.
+- **Bitwig / Zrythm** — inspiración de ergonomía; sin clonar UI literal ni assets.
+
+## Componentes de terceros ya incluidos
+
+Ver `README.md` (sección Componentes de terceros) y `vendor/vst3-host`.
+- `vendor/vst3-host` — propia licencia.
+- Symphonia (MPL-2.0), egui/eframe, cpal, midir, arc_swap, hound, ringbuf — permisivas.

@@ -363,6 +363,8 @@ pub struct ClipClipboard {
 
 pub struct SessionView {
     pub windows: WindowState,
+    /// Modo de pantalla: Launcher (floating windows) o Arranger (timeline docked).
+    pub app_mode: crate::arranger::AppMode,
     pub groove_tab: GrooveScreenTab,
     pub groove_detail_tab: GrooveDetailTab,
     pub groove_main_focus: GrooveMainFocus,
@@ -502,6 +504,7 @@ impl Default for SessionView {
         let cfg = lanzadera_core::config::get();
         SessionView {
             windows: WindowState::default(),
+            app_mode: crate::arranger::AppMode::Launcher,
             groove_tab: GrooveScreenTab::default(),
             groove_detail_tab: GrooveDetailTab::default(),
             groove_main_focus: GrooveMainFocus::default(),
@@ -808,6 +811,11 @@ impl SessionView {
         }
 
         self.top_bar(ctx, shared, audio_on);
+
+        if self.app_mode == crate::arranger::AppMode::Arranger {
+            crate::arranger::render(ctx, shared, self);
+            return;
+        }
 
         // Publicar visibilidad de ventanas para los LEDs del MK3 (GROUP/AUTO/LOCK/NOTE REPEAT)
         let wf = (self.windows.clip_launch_visible as u8)
@@ -1831,6 +1839,14 @@ impl SessionView {
                 ui.label(egui::RichText::new("LANZADERA")
                     .size(14.0).strong().color(T.accent_gold));
                 ui.add_space(6.0);
+                // Modo Launcher ↔ Arranger
+                let arranger = self.app_mode == crate::arranger::AppMode::Arranger;
+                let mode_label = if arranger { "Arranger" } else { "Launcher" };
+                if ui.add(egui::Button::new(egui::RichText::new(mode_label).size(12.0).strong())
+                    .fill(if arranger { T.accent_gold.gamma_multiply(0.35) } else { T.panel_raised })
+                    .min_size(vec2(72.0, 24.0))).clicked() {
+                    self.app_mode = if arranger { crate::arranger::AppMode::Launcher } else { crate::arranger::AppMode::Arranger };
+                }
                 ui.separator();
 
                 // ── Transporte compacto (estilo Bitwig / Ableton) ──

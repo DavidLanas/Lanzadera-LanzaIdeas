@@ -44,7 +44,7 @@ fn default_fx_return_tone() -> f32 { 0.5 }
 
 /// Versión del formato del archivo de proyecto. Súbela cuando cambie la estructura de
 /// forma incompatible y añade el paso de migración en `SessionState::migrate`.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 
 /// Preset de Groove Machine guardado dentro del proyecto (.lanzadera).
 /// `json` es el estado completo serializado por GrooveModel::to_json().
@@ -208,7 +208,16 @@ pub struct SessionState {
     /// detectar «grabación nueva sin haber parado la anterior».
     #[serde(skip)]
     pub rec_seq: u32,
+    // ── Arranger (formato v4; serde default = proyectos antiguos) ──
+    /// Arranger / timeline completo (clips, sources, marcadores, automatización, vista).
+    #[serde(default)]
+    pub arrangement: crate::arrangement::Arrangement,
+    /// Siguiente id estable para pistas.
+    #[serde(default = "default_next_track_id")]
+    pub next_track_id: u64,
 }
+
+fn default_next_track_id() -> u64 { 1 }
 
 impl Default for SessionState {
     fn default() -> Self {
@@ -221,6 +230,7 @@ impl Default for SessionState {
                 name: format!("Pista {}", i + 1),
                 color: PALETTE[i % 8],
                 kind: TrackKind::Instrument,
+                id: i as u64 + 1,
                 ..Default::default()
             }).collect(),
             scenes: (0..8).map(|i| Scene { name: format!("Escena {}", i + 1), ..Default::default() }).collect(),
@@ -266,6 +276,8 @@ impl Default for SessionState {
             window_layout: WindowLayoutState::default(),
             overdub: false,
             rec_seq: 0,
+            arrangement: crate::arrangement::Arrangement::default(),
+            next_track_id: 9,
         };
         st.sync_remote_controls();
         st
@@ -681,8 +693,10 @@ impl SessionState {
 
 // Límite duro del modelo (el banco POD del audio es de tamaño fijo).
 impl SessionState {
-    pub fn push_track(&mut self, t: Track) -> bool {
+    pub fn push_track(&mut self, mut t: Track) -> bool {
         if self.tracks.len() >= MAX_TRACKS { return false; }
+        if t.id == 0 { t.id = self.next_track_id.max(1); }
+        if t.id >= self.next_track_id { self.next_track_id = t.id.saturating_add(1); }
         self.tracks.push(t); true
     }
     pub fn push_scene(&mut self, s: Scene) -> bool {
@@ -709,6 +723,28 @@ impl SessionState {
             other => other,
         };
         true
+    }
+
+    /// Insertar tiempo en el arranger: desplaza clips, marcadores, loop y automatización de timeline.
+    /// No toca el launcher (clips en escenas).
+    pub fn insert_time(&mut self, at_tick: u64, len_tick: u64) {
+        self.arrangement.insert_time(at_tick, len_tick);
+        for tr in &mut self.tracks {
+            for lane in &mut tr.automation {
+                for p in &mut lane.points { if p.tick >= at_tick { p.tick = p.tick.saturating_add(len_tick); } }
+            }
+        }
+    }
+
+    pub fn delete_time(&mut self, at_tick: u64, len_tick: u64) {
+        self.arrangement.delete_time(at_tick, len_tick);
+        let end = at_tick.saturating_add(len_tick);
+        for tr in &mut self.tracks {
+            for lane in &mut tr.automation {
+                lane.points.retain(|p| !(p.tick >= at_tick && p.tick < end));
+                for p in &mut lane.points { if p.tick >= end { p.tick -= len_tick; } }
+            }
+        }
     }
 
     pub fn set_clip(&mut self, t: usize, s: usize, c: Clip) {

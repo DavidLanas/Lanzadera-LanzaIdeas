@@ -48,6 +48,20 @@ impl SessionState {
         self.fx_return_level = self.fx_return_level.clamp(0.0, 1.0);
         self.fx_return_time = self.fx_return_time.clamp(0.0, 1.0);
         self.fx_return_tone = self.fx_return_tone.clamp(0.0, 1.0);
+        // ── Arranger v4: ids estables de pista; arrangement vacío por defecto. ──
+        let mut next_track_id = self.next_track_id.max(1);
+        for tr in &mut self.tracks {
+            if tr.id == 0 {
+                tr.id = next_track_id;
+                next_track_id = next_track_id.saturating_add(1);
+            } else {
+                next_track_id = next_track_id.max(tr.id.saturating_add(1));
+            }
+            if tr.height < 0.0 { tr.height = 0.0; }
+        }
+        self.next_track_id = next_track_id;
+        if self.arrangement.next_id == 0 { self.arrangement.next_id = 1; }
+        self.arrangement.normalize();
         self.format_version = FORMAT_VERSION;
         self.sync_remote_controls();
         Ok(())
@@ -126,5 +140,27 @@ mod tests {
         assert_eq!(s.fx_return_mode, crate::session::FX_RETURN_REVERB);
         assert!(s.fx_return_level > 0.0);
         assert_eq!(s.format_version, FORMAT_VERSION);
+    }
+
+    #[test]
+    fn migra_v3_a_v4_arranger_vacio_y_ids_estables() {
+        let mut v = default_json_value();
+        v["format_version"] = serde_json::json!(3);
+        if let Some(obj) = v.as_object_mut() { obj.remove("arrangement"); obj.remove("next_track_id"); }
+        if let Some(tracks) = v["tracks"].as_array_mut() {
+            for tr in tracks {
+                if let Some(o) = tr.as_object_mut() {
+                    o.remove("id"); o.remove("height"); o.remove("folded"); o.remove("group_id");
+                    o.remove("source_mode"); o.remove("automation"); o.remove("record");
+                    o.remove("latency_offset_samples"); o.remove("output");
+                }
+            }
+        }
+        let s = SessionState::from_json(&v.to_string()).unwrap();
+        assert_eq!(s.format_version, FORMAT_VERSION);
+        assert!(s.arrangement.clips.is_empty());
+        assert!(s.arrangement.sources.is_empty());
+        assert!(s.tracks.iter().all(|t| t.id != 0));
+        assert!(s.next_track_id > s.tracks.iter().map(|t| t.id).max().unwrap_or(0));
     }
 }

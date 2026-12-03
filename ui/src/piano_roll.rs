@@ -12,8 +12,9 @@
 //!  * Menú contextual con clic derecho (eliminar, seleccionar octava).
 //!
 //! # Atribución
-//! Lógica de rubber-band y seguimiento de playhead basada en patrones
-//! documentados en Lemon Studio (MIT) y nxtakt (Rust, MIT).
+//! Conceptos de rubber-band y seguimiento de playhead inspirados en patrones
+//! públicos de Lemon Studio (GPL-3.0) y nxtakt (MIT); implementación limpia,
+//! sin código copiado. Lemon Studio hoy es GPL-3.0, no MIT.
 //! El cálculo de posición de teclas negras sigue el estándar de piano físico.
 
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Rect, Rounding, Sense, Stroke};

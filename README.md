@@ -154,3 +154,5 @@ under the same license.
 - `vendor/vst3-host` — ver su propia licencia.
 - Symphonia (MPL-2.0), egui/eframe, cpal, midir, arc_swap, hound, ringbuf —
   licencias permisivas compatibles con AGPLv3.
+- Créditos de inspiración de diseño y referencia open source: ver
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). No se copia código GPL/AGPL.

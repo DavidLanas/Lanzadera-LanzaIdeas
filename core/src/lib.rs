@@ -6,6 +6,8 @@
 
 pub mod clip;
 pub mod track;
+pub mod arrangement;
+pub mod edit;
 pub mod scene;
 pub mod b64;
 pub mod config;
@@ -20,6 +22,7 @@ pub mod json;
 
 pub use clip::{Clip, ClipState, FollowAction, LaunchMode, MidiNote, Quantize};
 pub use track::{PluginKind, PluginSlot, Track, TrackKind};
+pub use arrangement::{ArrangeClip, Arrangement, ArrangerTool, ArrangerViewState, AutomationLane, AutomationMode, AutomationTarget, ClipSource, ClipSourceKind, DockTab, Fade, GridSettings, LoopRegion, Marker, Snap, TimeSignature, TrackSourceMode, ARRANGER_MAX_CLIPS};
 pub use scene::Scene;
 pub use session::{fx_return_label, SessionState, FORMAT_VERSION, FX_RETURN_CHORUS, FX_RETURN_DELAY, FX_RETURN_DRIVE, FX_RETURN_OFF, FX_RETURN_REVERB};
 pub use audio_state::{ClipAudioRef, ClipMeta, SessionAudio, TrackAudio};

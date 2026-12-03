@@ -6,6 +6,7 @@ pub mod widgets;
 pub mod piano_roll;
 pub mod eq_view;
 pub mod view;
+pub mod arranger;
 
 pub use view::SessionView;
 pub use piano_roll::PianoRoll;

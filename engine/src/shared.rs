@@ -74,6 +74,8 @@ pub struct SessionShared {
     /// audio sin locks. Alimenta las fuentes de modulación `Midi`.
     pub midi_cc_bank: MidiCcBank,
     pub rt: Arc<RtStore>,
+    /// Transporte global actual en ticks enteros (PPQ=480), publicado por el hilo de audio para UI/arranger.
+    pub transport_ticks: AtomicU64,
     pub load_queue: Arc<Mutex<VecDeque<LoadRequest>>>,
     /// Comandos estructurales de remote controls/macros (no RT).
     pub remote_queue: Mutex<VecDeque<RemoteCmd>>,
@@ -211,6 +213,7 @@ impl SessionShared {
             rec_rx: RecRing::new(),
             midi_cc_bank: MidiCcBank::default(),
             rt: Arc::new(RtStore::new()),
+            transport_ticks: AtomicU64::new(0),
             load_queue: Arc::new(Mutex::new(VecDeque::new())),
             remote_queue: Mutex::new(VecDeque::new()),
             mod_queue: Mutex::new(VecDeque::new()),
@@ -875,6 +878,7 @@ impl SessionShared {
         let mut out = s.clone();
         out.format_version = lanzadera_core::FORMAT_VERSION;
         let mut moved: Vec<(usize, usize, String)> = Vec::new();
+        let mut moved_arr: Vec<(usize, String)> = Vec::new();
         if final_save {
             for (t, tr) in out.tracks.iter_mut().enumerate() {
                 for (sc, slot) in tr.clips.iter_mut().enumerate() {
@@ -904,6 +908,25 @@ impl SessionShared {
                     moved.push((t, sc, dest.to_string_lossy().into_owned()));
                 }
             }
+            // Arranger ClipSource::Audio: copiar y relativizar como el launcher.
+            for (idx, src_clip) in out.arrangement.sources.iter_mut().enumerate() {
+                let lanzadera_core::ClipSourceKind::Audio { path, .. } = &mut src_clip.kind else { continue; };
+                let p = path.clone();
+                let src_path = std::path::PathBuf::from(&p);
+                let src_abs = if src_path.is_absolute() { src_path } else { dir.join(&src_path) };
+                if src_abs.starts_with(&audio_dir) {
+                    if let Ok(rel) = src_abs.strip_prefix(&dir) { *path = rel.to_string_lossy().into_owned(); }
+                    continue;
+                }
+                if !src_abs.is_file() { eprintln!("[proyecto] audio arranger no encontrado, se guarda la ruta tal cual: {}", p); continue; }
+                std::fs::create_dir_all(&audio_dir).map_err(|e| format!("No se pudo crear {}: {}", audio_dir.display(), e))?;
+                let base = src_abs.file_name().and_then(|n| n.to_str()).unwrap_or("audio.wav");
+                let dest_name = format!("arr{}_{}", src_clip.id, base);
+                let dest = audio_dir.join(&dest_name);
+                std::fs::copy(&src_abs, &dest).map_err(|e| format!("No se pudo copiar {}: {}", src_abs.display(), e))?;
+                *path = format!("{}/{}", audio_dir_name, dest_name);
+                moved_arr.push((idx, dest.to_string_lossy().into_owned()));
+            }
         }
 
         let json = out.to_json();
@@ -921,6 +944,11 @@ impl SessionShared {
             for (t, sc, p) in moved {
                 if let Some(Some(c)) = s.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(sc)) {
                     c.audio_path = Some(p);
+                }
+            }
+            for (idx, p) in moved_arr {
+                if let Some(src) = s.arrangement.sources.get_mut(idx) {
+                    if let lanzadera_core::ClipSourceKind::Audio { path, .. } = &mut src.kind { *path = p; }
                 }
             }
             Ok(())
@@ -947,6 +975,8 @@ impl SessionShared {
         s.groove_sel_pad = 0;
         s.groove_event_mode = false;
         s.window_layout = Default::default();
+        // Vista/zoom del arranger se guarda pero no marca dirty.
+        s.arrangement.view = Default::default();
         for tr in s.tracks.iter_mut() {
             for slot in tr.clips.iter_mut() {
                 if let Some(c) = slot { c.state = ClipState::Empty; }

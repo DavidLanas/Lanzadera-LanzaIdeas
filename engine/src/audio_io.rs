@@ -769,6 +769,7 @@ impl Renderer {
         // Modulación: evalúa fuentes y calcula destinos de mezcla/Groove.
         // Todo desde el snapshot POD; ni un lock ni una asignación en RT.
         let global_ticks = self.engine.global_ticks() as u32;
+        shared.transport_ticks.store(self.engine.global_ticks(), std::sync::atomic::Ordering::Relaxed);
         self.mod_rt.eval_block_with_cc(
             &audio, frames, self.sample_rate as f32, global_ticks,
             Some(&shared.midi_cc_bank),
