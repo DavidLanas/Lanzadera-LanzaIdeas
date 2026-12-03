@@ -898,6 +898,13 @@ impl Renderer {
                         for i in 0..self.midi_out.len { let m = self.midi_out.msgs[i]; self.note(t, 0, m); }
                     }
                 } else { self.synth.all_off(t as u8); }
+                // Reset también sin STOP_ALL: sustain no puede dejar notas pegadas en Arranger.
+                self.synth.all_off(t as u8);
+                self.mod_rt.all_off(t);
+                self.sustain_down[t] = false;
+                self.sustained[t] = [false; 128];
+                #[cfg(feature = "clap")]
+                if self.has_plugin(t) { self.pev[t].midi3(0, 0xB0, 123, 0); }
             }
             // Pausa (⏸) NO resetea el reloj: al volver a Play retoma en el
             // mismo compás, alineado al ciclo de Groove. Solo el stop global

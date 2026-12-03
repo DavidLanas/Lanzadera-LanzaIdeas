@@ -254,33 +254,34 @@ fn schedule_midi(
                 .saturating_add(n_start64.saturating_sub(content_off));
             let off = on.saturating_add(n_dur64);
             let on_off = off.min(clip_end);
-            // Nota on dentro del clip y bloque
-            if on < clip_end && on >= clip_start && on_off > on {
-                if on >= block_start && on < block_end {
-                    let offset = frame_offset(on, block_start_tick, spt);
-                    out.push(ClipEvent::NoteOn {
-                        track: clip.track_index,
-                        note: n.note,
-                        vel: n.vel.max(1).min(127),
-                        channel: n.channel.min(15),
-                        offset,
-                        gain: n.gain * gain_linear(clip.gain_db),
-                        pan: n.pan,
-                        pitch_cents: n.pitch_cents,
-                        timbre: n.timbre,
-                        pressure: n.pressure,
-                    });
-                }
-                if on_off >= block_start && on_off < block_end && on_off > block_start {
-                    let offset = frame_offset(on_off, block_start_tick, spt);
-                    out.push(ClipEvent::NoteOff {
-                        track: clip.track_index,
-                        note: n.note,
-                        channel: n.channel.min(15),
-                        offset,
-                        release_vel: n.release_vel,
-                    });
-                }
+            let note_on_inside = on < clip_end && on >= clip_start && on_off > on;
+            // Nota on dentro del clip y bloque.
+            if note_on_inside && on >= block_start && on < block_end {
+                let offset = frame_offset(on, block_start_tick, spt);
+                out.push(ClipEvent::NoteOn {
+                    track: clip.track_index,
+                    note: n.note,
+                    vel: n.vel.max(1).min(127),
+                    channel: n.channel.min(15),
+                    offset,
+                    gain: n.gain * gain_linear(clip.gain_db),
+                    pan: n.pan,
+                    pitch_cents: n.pitch_cents,
+                    timbre: n.timbre,
+                    pressure: n.pressure,
+                });
+            }
+            // NOTE-OFF independiente y en `block_start`/`block_end`/`clip_end`: nunca notas pegadas.
+            // `on_off == block_start` se emite offset 0; `on_off == block_end` se emite offset final.
+            if on_off > on && on_off >= block_start && on_off <= block_end {
+                let offset = frame_offset(on_off, block_start_tick, spt);
+                out.push(ClipEvent::NoteOff {
+                    track: clip.track_index,
+                    note: n.note,
+                    channel: n.channel.min(15),
+                    offset,
+                    release_vel: n.release_vel,
+                });
             }
         }
     }
