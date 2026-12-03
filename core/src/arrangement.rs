@@ -537,6 +537,22 @@ impl Default for ArrangerViewState {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ArrangerRecordState {
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub start_tick: u64,
+    #[serde(default)]
+    pub punch_in_tick: Option<u64>,
+    #[serde(default)]
+    pub punch_out_tick: Option<u64>,
+    #[serde(default)]
+    pub next_take: u32,
+    #[serde(default)]
+    pub count_in_remaining_bars: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ArrangerRecordSettings {
     #[serde(default)]
@@ -581,6 +597,8 @@ pub struct Arrangement {
     pub meter_map: MeterMap,
     #[serde(default)]
     pub record: ArrangerRecordSettings,
+    #[serde(default)]
+    pub record_state: ArrangerRecordState,
     #[serde(default)]
     pub view: ArrangerViewState,
     #[serde(default = "default_next_id")]

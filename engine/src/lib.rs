@@ -7,6 +7,7 @@ pub mod midi_ctl;
 pub mod state_ctl;
 pub mod clip_engine;
 pub mod arrange_engine;
+pub mod arrange_rec;
 pub mod rt;
 pub mod loader;
 pub mod midi_file;

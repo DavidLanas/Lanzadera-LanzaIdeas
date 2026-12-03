@@ -576,6 +576,31 @@ impl SessionState {
             ControlCmd::Play => self.playing = true,
             ControlCmd::Stop => self.playing = false,
             ControlCmd::Record => {
+                // ── M6 grabación en arranger ──
+                let arranger_armed = self.tracks.iter().any(|t| t.arm && t.source_mode == crate::arrangement::TrackSourceMode::Arranger);
+                if arranger_armed || self.arrangement.record_state.active {
+                    self.recording = !self.recording;
+                    self.arrangement.record_state.active = self.recording;
+                    if self.recording {
+                        self.playing = true;
+                        self.rec_seq = self.rec_seq.wrapping_add(1);
+                        let at = self.arrangement.view.cursor_tick;
+                        self.arrangement.record_state.start_tick = at;
+                        self.arrangement.record_state.count_in_remaining_bars = self.arrangement.record.count_in_bars;
+                        if self.arrangement.record.metronome { self.metronome = true; }
+                        if self.arrangement.record.punch_enabled {
+                            let lr = self.arrangement.loop_region;
+                            self.arrangement.record_state.punch_in_tick = Some(lr.start_tick);
+                            self.arrangement.record_state.punch_out_tick = Some(lr.end_tick);
+                        } else { self.arrangement.record_state.punch_in_tick = None; self.arrangement.record_state.punch_out_tick = None; }
+                        if self.arrangement.record.loop_takes { self.arrangement.record_state.next_take = self.arrangement.record_state.next_take.saturating_add(1); }
+                    } else { self.arrangement.record_state.count_in_remaining_bars = 0; }
+                    // No caemos al launcher si manda el arranger.
+                    if self.tracks.iter().filter(|t| t.arm && t.source_mode == crate::arrangement::TrackSourceMode::Arranger).count() > 0
+                        && !self.tracks.iter().any(|t| t.arm && t.source_mode == crate::arrangement::TrackSourceMode::Launcher) {
+                        return;
+                    }
+                }
                 // Arm obligatorio para ARMAR la grabacion; desarmar siempre se
                 // permite. Conducta de Session View: Rec solo actua si la pista
                 // destino esta armada. Referencia de comportamiento: SceneStack

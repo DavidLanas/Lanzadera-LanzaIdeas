@@ -253,6 +253,15 @@ impl eframe::App for LanzaderaApp {
             }
         }
         for ((t, s), notes) in groups {
+            // M6 grabación en arranger.
+            let is_arranger = {
+                let st = self.shared.state.lock().unwrap();
+                st.tracks.get(t).map(|tr| tr.source_mode == lanzadera_core::TrackSourceMode::Arranger).unwrap_or(false)
+            };
+            if is_arranger {
+                lanzadera_engine::arrange_rec::apply_arranger_recording(&self.shared, t, notes);
+                continue;
+            }
             let count = notes.len();
             let (tmin, tmax) = notes.iter().fold((u32::MAX, 0u32), |(a, b), n| (a.min(n.tick_start), b.max(n.tick_start + n.tick_dur.max(1))));
             let loop_bars = {
