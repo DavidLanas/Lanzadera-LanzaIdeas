@@ -82,7 +82,7 @@ pub struct Track {
     /// Usado al armar la pista para grabar loops de instrumentos analógicos.
     #[serde(default)]
     pub input_device: Option<String>,
-    /// Ruta del plugin CLAP de la pista (Fase 3B). None = sinte interno.
+    /// Ruta del plugin CLAP de la pista (Fase 3B). None = pista sin instrumento.
     #[serde(default)]
     pub plugin_path: Option<String>,
     /// ID concreto del plugin dentro del bundle .clap (Fase 3E).

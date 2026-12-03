@@ -111,6 +111,13 @@ fn install_fonts(ctx: &egui::Context) {
             "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
             "/usr/share/fonts/inter/Inter-Bold.otf",
         ]),
+        // DejaVu cubre flechas, formas geométricas y signos (✕ ✂ ▸ ★ …) que
+        // Inter no trae; sin él, egui pinta un "?" en su lugar.
+        ("dejavu_sans", &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        ]),
     ];
     let mut loaded_regular = false;
     let mut loaded_semibold = false;
@@ -121,13 +128,29 @@ fn install_fonts(ctx: &egui::Context) {
             if *name == "inter_semibold" || *name == "inter_bold" { loaded_semibold = true; }
         }
     }
+    let has_dejavu = fonts.font_data.contains_key("dejavu_sans");
     if loaded_regular {
         fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "inter_regular".to_owned());
     }
     if loaded_semibold {
         let bold_name = if fonts.font_data.contains_key("inter_bold") { "inter_bold" } else { "inter_semibold" };
-        fonts.families.insert(egui::FontFamily::Name("semibold".into()), vec![bold_name.to_owned(), "inter_regular".to_owned()]);
+        let mut familia = vec![
+            bold_name.to_owned(),
+            "inter_regular".to_owned(),
+            "Ubuntu-Light".to_owned(),
+            "NotoEmoji-Regular".to_owned(),
+            "emoji-icon-font".to_owned(),
+        ];
+        if has_dejavu { familia.push("dejavu_sans".to_owned()); }
+        fonts.families.insert(egui::FontFamily::Name("semibold".into()), familia);
         fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "inter_regular".to_owned());
+    }
+    if has_dejavu {
+        // Al final: los emojis siguen usando las fuentes de egui y el resto de
+        // signos caen en DejaVu en vez de convertirse en tofu.
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push("dejavu_sans".to_owned());
+        }
     }
     ctx.set_fonts(fonts);
 }

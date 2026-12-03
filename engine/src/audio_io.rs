@@ -407,6 +407,8 @@ struct Renderer {
     rec_origin_ticks: u64,
     /// Pista donde se está grabando MIDI libre (overdub OFF); se finaliza en la UI al soltar Rec.
     rec_free_midi: Option<(usize, usize)>,
+    /// Grabador de la mezcla final (REC global) a WAV estéreo.
+    master_rec: Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>>,
     /// Último global_ticks visto: si retrocede (escena relanzada en play), Groove se reinicia.
     last_global_ticks: u64,
     channels: usize,
@@ -643,10 +645,8 @@ impl Renderer {
             }
             return;
         }
-        match msg {
-            MidiMsg::On { note, vel, ch, gain, pan, pitch_cents, timbre, pressure } => self.synth.note_on_ex(t as u8, note, vel, ch, gain, pan, pitch_cents, timbre, pressure),
-            MidiMsg::Off { note, .. } => self.synth.note_off(t as u8, note),
-        }
+        // Sin plugin de instrumento no hay voz: las pistas nuevas quedan vacías
+        // (antes sonaba un sinte interno de desarrollo).
     }
 
     /// Tick relativo al origen de la grabación (o al playhead del clip activo).
@@ -1089,7 +1089,8 @@ impl Renderer {
                     let Some(cmd) = ControlCmd::decode(raw) else { continue };
                     match cmd {
                         ControlCmd::LiveNoteOn { track, note, vel } => {
-                            let t = (track as usize).min(n - 1);
+                            let t = track as usize;
+                            if t >= n { continue; } // sin pista armada: silencio
                             // Si la nota estaba retenida por el pedal, se re-ataca limpia.
                             self.sustained[t][(note & 0x7F) as usize] = false;
                             self.note(t, f as u32, MidiMsg::On { note, vel, ch: 0, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0 });
@@ -1104,7 +1105,8 @@ impl Renderer {
                             }
                         }
                         ControlCmd::LiveNoteOff { track, note } => {
-                            let t = (track as usize).min(n - 1);
+                            let t = track as usize;
+                            if t >= n { continue; } // sin pista armada: silencio
                             // Sinte interno con el pedal pisado: el note-off queda
                             // retenido hasta soltarlo. Los plugins reciben el CC 64 y
                             // aplican su propio sustain, así que ahí el off va directo.
@@ -1127,7 +1129,8 @@ impl Renderer {
                             }
                         }
                         ControlCmd::LiveSustain { track, value } => {
-                            let t = (track as usize).min(n - 1);
+                            let t = track as usize;
+                            if t >= n { continue; }
                             let down = value >= 64;
                             let was_down = self.sustain_down[t];
                             // El estado del pedal se sigue también con plugin: la
@@ -1153,7 +1156,8 @@ impl Renderer {
                             }
                         }
                         ControlCmd::LivePitchBend { track, value } => {
-                            let t = (track as usize).min(n - 1);
+                            let t = track as usize;
+                            if t >= n { continue; }
                             if self.has_plugin(t) {
                                 #[cfg(feature = "clap")]
                                 self.pev[t].midi3(f as u32, 0xE0,
@@ -1163,7 +1167,8 @@ impl Renderer {
                             }
                         }
                         ControlCmd::LiveModWheel { track, value } => {
-                            let t = (track as usize).min(n - 1);
+                            let t = track as usize;
+                            if t >= n { continue; }
                             if self.has_plugin(t) {
                                 #[cfg(feature = "clap")]
                                 self.pev[t].midi3(f as u32, 0xB0, 1, value);
@@ -1206,7 +1211,7 @@ impl Renderer {
             for t in 0..n {
                 let mut l = 0.0f32;
                 let mut r = 0.0f32;
-                if !self.has_plugin(t) { let (sl, sr) = self.synth.track_sum(t); l = sl; r = sr; }
+                // Sin instrumento la pista no genera voz (sinte interno retirado).
                 if let Some(sd) = &self.voices[t].audio {
                     if let (Some(a), Some(pos)) = (self.engine.active(t), self.engine.phase_frames(t)) {
                         let ch = sd.channels.max(1) as usize;
@@ -1827,11 +1832,101 @@ impl Renderer {
                 self.record_engine.write(&self.rec_mono[..frames]);
             }
         }
+
+        // ── REC global: copia de la mezcla estéreo final (incluye FX master) ──
+        self.service_master_rec(shared, out, frames, channels);
+    }
+
+    /// Captura la salida final a un WAV estéreo 16-bit mientras el usuario
+    /// mantiene pulsado REC global. Abre/cierra el archivo al vuelo; el
+    /// BufWriter evita golpear el disco en cada muestra.
+    fn service_master_rec(&mut self, shared: &SessionShared, out: &[f32], frames: usize, channels: usize) {
+        use std::sync::atomic::Ordering as O;
+
+        if shared.master_rec_stop.swap(false, O::Relaxed) {
+            if let Some(w) = self.master_rec.take() {
+                let done = shared.master_rec_frames.load(O::Relaxed);
+                let secs = done as f64 / self.sample_rate.max(1) as f64;
+                let path = shared.master_rec_path.lock()
+                    .map(|p| p.clone()).unwrap_or_default();
+                let msg = match w.finalize() {
+                    Ok(_) => format!("REC guardado · {} · {:.1}s", path, secs),
+                    Err(e) => format!("REC: no se pudo cerrar el WAV: {e}"),
+                };
+                println!("[master-rec] {msg}");
+                if let Ok(mut i) = shared.master_rec_info.lock() { *i = msg; }
+                shared.master_rec_active.store(false, O::Relaxed);
+            }
+        }
+
+        if shared.master_rec_start.swap(false, O::Relaxed) {
+            // Si había una toma abierta (reinicio raro), ciérrala antes.
+            if let Some(w) = self.master_rec.take() { let _ = w.finalize(); }
+            let path = shared.master_rec_path.lock()
+                .map(|p| p.clone()).unwrap_or_default();
+            if !path.is_empty() {
+                let file = std::path::Path::new(&path);
+                if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
+                let spec = hound::WavSpec {
+                    channels: 2,
+                    sample_rate: self.sample_rate,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                };
+                match std::fs::File::create(file) {
+                    Ok(f) => {
+                        let buf = std::io::BufWriter::with_capacity(1 << 19, f);
+                        match hound::WavWriter::new(buf, spec) {
+                            Ok(w) => {
+                                self.master_rec = Some(w);
+                                shared.master_rec_frames.store(0, O::Relaxed);
+                                shared.master_rec_active.store(true, O::Relaxed);
+                                if let Ok(mut i) = shared.master_rec_info.lock() { *i = "REC grabando…".into(); }
+                                println!("[master-rec] grabando en {path}");
+                            }
+                            Err(e) => {
+                                let msg = format!("REC: no se pudo crear el WAV: {e}");
+                                eprintln!("[master-rec] {msg}");
+                                if let Ok(mut i) = shared.master_rec_info.lock() { *i = msg; }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!("REC: no se pudo crear {}: {e}", path);
+                        eprintln!("[master-rec] {msg}");
+                        if let Ok(mut i) = shared.master_rec_info.lock() { *i = msg; }
+                    }
+                }
+            }
+        }
+
+        if let Some(w) = self.master_rec.as_mut() {
+            for f in 0..frames {
+                let base = f * channels;
+                let (l, r) = if channels == 1 {
+                    (out[base], out[base])
+                } else {
+                    (out[base], out.get(base + 1).copied().unwrap_or(0.0))
+                };
+                let _ = w.write_sample(l.clamp(-1.0, 1.0));
+                let _ = w.write_sample(r.clamp(-1.0, 1.0));
+            }
+            let total = shared.master_rec_frames.load(O::Relaxed) + frames as u64;
+            shared.master_rec_frames.store(total, O::Relaxed);
+        }
     }
 }
 
 pub fn start(shared: Arc<SessionShared>) -> Result<AudioHandle, String> {
     crate::clap_gui::install_alarm_handler();
+    // Si se reinicia el audio durante una captura REC, el escritor anterior se
+    // cierra al destruir el renderer y aquí se evita que la UI quede bloqueada.
+    if shared.master_rec_active.load(std::sync::atomic::Ordering::Relaxed) {
+        shared.master_rec_active.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut i) = shared.master_rec_info.lock() {
+            *i = "REC interrumpido por reinicio de audio".into();
+        }
+    }
     // yabridge deduce el prefijo wine de la ruta de cada plugin. Un WINEPREFIX
     // heredado del shell lo fuerza a uno equivocado (plugin en .wine-arturia pero
     // wine en .wine) -> IComponent::initialize falla o crashea. Lo quitamos para
@@ -2199,6 +2294,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         rec_audio_slot: None,
         rec_origin_ticks: 0,
         rec_free_midi: None,
+        master_rec: None,
         last_global_ticks: 0,
         channels,
         sample_rate,

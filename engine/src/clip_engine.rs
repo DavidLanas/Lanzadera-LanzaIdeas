@@ -202,7 +202,13 @@ impl ClipEngine {
                     }
                     for t in 0..audio.track_count as usize {
                         let meta = audio.clip_meta(t, s);
-                        if !meta.exists { continue; }
+                        if !meta.exists {
+                            // La escena nueva no tiene clip en esta pista: parar el
+                            // clip de la escena anterior en la misma frontera que
+                            // el resto del cambio de escena.
+                            self.stop_for_scene_change(t, common_q, out);
+                            continue;
+                        }
                         let ahora = common_q == 0 || (meta.quantize == Quantize::Immediate && !restart);
                         if ahora {
                             self.force_restart = restart;
@@ -279,8 +285,43 @@ impl ClipEngine {
         }
     }
 
-    fn queue_stop(&mut self, audio: &SessionAudio, t: usize, out: &mut Vec<ClipEvent>) {
+    /// Cambio de escena: detiene el clip activo o el launch pendiente de una
+    /// pista que no tiene slot en la escena destino. `stop_q == 0` corta ya;
+    /// si no, el stop cae en la misma frontera que el resto de la escena.
+    fn stop_for_scene_change(&mut self, t: usize, stop_q: u64, out: &mut Vec<ClipEvent>) {
         if t >= MAX_TRACKS { return; }
+        if let Some(p) = self.pending[t] {
+            if matches!(p.action, TrigAction::Launch) {
+                Self::emit(out, ClipEvent::StateChange {
+                    track: t as u8, scene: p.scene, new_state: ClipState::Empty,
+                });
+            }
+        }
+        match self.active[t] {
+            Some(a) => {
+                if stop_q == 0 {
+                    self.pending[t] = None;
+                    self.active[t] = None;
+                    Self::emit(out, ClipEvent::StateChange {
+                        track: t as u8, scene: a.scene, new_state: ClipState::Empty,
+                    });
+                } else {
+                    self.pending[t] = Some(PendingTrigger {
+                        scene: a.scene,
+                        action: TrigAction::Stop,
+                        quantize_ticks: stop_q,
+                        restart: false,
+                    });
+                    Self::emit(out, ClipEvent::StateChange {
+                        track: t as u8, scene: a.scene, new_state: ClipState::Stopping,
+                    });
+                }
+            }
+            None => { self.pending[t] = None; }
+        }
+    }
+
+    fn queue_stop(&mut self, audio: &SessionAudio, t: usize, out: &mut Vec<ClipEvent>) {        if t >= MAX_TRACKS { return; }
         let scene = self.active[t].map(|a| a.scene).unwrap_or(0);
         if audio.quantize == Quantize::Immediate {
             self.pending[t] = None;

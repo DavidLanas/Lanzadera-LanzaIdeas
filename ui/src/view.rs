@@ -426,6 +426,10 @@ pub struct SessionView {
     pub mixer_show_io: bool,
     /// Vista ancha (medidor con escala dB) o estrecha (medidor fino).
     pub mixer_wide: bool,
+    /// REC global: ruta del WAV en curso y marca de tiempo de inicio.
+    pub master_rec_path: String,
+    pub master_rec_started_at: f64,
+    pub master_rec_info_seen: String,
     pub browser_path: std::path::PathBuf,
     pub browser_filter: String,
     pub browser_favorites_only: bool,
@@ -495,6 +499,7 @@ pub struct SessionView {
 
 impl Default for SessionView {
     fn default() -> Self {
+        let cfg = lanzadera_core::config::get();
         SessionView {
             windows: WindowState::default(),
             groove_tab: GrooveScreenTab::default(),
@@ -542,8 +547,11 @@ impl Default for SessionView {
             groove_sample_slot: usize::MAX,
             inspector_focus: InspectorFocus::default(),
             inspector_bus: None,
-            mixer_show_io: true,
-            mixer_wide: true,
+            mixer_show_io: cfg.mixer_show_io,
+            mixer_wide: cfg.mixer_wide,
+            master_rec_path: String::new(),
+            master_rec_started_at: 0.0,
+            master_rec_info_seen: String::new(),
             browser_path: std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())),
             browser_filter: String::new(),
             browser_favorites_only: false,
@@ -1210,11 +1218,39 @@ impl SessionView {
         if self.dirty { self.confirm = Some(a); } else { self.run_action(shared, a); }
     }
 
+    /// Ruta de destino para el REC global: junto al proyecto si ya está
+    /// guardado; si no, en la carpeta de configuración de Lanzadera.
+    fn master_rec_target(&self) -> String {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let project = std::path::Path::new(&self.project_path);
+        let dir = match project.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join("Recordings"),
+            _ => lanzadera_core::config::config_dir()
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("Recordings"),
+        };
+        let stem = project.file_stem().and_then(|s| s.to_str()).unwrap_or("lanzadera");
+        dir.join(format!("{stem}_rec_{stamp}.wav")).to_string_lossy().into_owned()
+    }
+
     /// Una vez por frame: huella (1 Hz), autoguardado (60 s), arranque y cierre de ventana.
     fn project_tick(&mut self, ctx: &egui::Context, shared: &SessionShared) {
         self.now = ctx.input(|i| i.time);
         let now = self.now;
         self.ctx_cache = Some(ctx.clone());
+
+        // REC global: refleja el resultado que publica el callback de audio.
+        if let Ok(info) = shared.master_rec_info.lock() {
+            if !info.is_empty() && *info != self.master_rec_info_seen {
+                self.master_rec_info_seen = info.clone();
+                if !shared.master_rec_active.load(std::sync::atomic::Ordering::Relaxed) {
+                    self.msg = info.clone();
+                }
+            }
+        }
 
         // Guardado en dos tiempos: cuando el hilo principal ya capturó los plugins, se escribe.
         if self.save_pending && !lanzadera_engine::state_ctl::capture_pending() {
@@ -1810,19 +1846,50 @@ impl SessionView {
                     ui.add(egui::Button::new(egui::RichText::new(label).size(13.0)).fill(fill).min_size(vec2(36.0, 26.0))).clicked()
                 };
 
-                if transport_btn(ui, if playing { "⏸" } else { "▶" }, playing, T.clip_playing) {
+                if transport_btn(ui, if playing { "II" } else { "▶" }, playing, T.clip_playing) {
                     cmds.push(if playing { ControlCmd::Stop } else { ControlCmd::Play });
                 }
-                if transport_btn(ui, "⏹", false, T.text_dim) {
+                if transport_btn(ui, "■", false, T.text_dim) {
                     lanzadera_engine::audio_io::STOP_ALL_REQ.store(true, std::sync::atomic::Ordering::Relaxed);
                     cmds.push(ControlCmd::StopAll);
                 }
                 if ui.add_enabled(rec_armed || recording,
-                    egui::Button::new(egui::RichText::new("⏺").size(13.0))
+                    egui::Button::new(egui::RichText::new("●").size(13.0))
                         .fill(if recording { T.clip_rec.gamma_multiply(0.65) } else { T.panel_raised })
                         .min_size(vec2(36.0, 26.0))
                 ).clicked() {
                     cmds.push(ControlCmd::Record);
+                }
+
+                // REC global: captura la improvisación completa a un WAV estéreo.
+                let master_rec = shared.master_rec_active.load(std::sync::atomic::Ordering::Relaxed);
+                let rec_label = egui::RichText::new("REC")
+                    .size(12.0)
+                    .strong()
+                    .color(if master_rec { Color32::WHITE } else { T.text_dim });
+                let rec_btn = ui.add(egui::Button::new(rec_label)
+                    .fill(if master_rec { T.clip_rec.gamma_multiply(0.72) } else { T.panel_raised })
+                    .min_size(vec2(46.0, 26.0)));
+                if rec_btn.clicked() {
+                    if master_rec {
+                        shared.master_rec_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    } else {
+                        let path = self.master_rec_target();
+                        if let Ok(mut p) = shared.master_rec_path.lock() { *p = path.clone(); }
+                        shared.master_rec_start.store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.master_rec_started_at = self.now;
+                        self.master_rec_path = path;
+                    }
+                }
+                rec_btn.on_hover_text(if master_rec {
+                    "Detener y guardar la captura en WAV estéreo"
+                } else {
+                    "REC global: graba la mezcla en vivo (estéreo) a un archivo WAV"
+                });
+                if master_rec {
+                    let secs = (self.now - self.master_rec_started_at).max(0.0);
+                    ui.label(egui::RichText::new(format!("{:02}:{:02}", (secs as u64) / 60, (secs as u64) % 60))
+                        .size(10.0).color(T.clip_rec));
                 }
 
                 // Overdub: OFF = grabación libre (el largo lo decide el músico), ON = loop fijo.
@@ -1840,7 +1907,7 @@ impl SessionView {
                 });
 
                 // Metrónomo (click izq: on/off, click der: menú de modo/subdivisión)
-                let metro_resp = ui.add(egui::Button::new(egui::RichText::new("⏱").size(13.0))
+                let metro_resp = ui.add(egui::Button::new(egui::RichText::new("MET").size(13.0))
                     .fill(if metronome { T.accent_gold.gamma_multiply(0.55) } else { T.panel_raised })
                     .min_size(vec2(36.0, 26.0)));
                 if metro_resp.clicked() {
@@ -2449,9 +2516,9 @@ impl SessionView {
         }
         resp.context_menu(|ui| {
             if clip.is_some() {
-                if ui.button("⏹ Stop").clicked() { cmds.push(ControlCmd::StopClip { track: t as u8 }); ui.close_menu(); }
-                if ui.button("🎹 Piano Roll").clicked() { self.roll.open_for(t, s); ui.close_menu(); }
-            } else if ui.button("＋ Crear clip").clicked() { creates.push((t, s)); ui.close_menu(); }
+                if ui.button("■ Stop").clicked() { cmds.push(ControlCmd::StopClip { track: t as u8 }); ui.close_menu(); }
+                if ui.button("Piano Roll").clicked() { self.roll.open_for(t, s); ui.close_menu(); }
+            } else if ui.button("+ Crear clip").clicked() { creates.push((t, s)); ui.close_menu(); }
             if ui.button("📂 Cargar audio…").clicked() {
                 self.audio_modal = Some((t, s));
                 self.audio_path_input = clip.as_ref().and_then(|c| c.audio_path.clone()).unwrap_or_default();
@@ -2540,6 +2607,7 @@ impl SessionView {
                 };
                 if btn(ui, "CH", "Mostrar u ocultar los controles CH · IN · MONO", self.mixer_show_io) {
                     self.mixer_show_io = !self.mixer_show_io;
+                    lanzadera_core::config::update(|c| c.mixer_show_io = self.mixer_show_io);
                 }
                 ui.add_space(4.0);
                 let view_lbl = if self.mixer_wide { "⇔" } else { "⇥" };
@@ -2549,6 +2617,7 @@ impl SessionView {
                     "Vista estrecha · pulsa para vista ancha con medidor en dB"
                 }, self.mixer_wide) {
                     self.mixer_wide = !self.mixer_wide;
+                    lanzadera_core::config::update(|c| c.mixer_wide = self.mixer_wide);
                 }
                 ui.separator();
                 if btn(ui, "+", "Añadir pista de audio/instrumento", false) { add_track = true; }
@@ -3814,7 +3883,7 @@ impl SessionView {
                         if !chain.is_empty() && ui.small_button("🗑").on_hover_text("Vaciar la cadena").clicked() {
                             shared.set_bus_fx(groove, None, None);
                         }
-                        if ui.button("＋ FX").on_hover_text("Añadir efecto a la cadena del bus").clicked() {
+                        if ui.button("+ FX").on_hover_text("Añadir efecto a la cadena del bus").clicked() {
                             self.windows.browser_visible = true;
                             self.browser_tab = BrowserTab::Fx;
                             self.browser_target = if groove { BrowserTarget::GrooveFx } else { BrowserTarget::MasterFx };
@@ -3878,7 +3947,8 @@ impl SessionView {
                                     shared.audio_restart.store(true, std::sync::atomic::Ordering::Relaxed);
                                 }
                                 let name_col = if slot.bypass { T.text_dim } else { T.text_bright };
-                                ui.label(egui::RichText::new(trunc(&stem, 18)).size(10.0).color(name_col));
+                                ui.label(egui::RichText::new(trunc(&stem, 18)).size(10.0).color(name_col))
+                                    .on_hover_text(&slot.path);
                                 if slot.state.is_some() {
                                     ui.label(egui::RichText::new("●").size(9.0).color(T.accent_green))
                                         .on_hover_text("Con parámetros guardados");
@@ -4164,7 +4234,7 @@ impl SessionView {
                         if c.audio_path.is_some() && ui.button("✂ Editar muestra").clicked() {
                             self.sample_editor.open_for(t, s);
                         }
-                        if ui.button("🎹 Piano Roll").clicked() { open_roll = Some((t, s)); }
+                        if ui.button("Piano Roll").clicked() { open_roll = Some((t, s)); }
                     });
                     ui.label(egui::RichText::new("C3 adaptado: sin Arranger literal. Loop/Seed/Chance se aplican al modelo launcher de Lanzadera.").size(9.0).color(T.text_dim));
                     if changed { clip_edit = Some((t, s, c)); }
@@ -4209,7 +4279,13 @@ impl SessionView {
                     ui.label(egui::RichText::new("Compila con --features clap").size(10.0).color(T.text_dim));
                 }
                 if let Some(p) = &cur {
-                    ui.label(egui::RichText::new(format!("🔌 {}", trunc(p, 24))).size(10.0).color(T.accent));
+                    let plugin_name = std::path::Path::new(p)
+                        .file_stem().and_then(|s| s.to_str()).unwrap_or(p);
+                    ui.label(egui::RichText::new(trunc(plugin_name, 28)).size(10.0).color(T.accent))
+                        .on_hover_text(p);
+                } else if !audio_locked {
+                    ui.label(egui::RichText::new("Sin instrumento — la pista no suena hasta cargar un plugin")
+                        .size(10.0).color(T.text_dim));
                 }
                 if !audio_locked {
                     ui.horizontal_wrapped(|ui| {
@@ -4234,7 +4310,7 @@ impl SessionView {
                             self.browser_show_all = false;
                             self.browser_list = None;
                         }
-                        if cur.is_some() && ui.small_button("✕").on_hover_text("Quitar instrumento (vuelve al sinte interno)").clicked() {
+                        if cur.is_some() && ui.small_button("✕").on_hover_text("Quitar instrumento").clicked() {
                             plugin_clear = Some(t);
                         }
                     });
@@ -4264,7 +4340,7 @@ impl SessionView {
                                         if target == BrowserTarget::NoteFx { shared.set_note_fx(t, None, None); }
                                         else { shared.set_fx(t, None, None); }
                                     }
-                                    if ui.button(format!("＋ {}", lbl)).on_hover_text("Añadir plugin a la cadena").clicked() {
+                                    if ui.button(format!("+ {}", lbl)).on_hover_text("Añadir plugin a la cadena").clicked() {
                                         self.windows.browser_visible = true;
                                         self.browser_tab = match target {
                                             BrowserTarget::NoteFx => BrowserTab::NoteFx,
@@ -4335,7 +4411,8 @@ impl SessionView {
                                                 shared.audio_restart.store(true, std::sync::atomic::Ordering::Relaxed);
                                             }
                                             let name_col = if slot.bypass { T.text_dim } else { T.text_bright };
-                                            ui.label(egui::RichText::new(trunc(&stem, 18)).size(10.0).color(name_col));
+                                            ui.label(egui::RichText::new(trunc(&stem, 18)).size(10.0).color(name_col))
+                                                .on_hover_text(&slot.path);
                                             if slot.state.is_some() {
                                                 ui.label(egui::RichText::new("●").size(9.0).color(T.accent_green))
                                                     .on_hover_text("Con parámetros guardados");
@@ -4453,7 +4530,7 @@ impl SessionView {
         }
         if let Some(t) = plugin_clear {
             shared.set_plugin(t, None, None);
-            self.msg = "Plugin quitado (sinte interno)".into();
+            self.msg = "Plugin quitado (pista sin instrumento)".into();
         }
         if let Some((t, s, p)) = open_modal {
             self.audio_modal = Some((t, s));
@@ -4588,7 +4665,7 @@ impl SessionView {
                 });
             }
             if let Some(i) = remove { list.remove(i); changed = true; }
-            if ui.button("＋ Añadir carpeta…").clicked() { self.spawn_folder_dialog(fmt); }
+            if ui.button("+ Añadir carpeta…").clicked() { self.spawn_folder_dialog(fmt); }
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -4599,7 +4676,7 @@ impl SessionView {
                 changed = true;
             }
             if ui.button("⟳ Re-escanear plugins").clicked() { self.browser_list = None; }
-            if self.scan_rx.is_some() { ui.label("⏳ Escaneando…"); }
+            if self.scan_rx.is_some() { ui.label("Escaneando…"); }
         });
         if changed {
             lanzadera_core::config::update(|c| {
@@ -4847,7 +4924,7 @@ impl SessionView {
         let apply_layout = self.window_layout_apply_frames > 0;
         let default_sz = egui::vec2(980.0, 560.0);
         let saved_sz = self.windows.clip_launch_size.filter(|s| s.x > 100.0 && s.y > 100.0);
-        let mut win = egui::Window::new("🎹 Clip Launch")
+        let mut win = egui::Window::new("Clip Launch")
             .open(&mut open)
             .min_size([320.0, 200.0])
             .max_size([8000.0, 8000.0])
@@ -4890,7 +4967,7 @@ impl SessionView {
                 );
             });
         if resp.is_some() {
-            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("🎹 Clip Launch")));
+            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("Clip Launch")));
             if let Some(r) = rect {
                 self.windows.clip_launch_pos = Some(r.min);
                 if !apply_layout || self.window_layout_apply_frames == 1 {
@@ -4912,7 +4989,7 @@ impl SessionView {
             (area.height() - 8.0).clamp(560.0, 1600.0),
         );
         let default_pos = egui::pos2(area.min.x + 8.0, area.min.y + 4.0);
-        let mut win = egui::Window::new("🥁 Groove Machine")
+        let mut win = egui::Window::new("Groove Machine")
             .open(&mut open)
             .constrain_to(area)
             .max_size([8000.0, 8000.0])
@@ -4920,7 +4997,7 @@ impl SessionView {
             .resizable(true)
             .frame(Self::window_frame());
         let saved_sz = self.windows.groove_size.filter(|s| s.x > 100.0 && s.y > 100.0);
-        let area_id = egui::Id::new("🥁 Groove Machine");
+        let area_id = egui::Id::new("Groove Machine");
         let area_rect = ctx.memory(|mem| mem.area_rect(area_id));
         let has_good_state = area_rect.map(|r| r.width() >= 100.0 && r.height() >= 100.0).unwrap_or(false);
         if apply_layout {
@@ -5382,7 +5459,7 @@ impl SessionView {
             });
 
         if resp.is_some() {
-            let area_id = egui::Id::new("🥁 Groove Machine");
+            let area_id = egui::Id::new("Groove Machine");
             let rect = ctx.memory(|mem| mem.area_rect(area_id));
             if let Some(r) = rect {
                 self.windows.groove_pos = Some(r.min);
@@ -6547,7 +6624,7 @@ impl SessionView {
         let default_sz = egui::vec2(560.0, 560.0);
         let saved_sz = self.windows.browser_size.filter(|s| s.x > 100.0 && s.y > 100.0);
 
-        let mut win = egui::Window::new("📁 Browser")
+        let mut win = egui::Window::new("Browser")
             .open(&mut open)
             .constrain_to(Self::floating_area(ctx))
             .max_size([8000.0, 8000.0])
@@ -6572,7 +6649,7 @@ impl SessionView {
                 ui.selectable_value(&mut self.browser_tab, BrowserTab::Files, "📂 Directorio");
                 ui.selectable_value(&mut self.browser_tab, BrowserTab::Instruments, "🎹 Instrumentos");
                 ui.selectable_value(&mut self.browser_tab, BrowserTab::NoteFx, "🎼 Note FX");
-                ui.selectable_value(&mut self.browser_tab, BrowserTab::Fx, "🎛 FX");
+                ui.selectable_value(&mut self.browser_tab, BrowserTab::Fx, "FX");
             });
             ui.separator();
 
@@ -6585,7 +6662,7 @@ impl SessionView {
         });
 
         if resp.is_some() {
-            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("📁 Browser")));
+            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("Browser")));
             if let Some(r) = rect {
                 self.windows.browser_pos = Some(r.min);
                 if !apply_layout || self.window_layout_apply_frames == 1 {
@@ -6755,7 +6832,7 @@ impl SessionView {
 
         let mut chosen: Option<(String, String)> = None;
         if self.scan_rx.is_some() && self.browser_list.is_none() {
-            ui.label("⏳ Escaneando plugins…");
+            ui.label("Escaneando plugins…");
             if let Some(c) = &self.ctx_cache { c.request_repaint_after(std::time::Duration::from_millis(120)); }
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -6778,7 +6855,7 @@ impl SessionView {
                 }
                 shown += 1;
                 ui.horizontal(|ui| {
-                    if ui.button("➕").clicked() { chosen = Some((path.clone(), id.clone())); }
+                    if ui.button("+").clicked() { chosen = Some((path.clone(), id.clone())); }
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(name).strong());
@@ -6832,7 +6909,7 @@ impl SessionView {
         let default_sz = egui::vec2(300.0, 560.0);
         let saved_sz = self.windows.inspector_size.filter(|s| s.x > 100.0 && s.y > 100.0);
 
-        let mut win = egui::Window::new("🔍 Inspector")
+        let mut win = egui::Window::new("Inspector")
             .open(&mut open)
             .constrain_to(Self::floating_area(ctx))
             .max_size([8000.0, 8000.0])
@@ -6900,7 +6977,7 @@ impl SessionView {
             });
 
         if resp.is_some() {
-            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("🔍 Inspector")));
+            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("Inspector")));
             if let Some(r) = rect {
                 self.windows.inspector_pos = Some(r.min);
                 if !apply_layout || self.window_layout_apply_frames == 1 {
@@ -6917,7 +6994,7 @@ impl SessionView {
         let default_sz = egui::vec2(900.0, 280.0);
         let saved_sz = self.windows.mixer_size.filter(|s| s.x > 100.0 && s.y > 100.0);
 
-        let mut win = egui::Window::new("🎚 Mixer")
+        let mut win = egui::Window::new("Mixer")
             .open(&mut open)
             .constrain_to(Self::floating_area(ctx))
             .max_size([8000.0, 8000.0])
@@ -6951,7 +7028,7 @@ impl SessionView {
             }
         });
         if resp.is_some() {
-            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("🎚 Mixer")));
+            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("Mixer")));
             if let Some(r) = rect {
                 self.windows.mixer_pos = Some(r.min);
                 if !apply_layout || self.window_layout_apply_frames == 1 {

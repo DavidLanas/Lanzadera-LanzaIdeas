@@ -114,7 +114,7 @@ impl SampleEditor {
                                 self.sel = None;
                             }
                             ui.separator();
-                            if ui.button("⤓ Inicio loop = sel.")
+                            if ui.button("Inicio loop = sel.")
                                 .on_hover_text("El loop empieza donde empieza la selección: loop parcial dentro del archivo")
                                 .clicked()
                             {

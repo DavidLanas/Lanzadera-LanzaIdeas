@@ -81,7 +81,7 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
 
     if plugin_path.is_empty() { w.open = false; return None; }
 
-    let title = format!("🔌 {} — Pista {}", plugin_name, t + 1);
+    let title = format!("{} — Pista {}", plugin_name, t + 1);
     let mut native_requested = None;
     let mut open = w.open;
 
@@ -94,7 +94,8 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
         .collapsible(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&plugin_name).strong().size(13.0).color(T.accent));
+                ui.label(RichText::new(&plugin_name).strong().size(13.0).color(T.accent))
+                    .on_hover_text(&plugin_path);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if lanzadera_engine::CLAP_ENABLED {
                         let btn = egui::Button::new("🖥 GUI nativa")
@@ -113,7 +114,6 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
                     }
                 });
             });
-            ui.label(RichText::new(trunc_path(&plugin_path, 48)).size(9.0).color(T.text_dim));
             ui.separator();
 
             if params.is_empty() {
@@ -192,11 +192,6 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
 fn trunc(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() }
     else { format!("{}…", &s[..s.char_indices().nth(max.saturating_sub(1)).map(|(i,_)|i).unwrap_or(s.len())]) }
-}
-
-fn trunc_path(s: &str, max: usize) -> String {
-    if s.len() <= max { return s.to_string(); }
-    format!("…{}", &s[s.len().saturating_sub(max)..])
 }
 
 fn filter_match(name: &str, filter: &str) -> bool {

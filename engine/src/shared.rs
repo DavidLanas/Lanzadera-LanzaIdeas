@@ -170,6 +170,19 @@ pub struct SessionShared {
     pub gm_hit_bits: AtomicU32,
     /// Paso del playhead dentro del compás (0-15, 255 = parado).
     pub gm_playhead: AtomicU8,
+    // ── REC global: captura de la mezcla estéreo en vivo a un .wav ──
+    /// La UI pide empezar; el callback de audio abre el archivo.
+    pub master_rec_start: AtomicBool,
+    /// La UI pide cerrar y finalizar el WAV.
+    pub master_rec_stop: AtomicBool,
+    /// El callback confirma que está escribiendo.
+    pub master_rec_active: AtomicBool,
+    /// Muestras estéreo escritas (para el tiempo transcurrido en la UI).
+    pub master_rec_frames: AtomicU64,
+    /// Ruta de destino que escribe la UI antes de pedir start.
+    pub master_rec_path: Mutex<String>,
+    /// Último mensaje del grabador (errores / confirmación) para la UI.
+    pub master_rec_info: Mutex<String>,
     /// Motor completo de Groove Machine (Session de caja-core).
     pub groove: Arc<GrooveModel>,
     pub kit: Arc<GrooveKit>,
@@ -246,6 +259,12 @@ impl SessionShared {
             gm_step_soft_bits: AtomicU32::new(0),
             gm_hit_bits: AtomicU32::new(0),
             gm_playhead: AtomicU8::new(255),
+            master_rec_start: AtomicBool::new(false),
+            master_rec_stop: AtomicBool::new(false),
+            master_rec_active: AtomicBool::new(false),
+            master_rec_frames: AtomicU64::new(0),
+            master_rec_path: Mutex::new(String::new()),
+            master_rec_info: Mutex::new(String::new()),
         })
     }
 

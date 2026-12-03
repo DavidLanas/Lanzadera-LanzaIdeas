@@ -290,6 +290,13 @@ impl SessionState {
         idx.min(self.tracks.len().saturating_sub(1))
     }
 
+    /// Pista que recibe las notas en vivo (teclado, pads MIDI, audición del
+    /// piano roll): la armada. Si hay varias, la primera. El foco del ratón
+    /// sobre las pistas no influye.
+    pub fn armed_track(&self) -> Option<usize> {
+        self.tracks.iter().position(|t| t.arm)
+    }
+
     pub fn resolve_scene(&self, s: u8) -> usize {
         let idx = if s == SCENE_CURSOR { self.selected_scene } else { s as usize };
         idx.min(self.scenes.len().saturating_sub(1).max(MAX_SCENES - 1))
@@ -299,6 +306,11 @@ impl SessionState {
     pub fn resolve_cmd(&self, cmd: ControlCmd) -> ControlCmd {
         let t = |x: u8| self.resolve_track(x) as u8;
         let s = |x: u8| self.resolve_scene(x) as u8;
+        // Las notas en vivo van SIEMPRE a la pista armada, no al foco del
+        // Inspector: mover el ratón por las pistas no debe cambiar qué suena
+        // al tocar el piano. Sin pista armada, 0xFF hace que el motor ignore
+        // la nota (no cae en la última pista).
+        let live = self.armed_track().map(|x| x as u8).unwrap_or(u8::MAX);
         match cmd {
             ControlCmd::LaunchClip { track, scene } => ControlCmd::LaunchClip { track: t(track), scene: s(scene) },
             ControlCmd::CreateClip { track, scene, bars } => ControlCmd::CreateClip { track: t(track), scene: s(scene), bars },
@@ -311,11 +323,11 @@ impl SessionState {
             ControlCmd::ToggleSolo { track } => ControlCmd::ToggleSolo { track: t(track) },
             ControlCmd::ToggleArm { track } => ControlCmd::ToggleArm { track: t(track) },
             ControlCmd::SetSend { track, send, value } => ControlCmd::SetSend { track: t(track), send, value },
-            ControlCmd::LiveNoteOn { track, note, vel } => ControlCmd::LiveNoteOn { track: t(track), note, vel },
-            ControlCmd::LiveNoteOff { track, note } => ControlCmd::LiveNoteOff { track: t(track), note },
-            ControlCmd::LivePitchBend { track, value } => ControlCmd::LivePitchBend { track: t(track), value },
-            ControlCmd::LiveModWheel { track, value } => ControlCmd::LiveModWheel { track: t(track), value },
-            ControlCmd::LiveSustain { track, value } => ControlCmd::LiveSustain { track: t(track), value },
+            ControlCmd::LiveNoteOn { track: _, note, vel } => ControlCmd::LiveNoteOn { track: live, note, vel },
+            ControlCmd::LiveNoteOff { track: _, note } => ControlCmd::LiveNoteOff { track: live, note },
+            ControlCmd::LivePitchBend { track: _, value } => ControlCmd::LivePitchBend { track: live, value },
+            ControlCmd::LiveModWheel { track: _, value } => ControlCmd::LiveModWheel { track: live, value },
+            ControlCmd::LiveSustain { track: _, value } => ControlCmd::LiveSustain { track: live, value },
             ControlCmd::SetPluginParam { track, param_idx, value } => ControlCmd::SetPluginParam { track: t(track), param_idx, value },
             ControlCmd::SelectPluginParam { track, param_idx } => ControlCmd::SelectPluginParam { track: t(track), param_idx },
             other => other,
@@ -456,6 +468,35 @@ impl SessionState {
     }
 
     pub fn launch_scene(&mut self, s: usize) {
+        // Cambiar de escena detiene TODA la escena anterior, incluidas las
+        // pistas cuyo slot en la escena nueva está vacío. Sin esto, esas
+        // pistas seguían sonando y la escena se mezclaba con la anterior.
+        let q = self.quantize;
+        let mut stopped_recording = false;
+        for tr in &mut self.tracks {
+            for (i, slot) in tr.clips.iter_mut().enumerate() {
+                if i == s { continue; }
+                let Some(c) = slot.as_mut() else { continue; };
+                if matches!(c.state,
+                    ClipState::Playing | ClipState::Triggered
+                    | ClipState::Recording | ClipState::Overdubbing
+                    | ClipState::RecQueued | ClipState::Stopping)
+                {
+                    if matches!(c.state,
+                        ClipState::Recording | ClipState::RecQueued | ClipState::Overdubbing)
+                    {
+                        stopped_recording = true;
+                    }
+                    c.state = if q == Quantize::Immediate {
+                        ClipState::Empty
+                    } else {
+                        ClipState::Stopping
+                    };
+                }
+            }
+        }
+        if stopped_recording { self.recording = false; }
+
         for t in 0..self.tracks.len() { self.launch_clip(t, s); }
         self.selected_scene = s;
     }
@@ -953,6 +994,49 @@ mod una_ranura_por_pista_tests {
         st.launch_clip(0, 5);
         assert_eq!(st.tracks[0].clips[0].as_ref().unwrap().state, ClipState::Playing);
     }
+
+    #[test]
+    fn lanzar_escena_detiene_la_anterior_aunque_el_slot_este_vacio() {
+        let mut st = SessionState::default();
+        st.quantize = Quantize::Immediate;
+        // Escena 0: clips en las pistas 0 y 2.
+        st.set_clip(0, 0, clip("A0"));
+        st.set_clip(2, 0, clip("A2"));
+        st.launch_scene(0);
+        assert_eq!(st.tracks[0].clips[0].as_ref().unwrap().state, ClipState::Playing);
+        assert_eq!(st.tracks[2].clips[0].as_ref().unwrap().state, ClipState::Playing);
+
+        // Escena 1: solo pista 0; la pista 2 queda vacía.
+        st.set_clip(0, 1, clip("B0"));
+        st.launch_scene(1);
+
+        assert_eq!(st.tracks[0].clips[0].as_ref().unwrap().state, ClipState::Empty);
+        assert_eq!(st.tracks[0].clips[1].as_ref().unwrap().state, ClipState::Playing);
+        assert_eq!(
+            st.tracks[2].clips[0].as_ref().unwrap().state,
+            ClipState::Empty,
+            "la escena anterior debe pararse aunque el slot destino esté vacío"
+        );
+    }
+
+    #[test]
+    fn cambio_de_escena_cuantizado_deja_stopping_resoluble() {
+        let mut st = SessionState::default();
+        st.quantize = Quantize::Immediate;
+        st.set_clip(0, 0, clip("A0"));
+        st.set_clip(1, 0, clip("A1"));
+        st.launch_scene(0);
+
+        st.set_clip(0, 1, clip("B0")); // pista 1 vacía en la escena nueva
+        st.quantize = Quantize::One;
+        st.launch_scene(1);
+
+        assert_eq!(st.tracks[1].clips[0].as_ref().unwrap().state, ClipState::Stopping);
+
+        st.quantize = Quantize::Immediate;
+        st.stop_track(1);
+        assert_eq!(st.tracks[1].clips[0].as_ref().unwrap().state, ClipState::Empty);
+    }
 }
 
 #[cfg(test)]
@@ -1011,5 +1095,40 @@ mod rec_queued_tests {
         let (t, s, _) = st.record_target();
         st.stop_track(t);
         assert_eq!(st.tracks[t].clips[s].as_ref().unwrap().state, ClipState::Stopping);
+    }
+}
+
+#[cfg(test)]
+mod live_routing_tests {
+    use super::*;
+
+    #[test]
+    fn las_notas_en_vivo_van_a_la_pista_armada_y_no_al_foco() {
+        let mut st = SessionState::default();
+        st.selected_track = 1;
+        st.tracks[4].arm = true;
+        let resolved = st.resolve_cmd(ControlCmd::LiveNoteOn {
+            track: TRACK_CURSOR, note: 60, vel: 100,
+        });
+        match resolved {
+            ControlCmd::LiveNoteOn { track, .. } => assert_eq!(track, 4),
+            other => panic!("comando inesperado: {other:?}"),
+        }
+        // Aunque el foco del Inspector cambie, la nota sigue yendo a la armada.
+        st.selected_track = 2;
+        match st.resolve_cmd(ControlCmd::LiveNoteOff { track: TRACK_CURSOR, note: 60 }) {
+            ControlCmd::LiveNoteOff { track, .. } => assert_eq!(track, 4),
+            other => panic!("comando inesperado: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sin_pista_armada_la_nota_no_cae_en_la_ultima_pista() {
+        let mut st = SessionState::default();
+        for tr in &mut st.tracks { tr.arm = false; }
+        match st.resolve_cmd(ControlCmd::LiveNoteOn { track: TRACK_CURSOR, note: 60, vel: 100 }) {
+            ControlCmd::LiveNoteOn { track, .. } => assert_eq!(track, u8::MAX),
+            other => panic!("comando inesperado: {other:?}"),
+        }
     }
 }

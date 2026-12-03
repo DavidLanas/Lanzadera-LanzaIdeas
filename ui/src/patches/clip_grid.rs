@@ -40,7 +40,7 @@ pub struct ClipGridActions {
     pub launch_scene: Option<usize>,
     pub add_scene: bool,
     pub remove_scene: Option<usize>,
-    /// Añadir una pista al final (botón ＋ del vértice superior izquierdo).
+    /// Añadir una pista al final (botón + del vértice superior izquierdo).
     pub add_track: bool,
     /// Eliminar la pista seleccionada (botón − del vértice superior izquierdo).
     pub remove_track: bool,
@@ -72,7 +72,7 @@ pub fn render_session_matrix(ui: &mut Ui, s: &SessionSnapshot, a: &mut ClipGridA
         egui::Grid::new("clip_launcher_grid")
             .spacing(vec2(4.0, 4.0))
             .show(ui, |ui| {
-                // Vértice superior izquierdo: dos cuadrados con ＋/－ para
+                // Vértice superior izquierdo: dos cuadrados con +/− para
                 // pistas (izquierda) y escenas (derecha).
                 corner_controls(ui, header_w, scene_header_h, a);
 
@@ -136,7 +136,7 @@ fn render_top_bar(ui: &mut Ui, t: &TransportSnapshot, a: &mut ClipGridActions) {
     });
 }
 
-/// Dos cuadrados en el vértice del grid: pistas (＋/－) y escenas (＋/－).
+/// Dos cuadrados en el vértice del grid: pistas (+/−) y escenas (+/−).
 /// Cada cuadrado se parte en dos mitades clicables.
 fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
     let (cell, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
@@ -232,7 +232,7 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
     }
     resp.context_menu(|ui| {
         if ui.button("🗑 Eliminar escena").clicked() { a.remove_scene = Some(si); ui.close_menu(); }
-        if ui.button("＋ Añadir escena").clicked() { a.add_scene = true; ui.close_menu(); }
+        if ui.button("+ Añadir escena").clicked() { a.add_scene = true; ui.close_menu(); }
     });
 }
 
@@ -527,7 +527,7 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
             let stroke_col = if copy_mode { theme::PROGRESS_FILL } else { theme::TEXT_COLOR };
             ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, stroke_col));
             if copy_mode {
-                ui.painter().text(rect.center(), Align2::CENTER_CENTER, "⧉ Copiar", FontId::proportional(theme::FONT_SMALL), stroke_col);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Copiar", FontId::proportional(theme::FONT_SMALL), stroke_col);
             }
             if ui.input(|i| i.pointer.any_released()) {
                 if let Some(src) = egui::DragAndDrop::take_payload::<ClipDragPayload>(ui.ctx()) {
@@ -569,15 +569,15 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
     }
 
     resp.context_menu(|ui| {
-        if has_clip && ui.button("🎹 Piano Roll").clicked() { a.open_piano_roll = Some((ti, si)); ui.close_menu(); }
-        if !has_clip && ui.button("＋ Crear clip").clicked() { a.create_clip = Some((ti, si)); ui.close_menu(); }
+        if has_clip && ui.button("Piano Roll").clicked() { a.open_piano_roll = Some((ti, si)); ui.close_menu(); }
+        if !has_clip && ui.button("+ Crear clip").clicked() { a.create_clip = Some((ti, si)); ui.close_menu(); }
         if ui.button("📂 Cargar audio/MIDI…").clicked() { a.open_audio_modal = Some((ti, si)); ui.close_menu(); }
         ui.separator();
         if has_clip && ui.button("Copiar").clicked() { a.copy_clip = Some((ti, si)); ui.close_menu(); }
         if has_clip && ui.button("Cortar").clicked() { a.cut_clip = Some((ti, si)); ui.close_menu(); }
         let can_paste = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("clip_clipboard_has")).unwrap_or(false));
         if ui.add_enabled(can_paste, egui::Button::new("Pegar")).clicked() { a.paste_clip = Some((ti, si)); ui.close_menu(); }
-        if has_clip && ui.button("⧉ Duplicar").clicked() { a.duplicate_clip = Some((ti, si)); ui.close_menu(); }
+        if has_clip && ui.button("Duplicar").clicked() { a.duplicate_clip = Some((ti, si)); ui.close_menu(); }
         if has_clip && ui.button("🗑 Borrar clip").clicked() { a.delete_clip = Some((ti, si)); ui.close_menu(); }
         ui.separator();
         if ui.button("◎ Seleccionar").clicked() { a.select_clip = Some((ti, si)); ui.close_menu(); }

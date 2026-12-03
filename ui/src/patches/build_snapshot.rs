@@ -78,7 +78,7 @@ fn follow_icon(fa: &FollowAction) -> Option<&'static str> {
         FollowAction::None => None,
         FollowAction::Next => Some("→"),
         FollowAction::Previous => Some("←"),
-        FollowAction::First => Some("⤒"),
+        FollowAction::First => Some("↑"),
         FollowAction::Last => Some("⤓"),
         FollowAction::Stop => Some("■"),
         FollowAction::Random => Some("?"),

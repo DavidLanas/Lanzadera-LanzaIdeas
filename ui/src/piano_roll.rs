@@ -188,7 +188,7 @@ impl PianoRoll {
         }
 
         let mut open = self.open;
-        let mut win = egui::Window::new("🎹 Piano Roll")
+        let mut win = egui::Window::new("Piano Roll")
             .open(&mut open)
             .resizable(true)
             .collapsible(false)

@@ -41,6 +41,12 @@ pub struct Config {
     /// Plantilla de disposición/tamaño de ventanas (por defecto para nuevos proyectos).
     #[serde(default)]
     pub window_layout_template: Option<crate::session::WindowLayoutState>,
+    /// Estado del mixer: mostrar la fila CH · IN · MONO.
+    #[serde(default = "yes")]
+    pub mixer_show_io: bool,
+    /// Estado del mixer: vista ancha (medidor dB) o estrecha.
+    #[serde(default = "yes")]
+    pub mixer_wide: bool,
 }
 
 impl Default for Config {
@@ -53,6 +59,8 @@ impl Default for Config {
             ui_scale: 1.0,
             rec_latency_ms: None,
             window_layout_template: None,
+            mixer_show_io: true,
+            mixer_wide: true,
         }
     }
 }
