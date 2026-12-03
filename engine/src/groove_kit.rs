@@ -549,6 +549,7 @@ mod chords_tests {
     #[test]
     fn los_parametros_viajan_al_snapshot_del_audio() {
         let kit = GrooveKit::new();
+        kit.set_all_rates(0); // aísla este test del rate por defecto del kit
         kit.set_param(1, P_PITCH, ParamCfg { base: 250, range: 400, prob: 500 });
         kit.set_rate(1, 4);
         let eng = kit.engine_snapshot();

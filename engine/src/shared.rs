@@ -1243,6 +1243,7 @@ mod chords_shared_tests {
     #[test]
     fn el_rate_se_alterna_entre_cero_y_cuatro_compases() {
         let shared = SessionShared::new();
+        shared.kit.set_all_rates(0); // parte de OFF, sin depender del default
         assert_eq!(shared.chords_toggle_rate(4), 4);
         assert!(shared.kit.snapshot_cfg().iter().all(|c| c.rate == 4));
         assert_eq!(shared.chords_toggle_rate(4), 0);

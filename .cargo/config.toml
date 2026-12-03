@@ -1,0 +1,4 @@
+# SessionShared/GrooveKit construyen arrays grandes en tests y necesitan margen
+# en hilos con el stack por defecto (2 MiB). No afecta al audio en tiempo real.
+[env]
+RUST_MIN_STACK = "8388608"

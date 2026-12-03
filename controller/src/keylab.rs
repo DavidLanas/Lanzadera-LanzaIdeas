@@ -661,12 +661,16 @@ mod fase_a1_tests {
     }
 
     #[test]
-    fn shift_flechas_navega_pista_no_banco() {
+    fn shift_flecha_derecha_abre_gui_plugin_no_navega_pista() {
         let mut b = KeyLabBridge::default();
-        b.set_mode(CtrlMode::Mixer);
+        b.set_mode(CtrlMode::Device);
+        let host = lanzadera_engine::shared::SessionShared::new();
+        b.attach_host(host.clone());
         feed(&mut b, 0x90, NOTE_STOP, 127);
         let out = feed(&mut b, 0x90, NOTE_ENC_RIGHT, 127);
-        assert_eq!(out, vec![ControlCmd::SelectTrack { delta: 1 }]);
+        // No emite ControlCmd ni mueve banco/pista; abre la GUI nativa del plugin activo.
+        assert!(out.is_empty());
+        assert!(host.plugin_gui_toggle.load(std::sync::atomic::Ordering::Relaxed));
         assert_eq!(b.bank(), 0);
     }
 }

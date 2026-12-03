@@ -13,12 +13,24 @@ pub enum SampleOp {
     Normalize,
     /// Invierte la muestra en el tiempo.
     Reverse,
+    /// Invierte solo el rango seleccionado (fracciones del archivo).
+    ReverseRange(f32, f32),
     /// Silencia el rango (fracciones del archivo).
     Silence(f32, f32),
     FadeIn(f32, f32),
     FadeOut(f32, f32),
     /// El archivo queda solo con el rango. Reajusta loop_bars y pone el offset a 0.
     Trim(f32, f32),
+}
+
+fn reverse_frames(data: &mut [f32], channels: usize, a: usize, b: usize) {
+    let ch = channels.max(1);
+    let n = b.saturating_sub(a);
+    for i in 0..n / 2 {
+        let left = (a + i) * ch;
+        let right = (a + n - 1 - i) * ch;
+        for c in 0..ch { data.swap(left + c, right + c); }
+    }
 }
 
 fn range_frames(lo: f32, hi: f32, frames: usize) -> (usize, usize) {
@@ -43,12 +55,11 @@ pub fn apply(shared: &Arc<SessionShared>, t: usize, s: usize, op: SampleOp) -> R
             let g = 0.99 / peak;
             for v in data.iter_mut() { *v *= g; }
         }
-        SampleOp::Reverse => {
-            for f in 0..frames / 2 {
-                let a = f * ch;
-                let b = (frames - 1 - f) * ch;
-                for c in 0..ch { data.swap(a + c, b + c); }
-            }
+        SampleOp::Reverse => { reverse_frames(&mut data, ch, 0, frames); }
+        SampleOp::ReverseRange(lo, hi) => {
+            let (a, b) = range_frames(lo, hi, frames);
+            if b <= a { return Err("Seleccion vacia".into()); }
+            reverse_frames(&mut data, ch, a, b);
         }
         SampleOp::Silence(lo, hi) => {
             let (a, b) = range_frames(lo, hi, frames);
@@ -134,4 +145,19 @@ pub fn apply(shared: &Arc<SessionShared>, t: usize, s: usize, op: SampleOp) -> R
     }
     shared.request_load(t, s, path.clone());
     Ok(format!("{} · pico {:.2}", path, peak))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverse_range_solo_cambia_la_seleccion_y_respeta_canales() {
+        let mut data = vec![
+            1.0, 10.0, 2.0, 20.0, 3.0, 30.0, 4.0, 40.0, 5.0, 50.0,
+        ];
+        reverse_frames(&mut data, 2, 1, 4);
+        assert_eq!(data, vec![1.0, 10.0, 4.0, 40.0, 3.0, 30.0, 2.0, 20.0, 5.0, 50.0]);
+    }
 }

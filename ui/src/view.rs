@@ -6092,6 +6092,7 @@ impl SessionView {
                     for c in 0..ch { data.swap(a+c, b+c); }
                 }
             }
+            SampleOp::ReverseRange(_, _) => return Err("Reversa de selección no disponible en editor embebido de Groove".into()),
             SampleOp::Silence(lo, hi) => { let (a,b)=range_frames(lo,hi,frames); if b<=a {return Err("Selección vacía".into());} for f in a..b { for c in 0..ch { data[f*ch+c]=0.0; } } }
             SampleOp::FadeIn(lo, hi) => { let (a,b)=range_frames(lo,hi,frames); if b<=a {return Err("Selección vacía".into());} let n=(b-a) as f32; for f in a..b { let g=(f-a) as f32/n; for c in 0..ch { data[f*ch+c]*=g; } } }
             SampleOp::FadeOut(lo, hi) => { let (a,b)=range_frames(lo,hi,frames); if b<=a {return Err("Selección vacía".into());} let n=(b-a) as f32; for f in a..b { let g=1.0-(f-a) as f32/n; for c in 0..ch { data[f*ch+c]*=g; } } }

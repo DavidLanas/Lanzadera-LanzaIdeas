@@ -100,12 +100,24 @@ impl SampleEditor {
                     ui.label("Selección:");
                     match sel_range {
                         Some((lo, hi)) => {
-                            ui.label(egui::RichText::new(format!(
-                                "{:.3} → {:.3} s", lo * secs as f32, hi * secs as f32))
+                            let total = secs as f32;
+                            let mut start_sec = (lo * total).clamp(0.0, total);
+                            let mut end_sec = (hi * total).clamp(0.0, total);
+                            ui.label(egui::RichText::new(format!("{:.3} → {:.3} s", start_sec, end_sec))
                                 .size(10.0).color(T.text_dim));
+                            let start_changed = ui.add(egui::DragValue::new(&mut start_sec)
+                                .range(0.0..=total).speed(0.001).suffix(" s").prefix("inicio ")).changed();
+                            let end_changed = ui.add(egui::DragValue::new(&mut end_sec)
+                                .range(0.0..=total).speed(0.001).suffix(" s").prefix("fin ")).changed();
+                            if start_changed || end_changed {
+                                let next_lo = (start_sec / total.max(0.0001)).clamp(0.0, 1.0);
+                                let next_hi = (end_sec / total.max(0.0001)).clamp(0.0, 1.0);
+                                self.sel = Some((next_lo, next_hi));
+                            }
                             if ui.button("Silenciar").clicked() { op = Some(SampleOp::Silence(lo, hi)); }
                             if ui.button("Fade in").clicked() { op = Some(SampleOp::FadeIn(lo, hi)); }
                             if ui.button("Fade out").clicked() { op = Some(SampleOp::FadeOut(lo, hi)); }
+                            if ui.button("Reversa sel.").clicked() { op = Some(SampleOp::ReverseRange(lo, hi)); }
                             if ui.button("✂ Recortar")
                                 .on_hover_text("El archivo queda solo con la selección; el loop se reajusta y el offset vuelve a 0")
                                 .clicked()
@@ -133,6 +145,12 @@ impl SampleEditor {
                             ui.label(egui::RichText::new("arrastra sobre la onda para seleccionar")
                                 .size(10.0).color(T.text_dim));
                         }
+                    }
+                    if ui.button("Todo").on_hover_text("Selecciona todo el audio").clicked() {
+                        self.sel = Some((0.0, 1.0));
+                    }
+                    if sel_range.is_some() && ui.button("Limpiar").on_hover_text("Limpia la selección").clicked() {
+                        self.sel = None;
                     }
                     if lstart > 0.0 {
                         if ui.button("Offset 0").on_hover_text("El loop vuelve al principio del archivo").clicked() {
