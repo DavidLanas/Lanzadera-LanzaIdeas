@@ -356,7 +356,12 @@ fn scene_length_ticks(st: &SessionState, scene: usize) -> u64 {
 
 
 /// M5: aplicar automatización `Read` sobre snapshot `SessionAudio` (sin locks en RT).
-pub fn apply_arranger_automation(mut audio: lanzadera_core::audio_state::SessionAudio, rt: &ArrangementRt, tick: f64) -> lanzadera_core::audio_state::SessionAudio {
+pub fn apply_arranger_automation(audio: lanzadera_core::audio_state::SessionAudio, rt: &ArrangementRt, tick: f64) -> lanzadera_core::audio_state::SessionAudio {
+    apply_arranger_automation_with_params(audio, rt, tick, None)
+}
+
+/// M5 + `ParamQueue` RT sin locks para `AutomationTarget::Plugin/Macro`.
+pub fn apply_arranger_automation_with_params(mut audio: lanzadera_core::audio_state::SessionAudio, rt: &ArrangementRt, tick: f64, params: Option<&crate::param_queue::ParamQueue>) -> lanzadera_core::audio_state::SessionAudio {
     let tick_u = tick.floor().max(0.0) as u64;
     let n = audio.track_count as usize;
     // Timeline automation por pista.
@@ -364,7 +369,7 @@ pub fn apply_arranger_automation(mut audio: lanzadera_core::audio_state::Session
         for lane in &rt.track_automation[t] {
             if lane.mode == lanzadera_core::AutomationMode::Off { continue; }
             if let Some(v) = lanzadera_core::arrangement::automation_value(lane, tick_u) {
-                apply_target(&mut audio, t, &lane.target, v);
+                apply_target(&mut audio, t, &lane.target, v, params);
             }
         }
     }
@@ -379,23 +384,92 @@ pub fn apply_arranger_automation(mut audio: lanzadera_core::audio_state::Session
         for lane in &c.automation {
             if lane.mode == lanzadera_core::AutomationMode::Off { continue; }
             if let Some(v) = lanzadera_core::arrangement::automation_value(lane, local) {
-                apply_target(&mut audio, t, &lane.target, v);
+                apply_target(&mut audio, t, &lane.target, v, params);
             }
         }
     }
     audio
 }
 
-fn apply_target(audio: &mut lanzadera_core::audio_state::SessionAudio, t: usize, target: &lanzadera_core::AutomationTarget, value: f32) {
+fn apply_target(audio: &mut lanzadera_core::audio_state::SessionAudio, t: usize, target: &lanzadera_core::AutomationTarget, value: f32, params: Option<&crate::param_queue::ParamQueue>) {
     use lanzadera_core::AutomationTarget::*;
     match target {
         Volume => { if let Some(tr) = audio.tracks.get_mut(t) { tr.volume = value.clamp(0.0, 1.0); } }
         Pan => { if let Some(tr) = audio.tracks.get_mut(t) { tr.pan = value.clamp(-1.0, 1.0); } }
-        Send(i) => { if let Some(tr) = audio.tracks.get_mut(t) { if let Some(s)=tr.sends.get_mut(*i as usize){ *s = value.clamp(0.0,1.0); } } }
+        Send(i) => { if let Some(tr) = audio.tracks.get_mut(t) { if let Some(s)=tr.sends.get_mut(*i as usize){ *s = value.clamp(0.0, 1.0); } } }
         MasterVolume => audio.master_volume = value.clamp(0.0, 1.0),
         GrooveMaster => audio.groove_master = value.clamp(0.0, 1.0),
         Tempo => audio.tempo = (value as f64).clamp(20.0, 999.0),
-        // Plugin/Macro: targets estables; audio RT no bloquea colas. Aplicados por capa UI/M4/M8.
-        Plugin(_) | Macro(_) => {}
+        Plugin(pt) => { if let Some(q) = params { push_plugin_param(q, t, pt, value.clamp(0.0, 1.0)); } }
+        Macro(slot) => { if let Some(q) = params { push_macro_params(audio, q, t, *slot, value.clamp(0.0, 1.0)); } }
+    }
+}
+
+fn push_plugin_param(q: &crate::param_queue::ParamQueue, t: usize, pt: &lanzadera_core::ParamTarget, value: f32) {
+    use lanzadera_core::remote::DeviceRef;
+    use crate::param_queue::{ParamDevKind, ParamMsg};
+    let Ok(param_id) = pt.param_id.parse::<u32>() else { return; };
+    let slot = pt.slot;
+    let (dev_kind, slot_uid) = match pt.device {
+        DeviceRef::Instrument => (ParamDevKind::Instrument as u8, 0),
+        DeviceRef::NoteFx { slot_uid } => (ParamDevKind::NoteFx as u8, slot_uid),
+        DeviceRef::Fx { slot_uid } => (ParamDevKind::Fx as u8, slot_uid),
+    };
+    let _ = q.push(ParamMsg { track: t.min(255) as u8, dev_kind, slot, _pad: 0, slot_uid, param_id, value_bits: value.to_bits() });
+}
+
+fn push_macro_params(audio: &lanzadera_core::audio_state::SessionAudio, q: &crate::param_queue::ParamQueue, t: usize, slot: u8, value: f32) {
+    use crate::param_queue::ParamMsg;
+    let snap = &audio.mod_snapshot;
+    for m in snap.macros[..snap.macro_count].iter() {
+        if m.track as usize != t || m.slot != slot || !m.enabled { continue; }
+        if m.native_id == 0 { continue; }
+        let v = (m.min + (m.max - m.min) * value).clamp(0.0, 1.0);
+        let _ = q.push(ParamMsg { track: m.track, dev_kind: m.dev_kind, slot: m.dev_slot, _pad: 0, slot_uid: m.slot_uid, param_id: m.native_id, value_bits: v.to_bits() });
+    }
+}
+
+#[cfg(test)]
+mod automation_tests {
+    use super::*;
+    use lanzadera_core::remote::DeviceRef;
+    use lanzadera_core::{AutomationLane, AutomationMode, AutomationTarget, ParamTarget, SessionState};
+
+    fn rt_with_lane(lane: AutomationLane) -> ArrangementRt {
+        ArrangementRt { rev: 1, track_automation: vec![vec![lane]], clips: vec![], loop_region: None, markers: vec![] }
+    }
+
+    #[test]
+    fn plugin_automation_pushes_param_msg_sin_locks() {
+        let target = AutomationTarget::Plugin(ParamTarget { device: DeviceRef::Instrument, param_id: "321".into(), slot: 0 });
+        let mut lane = AutomationLane::new(target);
+        lane.mode = AutomationMode::Read;
+        lane.points = vec![lanzadera_core::arrangement::AutomationPoint { tick: 0, value: 0.75, curve: lanzadera_core::arrangement::Curve::Hold }];
+        let rt = rt_with_lane(lane);
+        let audio = lanzadera_core::audio_state::SessionAudio::from_state(&SessionState::default());
+        let q = crate::param_queue::ParamQueue::default();
+        let _ = apply_arranger_automation_with_params(audio, &rt, 0.0, Some(&q));
+        let msg = q.pop().expect("param msg");
+        assert_eq!(msg.param_id, 321);
+        assert_eq!(f32::from_bits(msg.value_bits), 0.75);
+    }
+
+    #[test]
+    fn macro_automation_aplica_mappings_a_param_queue() {
+        let mut lane = AutomationLane::new(AutomationTarget::Macro(0));
+        lane.mode = AutomationMode::Read;
+        lane.points = vec![lanzadera_core::arrangement::AutomationPoint { tick: 0, value: 1.0, curve: lanzadera_core::arrangement::Curve::Hold }];
+        let rt = rt_with_lane(lane);
+        let mut audio = lanzadera_core::audio_state::SessionAudio::from_state(&SessionState::default());
+        audio.mod_snapshot.macro_count = 1;
+        audio.mod_snapshot.macros[0] = lanzadera_core::ModMacroRt {
+            track: 0, slot: 0, native_id: 55, enabled: true, min: 0.0, max: 0.5,
+            ..Default::default()
+        };
+        let q = crate::param_queue::ParamQueue::default();
+        let _ = apply_arranger_automation_with_params(audio, &rt, 0.0, Some(&q));
+        let msg = q.pop().expect("macro mapping");
+        assert_eq!(msg.param_id, 55);
+        assert_eq!(f32::from_bits(msg.value_bits), 0.5);
     }
 }

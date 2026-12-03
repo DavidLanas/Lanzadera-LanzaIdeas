@@ -380,7 +380,7 @@ fn remove_automation_lane(st: &mut SessionState, track_id: u64, lane_index: usiz
 }
 
 fn set_automation_mode(st: &mut SessionState, track_id: u64, lane_index: usize, mode: crate::AutomationMode, track_lane: bool, clip_id: Option<u64>) {
-    with_lanes(st, track_id, track_lane, clip_id, |lanes| { if let Some(l) = lanes.get_mut(lane_index) { l.mode = mode; } });
+    with_lanes(st, track_id, track_lane, clip_id, |lanes| { if let Some(l) = lanes.get_mut(lane_index) { l.mode = mode; l.touching = false; if !matches!(mode, crate::AutomationMode::Latch) { l.latch_active = false; } } });
 }
 
 fn add_automation_point(st: &mut SessionState, track_id: u64, lane_index: usize, tick: u64, value: f32, curve: crate::arrangement::Curve, track_lane: bool, clip_id: Option<u64>) {

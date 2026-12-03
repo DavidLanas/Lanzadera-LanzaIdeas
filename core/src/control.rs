@@ -89,6 +89,9 @@ pub enum ControlCmd {
     SetFxReturnLevel { value: f32 },
     SetFxReturnTime { value: f32 },
     SetFxReturnTone { value: f32 },
+    // ── M5 automatización ──
+    /// El usuario soltó un control en `Touch`/`Latch`. No crea punto; cierra `touching`.
+    AutomationTouchEnd,
     // ── M8 Arranger / controladores (additive; mouse + MIDI) ──
     /// Alternar Launcher ↔ Arranger. `app_mode` vive en UI; `shared.view_mode` refleja.
     ToggleArranger,
@@ -223,6 +226,7 @@ impl ControlCmd {
             ControlCmd::SetFxReturnLevel { value } => (OP_SET_FX_RETURN_LEVEL, 0, 0, pack_unit(value), false, false),
             ControlCmd::SetFxReturnTime { value } => (OP_SET_FX_RETURN_TIME, 0, 0, pack_unit(value), false, false),
             ControlCmd::SetFxReturnTone { value } => (OP_SET_FX_RETURN_TONE, 0, 0, pack_unit(value), false, false),
+            ControlCmd::AutomationTouchEnd => (OP_ARRANGER, 24, 0, 0, false, false),
             // M8 arranger: OP_ARRANGER + sub en `a`.
             ControlCmd::ToggleArranger => (OP_ARRANGER, 0, 0, 0, false, false),
             ControlCmd::ToggleLoop => (OP_ARRANGER, 1, 0, 0, false, false),
@@ -335,6 +339,7 @@ impl ControlCmd {
                 21 => ControlCmd::Redo,
                 22 => ControlCmd::ZoomIn,
                 23 => ControlCmd::ZoomOut,
+                24 => ControlCmd::AutomationTouchEnd,
                 _ => return None,
             },
             _ => return None,

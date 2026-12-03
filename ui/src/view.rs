@@ -2956,7 +2956,7 @@ impl SessionView {
                                             shared.queue_remote_cmd(RemoteCmd::AddOrUpdateMapping {
                                                 track, device: active_device, page: page_idx, slot: m,
                                                 mapping: lanzadera_core::remote::MacroMapping::new(lanzadera_core::remote::ParamTarget {
-                                                    device: active_device, param_id: (*pid).clone(),
+                                                    device: active_device, param_id: (*pid).clone(), slot: 0,
                                                 }),
                                             });
                                             ui.close_menu();
@@ -3336,7 +3336,7 @@ impl SessionView {
                                 if ui.button(format!("Param · {}", trunc(&label, 22))).clicked() {
                                     shared.queue_mod_cmd(ModCmd::AddOrUpdateRouting { track, routing: ModRouting::new(
                                         src.id,
-                                        ModTarget::Param(ParamTarget { device: *dev, param_id: pid.clone() }),
+                                        ModTarget::Param(ParamTarget { device: *dev, param_id: pid.clone(), slot: 0 }),
                                     ) });
                                     ui.close_menu();
                                 }

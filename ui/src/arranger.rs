@@ -871,6 +871,13 @@ pub fn handle_shortcuts(ctx: &egui::Context, shared: &SessionShared, view: &mut 
     }
     if cmd && key(Key::Y) { view.redo(shared); return; }
 
+    // Transporte sin ratón.
+    if key(Key::Space) {
+        let playing = snap.playing;
+        shared.apply_control(if playing { lanzadera_core::ControlCmd::Stop } else { lanzadera_core::ControlCmd::Play });
+    }
+    if !cmd && key(Key::R) { shared.apply_control(lanzadera_core::ControlCmd::Record); }
+
     // Herramientas
     if !cmd {
         if key(Key::V) { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Pointer); }

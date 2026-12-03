@@ -51,6 +51,9 @@ pub struct ParamTarget {
     pub device: DeviceRef,
     /// ID estable del parámetro reportado por el host/plugin.
     pub param_id: String,
+    /// Índice dentro de la cadena CLAP (0 instrumento/default; VST3 usa `slot_uid`).
+    #[serde(default)]
+    pub slot: u8,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -334,7 +337,7 @@ mod tests {
             },
             RemoteCmd::AddOrUpdateMapping {
                 track: 0, device: DeviceRef::Instrument, page: 0, slot: 0,
-                mapping: MacroMapping::new(ParamTarget { device: DeviceRef::Instrument, param_id: "99".into() }),
+                mapping: MacroMapping::new(ParamTarget { device: DeviceRef::Instrument, param_id: "99".into(), slot: 0 }),
             },
         ];
         for cmd in cmds {
@@ -347,7 +350,7 @@ mod tests {
     #[test]
     fn mapping_linear_min_max() {
         let m = MacroMapping {
-            target: ParamTarget { device: DeviceRef::Instrument, param_id: "cutoff".into() },
+            target: ParamTarget { device: DeviceRef::Instrument, param_id: "cutoff".into(), slot: 0 },
             min: 0.2, max: 0.8, curve: MappingCurve::Linear, enabled: true,
         };
         assert!((m.map_value(0.0) - 0.2).abs() < 1e-6);
@@ -360,12 +363,12 @@ mod tests {
         let mut slot = MacroSlot::default();
         for i in 0..MACRO_MAPPINGS_PER_SLOT {
             let ok = slot.add_or_update_mapping(MacroMapping::new(ParamTarget {
-                device: DeviceRef::Instrument, param_id: format!("p{i}")
+                device: DeviceRef::Instrument, param_id: format!("p{i}"), slot: 0
             }));
             assert!(ok);
         }
         let ok = slot.add_or_update_mapping(MacroMapping::new(ParamTarget {
-            device: DeviceRef::Instrument, param_id: "extra".into()
+            device: DeviceRef::Instrument, param_id: "extra".into(), slot: 0
         }));
         assert!(!ok);
         assert_eq!(slot.mappings.len(), MACRO_MAPPINGS_PER_SLOT);

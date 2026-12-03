@@ -1047,7 +1047,7 @@ impl Renderer {
             self.engine.samples_per_tick(),
             &mut self.events,
         );
-        let audio_owned = crate::arrange_engine::apply_arranger_automation(*audio, &rt_arc, self.engine.position_ticks());
+        let audio_owned = crate::arrange_engine::apply_arranger_automation_with_params(*audio, &rt_arc, self.engine.position_ticks(), Some(&shared.param_rx));
         let audio = &audio_owned; // snapshot con automatización aplicada (Copy; sin locks)
         self.arrange_rt_arc = Some(rt_arc);
         for f in 0..frames {

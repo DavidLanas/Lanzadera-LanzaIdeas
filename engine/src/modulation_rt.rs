@@ -570,7 +570,7 @@ mod tests {
         let c = st.tracks[0].remote_controls.container_mut(DeviceRef::Instrument).unwrap();
         c.params.push(("321".into(), "Resonance".into(), 0.2));
         c.pages[0].slots[0].add_or_update_mapping(MacroMapping {
-            target: ParamTarget { device: DeviceRef::Instrument, param_id: "321".into() },
+            target: ParamTarget { device: DeviceRef::Instrument, param_id: "321".into(), slot: 0 },
             min: 0.2, max: 0.8, curve: MappingCurve::Linear, enabled: true,
         });
         let id = fuente_constante(&mut st);

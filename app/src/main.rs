@@ -313,6 +313,10 @@ impl eframe::App for LanzaderaApp {
         if let Some(a) = &mut self._audio { a.poll_gui_requests(); }
 
         self.view.show(ctx, &self.shared, self._audio.is_some());
+        // Cerrar automatización `Touch` al soltar mouse/control. `Latch` no se cancela.
+        if ctx.input(|i| i.pointer.any_released()) {
+            self.shared.apply_control(ControlCmd::AutomationTouchEnd);
+        }
 
         // Errores de carga/GUI de plugins (antes solo salian por stderr).
         #[cfg(feature = "clap")]

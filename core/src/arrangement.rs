@@ -366,6 +366,12 @@ pub struct AutomationLane {
     pub visible: bool,
     #[serde(default)]
     pub height: f32,
+    /// `AutomationMode::Touch`: el control está siendo movido ahora.
+    #[serde(default)]
+    pub touching: bool,
+    /// `AutomationMode::Latch`: grabación latched activa tras tocar.
+    #[serde(default)]
+    pub latch_active: bool,
 }
 
 impl AutomationLane {
@@ -376,6 +382,8 @@ impl AutomationLane {
             points: Vec::new(),
             visible: true,
             height: 40.0,
+            touching: false,
+            latch_active: false,
         }
     }
 }

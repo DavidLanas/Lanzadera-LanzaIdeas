@@ -809,7 +809,7 @@ mod tests {
         let mut p = ModPatch::default();
         let id = p.add_source(ModSourceKind::Lfo).unwrap();
         p.routings.push(ModRouting::new(id, ModTarget::Param(ParamTarget {
-            device: DeviceRef::Instrument, param_id: "42".into(),
+            device: DeviceRef::Instrument, param_id: "42".into(), slot: 0,
         })));
         let params = vec![("42".to_string(), "Cutoff".to_string(), 0.5f32)];
         let rt = compile_patch_rt(&p, &params);

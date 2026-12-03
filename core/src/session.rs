@@ -743,6 +743,7 @@ impl SessionState {
             ControlCmd::Undo | ControlCmd::Redo => {} // historial global en UI
             ControlCmd::ZoomIn => { self.arrangement.view.zoom_x = (self.arrangement.view.zoom_x * 1.25).min(0.5); }
             ControlCmd::ZoomOut => { self.arrangement.view.zoom_x = (self.arrangement.view.zoom_x * 0.8).max(0.002); }
+            ControlCmd::AutomationTouchEnd => {},
         }
     }
 }
