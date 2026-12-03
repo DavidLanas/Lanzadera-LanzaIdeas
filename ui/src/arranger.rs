@@ -917,6 +917,19 @@ pub fn handle_shortcuts(ctx: &egui::Context, shared: &SessionShared, view: &mut 
     if cmd && key(Key::ArrowDown) { for c in &sel { apply_edit(shared, ArrangeEdit::TransposeClip { id: c.id, semitones: -1 }); } }
     if cmd && key(Key::L) { for c in &sel { apply_edit(shared, ArrangeEdit::LegatoClip { id: c.id }); } }
 
+    // Loop region (no selección) / legato (Ctrl+L)
+    if !cmd && key(Key::L) && sel.is_empty() { shared.edit(|st| { let l = &mut st.arrangement.loop_region; l.enabled = !l.enabled; }); }
+
+    // Zoom horizontal sin ratón.
+    if !cmd {
+        if key(Key::Plus) || key(Key::Equals) { let z = (snap.arrangement.view.zoom_x * 1.25).min(0.5); shared.edit(move |st| st.arrangement.view.zoom_x = z); }
+        if key(Key::Minus) { let z = (snap.arrangement.view.zoom_x * 0.8).max(0.002); shared.edit(move |st| st.arrangement.view.zoom_x = z); }
+    }
+
+    // Cursor / marcadores sin ratón.
+    if cmd && key(Key::Home) { shared.edit(|st| st.arrangement.view.cursor_tick = 0); }
+    if !cmd && key(Key::Home) { shared.edit(|st| st.arrangement.view.cursor_tick = 0); }
+
     // Delete
     if key(Key::Delete) || key(Key::Backspace) {
         for c in &sel { apply_edit(shared, ArrangeEdit::RemoveClip { id: c.id }); }
