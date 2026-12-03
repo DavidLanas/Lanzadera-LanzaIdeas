@@ -894,3 +894,25 @@ fn duplicate_selection(shared: &SessionShared, view: &mut SessionView, snap: &Ar
 pub fn pass_scene_to_arranger(shared: &SessionShared, scene: usize, at_tick: u64, repeats: u32, length_ticks: Option<u64>) -> Vec<u64> {
     shared.pass_scene(scene, at_tick, repeats, length_ticks)
 }
+
+/// M2 audio clip: source `ClipSourceKind::Audio`, no destructivo; `request_arrange_load` decodifica.
+pub fn create_audio_clip(shared: &SessionShared, track_id: u64, at_tick: u64, path: String, length_tick: u64) {
+    let len = length_tick.max(1);
+    let name = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("Audio").to_string();
+    let source_id = shared.edit(|st| {
+        let src_id = st.arrangement.alloc_id();
+        let id = st.arrangement.alloc_id();
+        st.arrangement.sources.push(ClipSource {
+            id: src_id,
+            kind: ClipSourceKind::Audio { path: path.clone(), sample_rate: 48000, channels: 2, frames: 0 },
+            automation: vec![],
+        });
+        st.arrangement.add_clip(ArrangeClip {
+            id, track_id, source_id: src_id, start_tick: at_tick, length_tick: len, content_offset_tick: 0,
+            loop_start_tick: 0, loop_length_tick: len, loop_count: 0, name, color: [180, 120, 200],
+            muted: false, gain_db: 0.0, fade_in: Fade::default(), fade_out: Fade::default(), reverse: false, take: None, linked: false,
+        });
+        src_id
+    });
+    shared.request_arrange_load(source_id, path);
+}

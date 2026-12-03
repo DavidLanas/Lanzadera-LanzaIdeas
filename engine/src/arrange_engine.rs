@@ -115,6 +115,7 @@ pub struct ArrangeEngine {
 #[derive(Clone, Copy, Debug)]
 pub struct ArrangeAudioInfo {
     pub source_id: u64,
+    pub fade: f32,
     pub phase_frames: f64,
     pub loop_frames: f64,
     pub start_frame: usize,
@@ -151,8 +152,17 @@ impl ArrangeEngine {
                 (loop_ticks * frames_per_tick).max(1.0)
             } else { f64::MAX };
             let reverse_phase = if c.reverse { total_frames as f64 - phase } else { phase };
+            // Fades no-destructivos (ticks); gain del clip.
+            let local_ticks = local;
+            let fade_in = c.fade_in_tick as f64;
+            let fade_out = c.fade_out_tick as f64;
+            let mut fade = 1.0f32;
+            if fade_in > 0.0 && local_ticks < fade_in { fade *= (local_ticks / fade_in) as f32; }
+            let remaining = (end - tick).max(0.0);
+            if fade_out > 0.0 && remaining < fade_out { fade *= (remaining / fade_out) as f32; }
             return Some(ArrangeAudioInfo {
                 source_id,
+                fade,
                 phase_frames: reverse_phase,
                 loop_frames,
                 start_frame,

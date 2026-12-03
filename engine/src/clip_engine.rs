@@ -62,6 +62,9 @@ pub struct ClipEngine {
     restart_q: Option<u64>,
     /// Durante un reinicio de escena, start_clip NO es idempotente.
     force_restart: bool,
+    /// Cuantización LCM: esperar ciclo completo `lcm(qt, clip_loop, groove_loop)`.
+    /// Default `false` preserva comportamiento histórico `lcm(qt, gcd(loops))`.
+    pub quantize_align_full_cycle: bool,
 }
 
 impl ClipEngine {
@@ -78,12 +81,18 @@ impl ClipEngine {
             groove_loop_ticks: 0,
             restart_q: None,
             force_restart: false,
+            quantize_align_full_cycle: false,
         }
     }
 
     /// Actualiza el ciclo de Groove Machine (llamar cada bloque desde el audio).
     pub fn set_groove_loop_ticks(&mut self, ticks: u32) {
         self.groove_loop_ticks = ticks;
+    }
+
+    /// Seleccionar cuantización mínima histórica vs LCM de ciclo completo.
+    pub fn set_quantize_align_full_cycle(&mut self, full_cycle: bool) {
+        self.quantize_align_full_cycle = full_cycle;
     }
 
     /// Llamado desde el audio callback. Sin locks ni reservas.
@@ -103,6 +112,9 @@ impl ClipEngine {
         }
         let gt = self.groove_loop_ticks as u64;
         if gt == 0 || clip_loop_ticks == 0 {
+            if self.quantize_align_full_cycle && clip_loop_ticks > 0 {
+                return lanzadera_core::arrangement::lcm_ticks(qt, clip_loop_ticks).unwrap_or(qt).max(1);
+            }
             return qt;
         }
         // El clip solo necesita caer en un múltiplo de MCD(loop_clip, loop_groove):
@@ -110,7 +122,13 @@ impl ClipEngine {
         // uno de 4 sobre 8 espera como mucho 4. (Antes: MCM(q, groove) siempre.)
         let period = Self::gcd_u64(clip_loop_ticks, gt);
         let g = Self::gcd_u64(qt, period);
-        qt / g * period
+        let minimal = qt / g * period;
+        if self.quantize_align_full_cycle {
+            // LCM(qt, clip_loop, groove_loop) con saturación.
+            let loop_lcm = lanzadera_core::arrangement::lcm_ticks(clip_loop_ticks, gt).unwrap_or(period.max(1));
+            return lanzadera_core::arrangement::lcm_ticks(qt, loop_lcm).unwrap_or(minimal.max(1)).max(1);
+        }
+        minimal
     }
 
     fn gcd_u64(mut a: u64, mut b: u64) -> u64 {

@@ -1257,7 +1257,7 @@ impl Renderer {
                                 let i0 = (p as usize).min(df - 1);
                                 let i1 = if info.reverse { i0.saturating_sub(1) } else { (i0 + 1) % df };
                                 let fr = (p - i0 as f64) as f32;
-                                let gain = info.gain;
+                                let gain = info.gain * info.fade;
                                 if ch == 1 {
                                     let a = sd.data[i0]; let b = sd.data[i1];
                                     let smp = a + (b - a) * fr;

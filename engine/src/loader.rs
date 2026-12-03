@@ -30,7 +30,20 @@ pub fn spawn(shared: Arc<SessionShared>, target_rate: u32) -> std::thread::JoinH
             // Arranger audio source -> ArrangeSampleStore.
             if req.track == usize::MAX {
                 match decode_file(&req.path, target_rate) {
-                    Ok(sd) => { shared.arrange_samples.store(req.scene as u64, Arc::new(sd)); *shared.status.lock().unwrap() = LoadStatus::Ready; }
+                    Ok(sd) => {
+                        let sid = req.scene as u64;
+                        let sr = sd.sample_rate; let ch = sd.channels.max(1);
+                        let frames = (sd.data.len() / ch.max(1) as usize) as u64;
+                        shared.arrange_samples.store(sid, Arc::new(sd));
+                        shared.edit(|st| {
+                            if let Some(src) = st.arrangement.sources.iter_mut().find(|s| s.id == sid) {
+                                if let lanzadera_core::ClipSourceKind::Audio { sample_rate, channels, frames: fr, .. } = &mut src.kind {
+                                    *sample_rate = sr; *channels = ch; *fr = frames;
+                                }
+                            }
+                        });
+                        *shared.status.lock().unwrap() = LoadStatus::Ready;
+                    }
                     Err(e) => { *shared.status.lock().unwrap() = LoadStatus::Error(format!("{}: {}", req.path, e)); }
                 }
                 continue;
