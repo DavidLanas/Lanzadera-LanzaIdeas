@@ -44,7 +44,7 @@ pub struct RtClip {
 
 impl RtClip {
     pub fn end_tick(&self) -> u64 { self.start_tick.saturating_add(self.length_tick) }
-    pub fn loop_len(&self) -> u64 { self.loop_length_tick.max(1).min(self.length_tick.max(1)) }
+    pub fn loop_len(&self) -> u64 { self.loop_length_tick.max(1) }
     pub fn repeats(&self) -> u32 { if self.loop_count == 0 { 1 } else { self.loop_count + 1 } }
 }
 
@@ -329,7 +329,7 @@ pub fn pass_scene(st: &mut SessionState, scene: usize, at_tick: u64, repeats: u3
                 content_offset_tick: loop_start_tick,
                 loop_start_tick,
                 loop_length_tick: src_len,
-                loop_count: 0,
+                loop_count: (clip.loop_count as u32).max(loop_count_covering(len, src_len)),
                 name: clip.name.clone(),
                 color: clip.color,
                 muted: false,
@@ -349,13 +349,25 @@ pub fn pass_scene(st: &mut SessionState, scene: usize, at_tick: u64, repeats: u3
 }
 
 fn scene_length_ticks(st: &SessionState, scene: usize) -> u64 {
-    let mut max = TICKS_PER_BAR;
+    // Escena completa = LCM de la duración total de cada clip, no `max` ni primera escena.
+    let mut scene_len = TICKS_PER_BAR;
+    let mut any = false;
     for tr in &st.tracks {
         if let Some(Some(c)) = tr.clips.get(scene) {
-            max = max.max(c.loop_bars.max(1) as u64 * TICKS_PER_BAR);
+            any = true;
+            let src_len = c.loop_bars.max(1) as u64 * TICKS_PER_BAR;
+            let repeats = if c.loop_count == 0 { 1 } else { c.loop_count as u64 + 1 };
+            let clip_total = src_len.saturating_mul(repeats).max(1);
+            scene_len = if scene_len == TICKS_PER_BAR && !any { clip_total } else { lanzadera_core::arrangement::lcm_ticks(scene_len, clip_total).unwrap_or(scene_len.max(clip_total)) };
         }
     }
-    max
+    if any { scene_len.max(1) } else { TICKS_PER_BAR }
+}
+
+fn loop_count_covering(length_tick: u64, loop_length_tick: u64) -> u32 {
+    let loop_len = loop_length_tick.max(1);
+    let covering = length_tick.max(1).div_ceil(loop_len).saturating_sub(1);
+    covering.min(u32::MAX as u64) as u32
 }
 
 
@@ -475,5 +487,33 @@ mod automation_tests {
         let msg = q.pop().expect("macro mapping");
         assert_eq!(msg.param_id, 55);
         assert_eq!(f32::from_bits(msg.value_bits), 0.5);
+    }
+}
+
+#[cfg(test)]
+mod scene_pass_tests {
+    use super::*;
+
+    #[test]
+    fn pass_scene_cierra_todos_los_clips_en_lcm_sin_perder_loop() {
+        let mut st = SessionState::default();
+        // Escena 0; pista 0 MIDI 8 compases; pista 1 audio 12 compases.
+        let mut midi = lanzadera_core::Clip::default(); midi.loop_bars = 8; midi.name = "midi8".into();
+        let mut audio = lanzadera_core::Clip::default(); audio.loop_bars = 12; audio.name = "bass12".into(); audio.audio_path = Some("/tmp/bass.wav".into());
+        st.tracks[0].clips[0] = Some(midi);
+        st.tracks[1].clips[0] = Some(audio);
+        let created = pass_scene(&mut st, 0, 0, 1, None);
+        assert_eq!(created.len(), 2);
+        let scene_len = 24 * TICKS_PER_BAR; // LCM(8,12)
+        for c in &st.arrangement.clips {
+            assert_eq!(c.length_tick, scene_len, "todas las pistas cierran juntas");
+            assert!(!c.loop_length_tick.min(1).eq(&0));
+        }
+        let m8 = st.arrangement.clips.iter().find(|c| c.name == "midi8").unwrap();
+        let b12 = st.arrangement.clips.iter().find(|c| c.name == "bass12").unwrap();
+        assert_eq!(m8.loop_length_tick, 8 * TICKS_PER_BAR);
+        assert_eq!(m8.loop_count, 2, "8 compases se loopea 3 veces dentro de 24");
+        assert_eq!(b12.loop_length_tick, 12 * TICKS_PER_BAR);
+        assert_eq!(b12.loop_count, 1, "12 compases se loopea 2 veces dentro de 24");
     }
 }

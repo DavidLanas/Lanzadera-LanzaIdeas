@@ -528,6 +528,7 @@ impl SessionShared {
                     let Some(clip) = tr.clips.get(scene).and_then(|c| c.clone()) else { return 0; };
                     let track_id = tr.id;
                     let src_len = clip.loop_bars.max(1) as u64 * lanzadera_core::TICKS_PER_BAR;
+                    let scene_len = capture_scene_length(st, scene);
                     let loop_start_tick = ((clip.loop_start_sec.max(0.0) as f64 * st.tempo.max(1.0) / 60.0 * lanzadera_core::PPQ as f64).round() as u64).max(0);
                     let src_id = st.arrangement.alloc_id();
                     let kind = if let Some(path) = clip.audio_path.clone() {
@@ -539,8 +540,9 @@ impl SessionShared {
                     st.arrangement.sources.push(lanzadera_core::ClipSource { id: src_id, kind, automation: vec![] });
                     let id = st.arrangement.alloc_id();
                     st.arrangement.add_clip(lanzadera_core::ArrangeClip {
-                        id, track_id, source_id: src_id, start_tick: ev.at_tick, length_tick: src_len,
-                        content_offset_tick: loop_start_tick, loop_start_tick, loop_length_tick: src_len, loop_count: 0,
+                        id, track_id, source_id: src_id, start_tick: ev.at_tick, length_tick: scene_len,
+                        content_offset_tick: loop_start_tick, loop_start_tick, loop_length_tick: src_len,
+                        loop_count: (clip.loop_count as u32).max(capture_loop_covering(scene_len, src_len)),
                         name: clip.name.clone(), color: clip.color, muted: false, gain_db: 0.0,
                         fade_in: lanzadera_core::Fade::default(), fade_out: lanzadera_core::Fade::default(), reverse: false, take: None, linked: false,
                     });
@@ -562,11 +564,8 @@ impl SessionShared {
             crate::capture::CAPTURE_STOP => {
                 let id = self.active_capture[slot].swap(0, Ordering::Relaxed);
                 if id == 0 { return; }
-                self.edit(|st| {
-                    let Some(c) = st.arrangement.clip_mut(id) else { return; };
-                    let len = ev.at_tick.saturating_sub(c.start_tick).max(1);
-                    c.length_tick = len;
-                });
+                // `CaptureStop` cierra evento; no recorta el loop/clip capturado.
+                self.active_capture[slot].store(0, Ordering::Relaxed);
             }
             _ => {}
         }
@@ -1737,4 +1736,25 @@ mod automation_record_tests {
         assert!(lane.latch_active);
         assert!(!lane.points.is_empty());
     }
+}
+
+
+fn capture_scene_length(st: &lanzadera_core::SessionState, scene: usize) -> u64 {
+    let mut scene_len = lanzadera_core::TICKS_PER_BAR;
+    let mut any = false;
+    for tr in &st.tracks {
+        if let Some(Some(c)) = tr.clips.get(scene) {
+            any = true;
+            let src_len = c.loop_bars.max(1) as u64 * lanzadera_core::TICKS_PER_BAR;
+            let repeats = if c.loop_count == 0 { 1 } else { c.loop_count as u64 + 1 };
+            let clip_total = src_len.saturating_mul(repeats).max(1);
+            scene_len = if !any { clip_total } else { lanzadera_core::arrangement::lcm_ticks(scene_len, clip_total).unwrap_or(scene_len.max(clip_total)) };
+        }
+    }
+    if any { scene_len.max(1) } else { lanzadera_core::TICKS_PER_BAR }
+}
+
+fn capture_loop_covering(length_tick: u64, loop_length_tick: u64) -> u32 {
+    let covering = length_tick.max(1).div_ceil(loop_length_tick.max(1)).saturating_sub(1);
+    covering.min(u32::MAX as u64) as u32
 }
