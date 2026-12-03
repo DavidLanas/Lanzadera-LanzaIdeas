@@ -34,6 +34,25 @@ pub struct SampleData {
 /// Almacén por slot (track × escena) con publicación atómica.
 pub struct SlotStore<T> { slots: [ArcSwapOption<T>; MAX_TRACKS * MAX_SCENES] }
 
+
+pub const MAX_ARRANGE_SAMPLES: usize = lanzadera_core::ARRANGER_MAX_CLIPS;
+
+/// Muestras de arranger por `source_id`, publicadas atómicamente. Audio lee lock-free.
+pub struct ArrangeSampleStore { slots: Vec<ArcSwapOption<SampleData>> }
+
+impl ArrangeSampleStore {
+    pub fn new() -> Self { ArrangeSampleStore { slots: (0..MAX_ARRANGE_SAMPLES).map(|_| ArcSwapOption::from(None)).collect() } }
+    pub fn load(&self, source_id: u64) -> Option<Arc<SampleData>> {
+        self.slots.get(source_id as usize).and_then(|s| s.load_full())
+    }
+    pub fn store(&self, source_id: u64, v: Arc<SampleData>) {
+        if let Some(slot) = self.slots.get(source_id as usize) { slot.store(Some(v)); }
+    }
+    pub fn clear(&self, source_id: u64) {
+        if let Some(slot) = self.slots.get(source_id as usize) { slot.store(None); }
+    }
+}
+
 impl<T> SlotStore<T> {
     pub fn new() -> Self { SlotStore { slots: std::array::from_fn(|_| ArcSwapOption::from(None)) } }
     pub fn load(&self, t: usize, s: usize) -> Option<Arc<T>> { self.slots[t * MAX_SCENES + s].load_full() }
@@ -57,7 +76,11 @@ pub struct LoadRequest { pub track: usize, pub scene: usize, pub path: String }
 pub struct SessionShared {
     pub state: Mutex<SessionState>,
     pub audio: TripleBuffer<SessionAudio>,
+    /// Arranger snapshot RT, publicado con `ArcSwapOption` (sin locks en audio).
+    pub arrangement_rt: crate::arrange_engine::ArrangementRtShared,
     pub samples: SampleStore,
+    /// Muestras de arranger por `ClipSource.id`.
+    pub arrange_samples: ArrangeSampleStore,
     pub notes: NoteStore,
     pub status: Mutex<LoadStatus>,
     pub persist: Arc<Mutex<String>>,
@@ -205,7 +228,8 @@ impl SessionShared {
         let _ = GROOVE_DEFAULT_JSON.set(groove_model.to_json());
         Arc::new(SessionShared {
             state: Mutex::new(state), audio,
-            samples: SampleStore::new(), notes: NoteStore::new(),
+            arrangement_rt: ArcSwapOption::from(None),
+            samples: SampleStore::new(), arrange_samples: ArrangeSampleStore::new(), notes: NoteStore::new(),
             status: Mutex::new(LoadStatus::Idle), persist,
             resync: AtomicBool::new(false), rescan: AtomicBool::new(false),
             ctrl_rx: Arc::new(Spsc::default()), trig_rx: Spsc::default(),
@@ -284,6 +308,8 @@ impl SessionShared {
             snapshot.groove_loop_ticks = 0;
         }
         self.audio.publish(|a| *a = snapshot);
+        let rev = self.transport_ticks.load(Ordering::Relaxed).wrapping_add(1);
+        self.arrangement_rt.store(Some(Arc::new(crate::arrange_engine::ArrangementRt::from_state(&s, rev))));
         if let Ok(mut p) = self.persist.lock() { *p = s.to_json(); }
         self.resync.store(true, Ordering::Relaxed);
         r
@@ -425,6 +451,16 @@ impl SessionShared {
         });
         *self.status.lock().unwrap() = LoadStatus::Loading { track: t as u8, scene: s as u8 };
         self.load_queue.lock().unwrap().push_back(LoadRequest { track: t, scene: s, path });
+    }
+
+    /// Puente launcher → arranger: `pass_scene`. Crea clips MIDI + ownership arranger.
+    pub fn pass_scene(&self, scene: usize, at_tick: u64, repeats: u32, length_ticks: Option<u64>) -> Vec<u64> {
+        self.edit(|st| crate::arrange_engine::pass_scene(st, scene, at_tick, repeats, length_ticks))
+    }
+
+    /// Carga audio para `ClipSource::Audio` de arranger (`source_id`). `track == usize::MAX` marca arranger.
+    pub fn request_arrange_load(&self, source_id: u64, path: String) {
+        self.load_queue.lock().unwrap().push_back(LoadRequest { track: usize::MAX, scene: source_id as usize, path });
     }
 
     /// Asigna (o quita con None) el plugin CLAP de una pista y pide reinicio.

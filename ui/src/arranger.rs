@@ -9,9 +9,10 @@
 use egui::{Color32, RichText, Sense, Stroke, Vec2};
 use lanzadera_core::arrangement::TimeSignature;
 use lanzadera_core::{
-    ArrangeClip, Arrangement, ArrangerTool, ClipSourceKind, DockTab, Snap, Track, TrackKind,
-    TrackSourceMode,
+    ArrangeClip, Arrangement, ArrangerTool, ClipSource, ClipSourceKind, DockTab, Fade, Snap, Track,
+    TrackKind, TrackSourceMode, TICKS_PER_BAR,
 };
+use lanzadera_core::edit::{apply_arrange_edit, ArrangeEdit};
 use lanzadera_engine::shared::SessionShared;
 
 use crate::theme::T;
@@ -37,6 +38,21 @@ const RULER_H: f32 = 28.0;
 const STATUS_H: f32 = 22.0;
 const TRACK_W: f32 = 196.0;
 const HEADER_H: f32 = 18.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrangerDragKind { Move, ResizeLeft, ResizeRight, RubberBand }
+
+#[derive(Clone, Copy, Debug)]
+pub struct ArrangerDrag {
+    pub kind: ArrangerDragKind,
+    pub clip_id: u64,
+    pub start_pos: egui::Pos2,
+    pub start_tick: u64,
+    pub start_track: usize,
+    pub orig_start: u64,
+    pub orig_len: u64,
+    pub orig_track_id: u64,
+}
 
 /// Render del modo Arranger. `view` es la sesión egui; el modelo vive en `SessionState.arrangement`.
 pub fn render(ctx: &egui::Context, shared: &SessionShared, view: &mut SessionView) {
@@ -342,6 +358,13 @@ fn render_tracks(
                             T.text_bright,
                         );
                     }
+                    // Interruptor por pista: launcher ↔ arranger ownership.
+                    let btn_rect = egui::Rect::from_min_size(rect.right_top() + Vec2::new(-24.0, 4.0), Vec2::new(20.0, 16.0));
+                    let source_label = source.to_string();
+                    if ui.put(btn_rect, egui::Button::new(egui::RichText::new(source_label).size(9.0)).sense(Sense::click())).clicked() {
+                        let new_mode = match tr.source_mode { TrackSourceMode::Arranger => TrackSourceMode::Launcher, _ => TrackSourceMode::Arranger };
+                        shared.edit(move |st| { if let Some(tr) = st.tracks.get_mut(idx) { tr.source_mode = new_mode; } });
+                    }
                 }
             });
         });
@@ -360,7 +383,7 @@ fn kind_label(k: TrackKind) -> &'static str {
 fn render_canvas(
     ctx: &egui::Context,
     shared: &SessionShared,
-    _view: &mut SessionView,
+    view: &mut SessionView,
     snap: &ArrangerSnap,
     play_tick: u64,
 ) {
@@ -456,13 +479,97 @@ fn render_canvas(
                         [egui::pos2(px, rect.top()), egui::pos2(px, rect.bottom())],
                         Stroke::new(1.5, T.clip_playing),
                     );
-                    // Click set cursor
+                    // ── M2 clip editing + cursor ──
+                    let tool = snap.arrangement.view.tool;
+                    let pos = resp.interact_pointer_pos();
+                    let tick_at = |p: egui::Pos2| snap.arrangement.snap_tick((scroll as f32 + (p.x - rect.left()) / zoom).max(0.0) as u64);
+                    let track_at = |p: egui::Pos2| ((p.y - rect.top()) / track_h).floor().max(0.0) as usize;
+
                     if resp.clicked() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            let tick =
-                                (scroll as f32 + (pos.x - rect.left()) / zoom).max(0.0) as u64;
-                            let snapped = snap.arrangement.snap_tick(tick);
+                        if let Some(p) = pos {
+                            let snapped = tick_at(p);
                             shared.edit(move |st| st.arrangement.view.cursor_tick = snapped);
+                            let track_index = track_at(p);
+                            let hit = hit_test_clip(snap, track_index, p, rect, scroll, zoom, track_h);
+                            let track_id = snap.tracks.get(track_index).map(|t| t.id).unwrap_or(0);
+                            match tool {
+                                ArrangerTool::Pointer => {
+                                    if let Some(h) = hit {
+                                        let id = h.id;
+                                        let shift = ctx.input(|i| i.modifiers.shift);
+                                        let cmd = ctx.input(|i| i.modifiers.command);
+                                        if shift || cmd {
+                                            let mut sel = view.arranger_selected.clone();
+                                            if let Some(pos) = sel.iter().position(|x| *x == id) { sel.remove(pos); } else { sel.push(id); }
+                                            set_selection(shared, view, sel);
+                                        } else { set_selection(shared, view, vec![id]); }
+                                    } else { set_selection(shared, view, vec![]); }
+                                }
+                                ArrangerTool::Pencil => { if hit.is_none() { create_midi_clip(shared, track_id, snapped, TICKS_PER_BAR); } }
+                                ArrangerTool::Blade => { if let Some(h) = hit { apply_edit(shared, ArrangeEdit::SplitClip { id: h.id, at_tick: snapped }); } }
+                                ArrangerTool::Eraser => { if let Some(h) = hit { apply_edit(shared, ArrangeEdit::RemoveClip { id: h.id }); } }
+                                ArrangerTool::Mute => {
+                                    if let Some(h) = hit {
+                                        if let Some(c) = snap.arrangement.clip(h.id) {
+                                            apply_edit(shared, ArrangeEdit::SetClipMuted { id: h.id, muted: !c.muted });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Pointer drag: move / resize both edges. Ctrl=copy on release.
+                    if resp.drag_started() {
+                        if let Some(p) = pos {
+                            let track_index = track_at(p);
+                            if let Some(h) = hit_test_clip(snap, track_index, p, rect, scroll, zoom, track_h) {
+                                let kind = match h.edge { -1 => ArrangerDragKind::ResizeLeft, 1 => ArrangerDragKind::ResizeRight, _ => ArrangerDragKind::Move };
+                                if let Some(c) = snap.arrangement.clip(h.id) {
+                                    view.arranger_drag = Some(ArrangerDrag {
+                                        kind, clip_id: h.id, start_pos: p, start_tick: tick_at(p), start_track: track_index,
+                                        orig_start: c.start_tick, orig_len: c.length_tick, orig_track_id: c.track_id,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if resp.drag_stopped() {
+                        if let Some(d) = view.arranger_drag.take() {
+                            if let Some(p) = pos {
+                                let dx_ticks = ((p.x - d.start_pos.x) / zoom) as i64;
+                                let arrangement = &snap.arrangement;
+                                match d.kind {
+                                    ArrangerDragKind::Move => {
+                                        let new_start = arrangement.snap_tick((d.orig_start as i64 + dx_ticks).max(0) as u64);
+                                        let new_track = track_at(p);
+                                        let new_track_id = snap.tracks.get(new_track).map(|t| t.id).unwrap_or(d.orig_track_id);
+                                        let copy = ctx.input(|i| i.modifiers.command);
+                                        if copy {
+                                            // Ctrl+drag copia independiente (misma pista; cross-track via Ctrl+C/V).
+                                            apply_edit(shared, ArrangeEdit::DuplicateClip {
+                                                id: d.clip_id,
+                                                dx_ticks: new_start.saturating_sub(d.orig_start),
+                                                n: 1,
+                                                linked: false,
+                                            });
+                                        } else {
+                                            apply_edit(shared, ArrangeEdit::MoveClip { id: d.clip_id, track_id: new_track_id, start_tick: new_start });
+                                        }
+                                    }
+                                    ArrangerDragKind::ResizeLeft => {
+                                        let shift = dx_ticks;
+                                        let new_start = arrangement.snap_tick((d.orig_start as i64 + shift).max(0) as u64);
+                                        let new_len = (d.orig_len as i64 - shift).max(1) as u64;
+                                        apply_edit(shared, ArrangeEdit::ResizeClip { id: d.clip_id, start_tick: new_start, length_tick: new_len });
+                                    }
+                                    ArrangerDragKind::ResizeRight => {
+                                        let new_len = arrangement.snap_tick((d.orig_len as i64 + dx_ticks).max(1) as u64);
+                                        apply_edit(shared, ArrangeEdit::ResizeClip { id: d.clip_id, start_tick: d.orig_start, length_tick: new_len });
+                                    }
+                                    ArrangerDragKind::RubberBand => {}
+                                }
+                            }
                         }
                     }
                 });
@@ -491,6 +598,14 @@ fn render_dock(
                     set_view(shared, |v| v.dock_open = !v.dock_open);
                 }
                 ui.separator();
+                // M3 puente launcher → arranger
+                if ui.button("Pasar escena →").on_hover_text("Crea clips en el arranger desde la escena seleccionada").clicked() {
+                    let (scene, at) = {
+                        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                        (st.selected_scene, snap.arrangement.view.cursor_tick)
+                    };
+                    let _ = pass_scene_to_arranger(shared, scene, at, 1, None);
+                }
                 if open {
                     for tab in [DockTab::Editor, DockTab::Mixer, DockTab::Automation, DockTab::Inspector] {
                         let active = snap.arrangement.view.dock_tab == tab;
@@ -561,4 +676,221 @@ pub fn clip_source_kind<'a>(
     arrangement: &'a Arrangement,
 ) -> Option<&'a ClipSourceKind> {
     arrangement.source(clip.source_id).map(|s| &s.kind)
+}
+
+// ── M2 clip editing ────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug)]
+struct ClipHit { id: u64, edge: i8 } // edge -1 left, 0 body, 1 right
+
+fn hit_test_clip(
+    snap: &ArrangerSnap,
+    track_index: usize,
+    pos: egui::Pos2,
+    rect: egui::Rect,
+    scroll: u64,
+    zoom: f32,
+    track_h: f32,
+) -> Option<ClipHit> {
+    const EDGE: f32 = 5.0;
+    for clip in &snap.arrangement.clips {
+        if let Some(i) = snap.tracks.iter().position(|tr| tr.id == clip.track_id) {
+            if i != track_index { continue; }
+            let top = rect.top() + i as f32 * track_h;
+            let x0 = rect.left() + ((clip.start_tick as f32 - scroll as f32) * zoom);
+            let w = (clip.length_tick as f32 * zoom).max(2.0);
+            let r = egui::Rect::from_min_max(egui::pos2(x0, top + 3.0), egui::pos2(x0 + w, top + track_h - 3.0));
+            if !r.contains(pos) { continue; }
+            let edge = if pos.x <= r.left() + EDGE { -1 } else if pos.x >= r.right() - EDGE { 1 } else { 0 };
+            return Some(ClipHit { id: clip.id, edge });
+        }
+    }
+    None
+}
+
+fn apply_edit(shared: &SessionShared, cmd: ArrangeEdit) {
+    shared.edit(|st| apply_arrange_edit(st, cmd));
+}
+
+fn create_midi_clip(shared: &SessionShared, track_id: u64, at_tick: u64, length_tick: u64) {
+    shared.edit(|st| {
+        let len = length_tick.max(1);
+        let src_id = st.arrangement.alloc_id();
+        let id = st.arrangement.alloc_id();
+        st.arrangement.sources.push(ClipSource {
+            id: src_id,
+            kind: ClipSourceKind::Midi { notes: vec![], length_tick: len },
+            automation: vec![],
+        });
+        st.arrangement.add_clip(ArrangeClip {
+            id,
+            track_id,
+            source_id: src_id,
+            start_tick: at_tick,
+            length_tick: len,
+            content_offset_tick: 0,
+            loop_start_tick: 0,
+            loop_length_tick: len,
+            loop_count: 0,
+            name: "MIDI".into(),
+            color: [120, 180, 240],
+            muted: false,
+            gain_db: 0.0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
+            reverse: false,
+            take: None,
+            linked: false,
+        });
+    });
+}
+
+fn selected_clips(snap: &ArrangerSnap, view: &SessionView) -> Vec<ArrangeClip> {
+    let mut ids = view.arranger_selected.clone();
+    if ids.is_empty() { if let Some(id) = snap.arrangement.view.selected_clip { ids.push(id); } }
+    let mut out = Vec::new();
+    for id in ids { if let Some(c) = snap.arrangement.clip(id) { out.push(c.clone()); } }
+    out
+}
+
+fn set_selection(shared: &SessionShared, view: &mut SessionView, ids: Vec<u64>) {
+    view.arranger_selected = ids.clone();
+    shared.edit(|st| st.arrangement.view.selected_clip = ids.first().copied());
+}
+
+pub fn handle_shortcuts(ctx: &egui::Context, shared: &SessionShared, view: &mut SessionView) {
+    use egui::Key;
+    let wants_text = ctx.wants_keyboard_input();
+    if wants_text { return; }
+    // Snapshot actual.
+    let snap = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        ArrangerSnap { tracks: st.tracks.clone(), arrangement: st.arrangement.clone(), tempo: st.tempo, playing: st.playing }
+    };
+
+    let (cmd, shift, alt) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
+    let key = |k: Key| ctx.input(|i| i.key_pressed(k));
+
+    // Undo/redo global (incluye launcher + arranger; snapshots).
+    if cmd && key(Key::Z) {
+        if shift { view.redo(shared); } else { view.undo(shared); }
+        return;
+    }
+    if cmd && key(Key::Y) { view.redo(shared); return; }
+
+    // Herramientas
+    if !cmd {
+        if key(Key::V) { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Pointer); }
+        if key(Key::P) { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Pencil); }
+        if key(Key::B) { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Blade); }
+        if key(Key::E) { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Eraser); }
+        if key(Key::M) { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Mute); }
+    }
+
+    let sel = selected_clips(&snap, view);
+    // Split seleccionado en cursor
+    if key(Key::S) && !cmd {
+        for c in &sel {
+            let at = snap.arrangement.view.cursor_tick.clamp(c.start_tick, c.start_tick + c.length_tick);
+            apply_edit(shared, ArrangeEdit::SplitClip { id: c.id, at_tick: at });
+        }
+    }
+
+    // Copy/cut/paste
+    if cmd && key(Key::C) {
+        view.arranger_clipboard.clear();
+        for c in &sel {
+            let src = snap.arrangement.source(c.source_id).cloned();
+            if let Some(src) = src { view.arranger_clipboard.push((c.clone(), src)); }
+        }
+    }
+    if cmd && key(Key::X) {
+        view.arranger_clipboard.clear();
+        for c in &sel {
+            if let Some(src) = snap.arrangement.source(c.source_id).cloned() { view.arranger_clipboard.push((c.clone(), src)); }
+            apply_edit(shared, ArrangeEdit::RemoveClip { id: c.id });
+        }
+    }
+    if cmd && key(Key::V) { paste_clipboard(shared, view, snap.arrangement.view.cursor_tick); }
+    if cmd && !shift && key(Key::D) { duplicate_selection(shared, view, &snap); }
+    if cmd && key(Key::J) { apply_edit(shared, ArrangeEdit::JoinClips { ids: sel.iter().map(|c| c.id).collect() }); }
+
+    // Delete
+    if key(Key::Delete) || key(Key::Backspace) {
+        for c in &sel { apply_edit(shared, ArrangeEdit::RemoveClip { id: c.id }); }
+        set_selection(shared, view, vec![]);
+    }
+
+    // Nudge
+    let grid = snap.arrangement.view.grid.snap.ticks().max(1);
+    let step = if snap.arrangement.view.grid.off { 1 } else { grid };
+    if key(Key::ArrowLeft) || key(Key::ArrowRight) {
+        let d = if key(Key::ArrowLeft) { -(step as i64) } else { step as i64 };
+        for c in &sel {
+            let new_start = (c.start_tick as i64 + d).max(0) as u64;
+            apply_edit(shared, ArrangeEdit::MoveClip { id: c.id, track_id: c.track_id, start_tick: new_start });
+        }
+    }
+
+    // Insert/delete time
+    if cmd && shift && key(Key::I) {
+        let at = snap.arrangement.view.cursor_tick;
+        shared.edit(|st| st.insert_time(at, TICKS_PER_BAR));
+    }
+    if cmd && shift && key(Key::D) {
+        let at = snap.arrangement.view.cursor_tick;
+        shared.edit(|st| st.delete_time(at, TICKS_PER_BAR));
+    }
+    let _ = alt;
+}
+
+fn paste_clipboard(shared: &SessionShared, view: &mut SessionView, at_tick: u64) {
+    if view.arranger_clipboard.is_empty() { return; }
+    let min_start = view.arranger_clipboard.iter().map(|(c, _)| c.start_tick).min().unwrap_or(0);
+    let mut created = Vec::new();
+    let items = view.arranger_clipboard.clone();
+    shared.edit(|st| {
+        for (clip, src) in items {
+            let new_src_id = st.arrangement.alloc_id();
+            let mut src = src;
+            src.id = new_src_id;
+            st.arrangement.sources.push(src);
+            let new_id = st.arrangement.alloc_id();
+            let mut c = clip;
+            c.id = new_id;
+            c.source_id = new_src_id;
+            c.start_tick = at_tick + c.start_tick.saturating_sub(min_start);
+            st.arrangement.add_clip(c);
+            created.push(new_id);
+        }
+    });
+    view.arranger_selected = created;
+}
+
+fn duplicate_selection(shared: &SessionShared, view: &mut SessionView, snap: &ArrangerSnap) {
+    let sel = selected_clips(snap, view);
+    let mut created = Vec::new();
+    shared.edit(|st| {
+        for c in sel {
+            // `apply_arrange_edit` reusa source si linked; por defecto copia independiente.
+            let id = c.id;
+            let _ = id;
+            // Implementación directa independiente:
+            let new_id = st.arrangement.alloc_id();
+            let new_src_id = st.arrangement.alloc_id();
+            if let Some(src) = st.arrangement.source(c.source_id).cloned() {
+                let mut src = src; src.id = new_src_id; st.arrangement.sources.push(src);
+            }
+            let mut nc = c.clone();
+            nc.id = new_id; nc.source_id = new_src_id; nc.start_tick = nc.start_tick + nc.length_tick; nc.linked = false;
+            st.arrangement.add_clip(nc);
+            created.push(new_id);
+        }
+    });
+    view.arranger_selected = created;
+}
+
+// Pasar escena al arranger
+pub fn pass_scene_to_arranger(shared: &SessionShared, scene: usize, at_tick: u64, repeats: u32, length_ticks: Option<u64>) -> Vec<u64> {
+    shared.pass_scene(scene, at_tick, repeats, length_ticks)
 }

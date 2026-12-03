@@ -27,6 +27,14 @@ pub fn spawn(shared: Arc<SessionShared>, target_rate: u32) -> std::thread::JoinH
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
             };
+            // Arranger audio source -> ArrangeSampleStore.
+            if req.track == usize::MAX {
+                match decode_file(&req.path, target_rate) {
+                    Ok(sd) => { shared.arrange_samples.store(req.scene as u64, Arc::new(sd)); *shared.status.lock().unwrap() = LoadStatus::Ready; }
+                    Err(e) => { *shared.status.lock().unwrap() = LoadStatus::Error(format!("{}: {}", req.path, e)); }
+                }
+                continue;
+            }
             // .mid/.midi -> notas de clip. Audio -> SampleStore.
             // Ambas rutas corren aqui, fuera del callback de audio.
             if crate::midi_file::is_midi_file(&req.path) {

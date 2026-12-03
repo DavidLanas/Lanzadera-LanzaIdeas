@@ -365,6 +365,12 @@ pub struct SessionView {
     pub windows: WindowState,
     /// Modo de pantalla: Launcher (floating windows) o Arranger (timeline docked).
     pub app_mode: crate::arranger::AppMode,
+    /// Selección múltiple de clips arranger (no persistida).
+    pub arranger_selected: Vec<u64>,
+    /// Arrastre en curso en el arranger.
+    pub arranger_drag: Option<crate::arranger::ArrangerDrag>,
+    /// Portapapeles de clips arranger (clip + source).
+    pub arranger_clipboard: Vec<(lanzadera_core::ArrangeClip, lanzadera_core::ClipSource)>,
     pub groove_tab: GrooveScreenTab,
     pub groove_detail_tab: GrooveDetailTab,
     pub groove_main_focus: GrooveMainFocus,
@@ -505,6 +511,9 @@ impl Default for SessionView {
         SessionView {
             windows: WindowState::default(),
             app_mode: crate::arranger::AppMode::Launcher,
+            arranger_selected: Vec::new(),
+            arranger_drag: None,
+            arranger_clipboard: Vec::new(),
             groove_tab: GrooveScreenTab::default(),
             groove_detail_tab: GrooveDetailTab::default(),
             groove_main_focus: GrooveMainFocus::default(),
@@ -813,6 +822,7 @@ impl SessionView {
         self.top_bar(ctx, shared, audio_on);
 
         if self.app_mode == crate::arranger::AppMode::Arranger {
+            crate::arranger::handle_shortcuts(ctx, shared, self);
             crate::arranger::render(ctx, shared, self);
             return;
         }
@@ -1170,7 +1180,7 @@ impl SessionView {
         true
     }
 
-    fn undo(&mut self, shared: &SessionShared) {
+    pub fn undo(&mut self, shared: &SessionShared) {
         let Some(prev) = self.undo_stack.pop() else { self.msg = "Nada que deshacer".into(); return; };
         let cur = Self::history_snapshot(shared);
         if self.history_restore(shared, &prev) {
@@ -1179,7 +1189,7 @@ impl SessionView {
         }
     }
 
-    fn redo(&mut self, shared: &SessionShared) {
+    pub fn redo(&mut self, shared: &SessionShared) {
         let Some(next) = self.redo_stack.pop() else { self.msg = "Nada que rehacer".into(); return; };
         let cur = Self::history_snapshot(shared);
         if self.history_restore(shared, &next) {

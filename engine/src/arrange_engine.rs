@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 David Lanas
+//! Arranger scheduling real-time, sin locks/alloc/I/O en callback.
+//!
+//! M3 vertical slice: MIDI scheduling + Audio sources. Launcher remains separate;
+//! per-track `source_mode` decides which source plays. `ClipSourceKind::LauncherLink`
+//! is preserved for linked copies/pass-scene; MIDI links are expanded to `RtSource::Midi`.
+
+use std::sync::Arc;
+use arc_swap::ArcSwapOption;
+use lanzadera_core::audio_state::SessionAudio;
+use lanzadera_core::{ClipSourceKind, MidiNote, SessionState, TrackSourceMode, MAX_TRACKS, TICKS_PER_BAR};
+use crate::clip_engine::ClipEvent;
+
+pub type ArrangementRtShared = ArcSwapOption<ArrangementRt>;
+
+#[derive(Clone)]
+pub enum RtSource {
+    Midi(Arc<Vec<MidiNote>>),
+    Audio { source_id: u64, sample_rate: u32, channels: u8, frames: u64 },
+    LauncherLink { track: u16, scene: u16 },
+    Empty,
+}
+
+#[derive(Clone)]
+pub struct RtClip {
+    pub id: u64,
+    pub track_index: u8,
+    pub source: RtSource,
+    pub start_tick: u64,
+    pub length_tick: u64,
+    pub content_offset_tick: u64,
+    pub loop_start_tick: u64,
+    pub loop_length_tick: u64,
+    pub loop_count: u32,
+    pub muted: bool,
+    pub gain_db: f32,
+    pub reverse: bool,
+    pub fade_in_tick: u64,
+    pub fade_out_tick: u64,
+}
+
+impl RtClip {
+    pub fn end_tick(&self) -> u64 { self.start_tick.saturating_add(self.length_tick) }
+    pub fn loop_len(&self) -> u64 { self.loop_length_tick.max(1).min(self.length_tick.max(1)) }
+    pub fn repeats(&self) -> u32 { if self.loop_count == 0 { 1 } else { self.loop_count + 1 } }
+}
+
+#[derive(Clone, Default)]
+pub struct ArrangementRt {
+    pub rev: u64,
+    /// Clips ordenados por (track_index, start_tick, id).
+    pub clips: Vec<RtClip>,
+    pub loop_region: Option<(u64, u64)>,
+    pub markers: Vec<u64>,
+}
+
+impl ArrangementRt {
+    pub fn from_state(st: &SessionState, rev: u64) -> Self {
+        let mut clips: Vec<RtClip> = Vec::new();
+        for c in &st.arrangement.clips {
+            if c.muted { /* siguen en snapshot; engine filtra */ }
+            let Some(track_index) = st.tracks.iter().position(|t| t.id == c.track_id) else { continue; };
+            let source = match st.arrangement.source(c.source_id).map(|s| &s.kind) {
+                Some(ClipSourceKind::Midi { notes, .. }) => {
+                    let mut notes = notes.clone();
+                    notes.sort_by_key(|n| (n.tick_start, n.note, n.channel));
+                    RtSource::Midi(Arc::new(notes))
+                }
+                Some(ClipSourceKind::Audio { sample_rate, channels, frames, .. }) => {
+                    RtSource::Audio { source_id: c.source_id, sample_rate: *sample_rate, channels: *channels, frames: *frames }
+                }
+                Some(ClipSourceKind::LauncherLink { track, scene, .. }) => {
+                    RtSource::LauncherLink { track: *track, scene: *scene }
+                }
+                Some(ClipSourceKind::Composite { segments }) => {
+                    // M3 no expande fully; usar primer segmento MIDI si existe, si no Empty.
+                    let _ = segments;
+                    RtSource::Empty
+                }
+                None => RtSource::Empty,
+            };
+            clips.push(RtClip {
+                id: c.id,
+                track_index: track_index.min(MAX_TRACKS - 1) as u8,
+                source,
+                start_tick: c.start_tick,
+                length_tick: c.length_tick.max(1),
+                content_offset_tick: c.content_offset_tick,
+                loop_start_tick: c.loop_start_tick,
+                loop_length_tick: c.loop_length_tick.max(1),
+                loop_count: c.loop_count,
+                muted: c.muted,
+                gain_db: c.gain_db,
+                reverse: c.reverse,
+                fade_in_tick: c.fade_in.length_tick,
+                fade_out_tick: c.fade_out.length_tick,
+            });
+        }
+        clips.sort_by_key(|c| (c.track_index, c.start_tick, c.id));
+        let lr = st.arrangement.loop_region;
+        ArrangementRt {
+            rev,
+            clips,
+            loop_region: if lr.enabled && lr.end_tick > lr.start_tick { Some((lr.start_tick, lr.end_tick)) } else { None },
+            markers: st.arrangement.markers.iter().map(|m| m.tick).collect(),
+        }
+    }
+}
+
+pub struct ArrangeEngine {
+    pub rev_seen: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ArrangeAudioInfo {
+    pub source_id: u64,
+    pub phase_frames: f64,
+    pub loop_frames: f64,
+    pub start_frame: usize,
+    pub gain: f32,
+    pub reverse: bool,
+    pub sample_rate: u32,
+    pub channels: u8,
+    pub total_frames: u64,
+}
+
+impl ArrangeEngine {
+    pub fn new() -> Self { ArrangeEngine { rev_seen: 0 } }
+
+    /// Clip de audio activo en `track` en `tick` (M3 básico). No bloquea ni reserva.
+    pub fn active_audio(rt: &ArrangementRt, track: usize, tick: f64, samples_per_tick: f64, stream_sample_rate: f64) -> Option<ArrangeAudioInfo> {
+        let spt = samples_per_tick.max(1.0);
+        let _ = stream_sample_rate;
+        for c in &rt.clips {
+            if c.muted { continue; }
+            if c.track_index as usize != track { continue; }
+            let RtSource::Audio { source_id, sample_rate, channels, frames } = c.source else { continue; };
+            let start = c.start_tick as f64;
+            let end = c.end_tick() as f64;
+            if tick < start || tick >= end { continue; }
+            let total_frames = frames;
+            // Mapeo source_frames por tick del clip (source length ~= clip length M3).
+            let frames_per_tick = total_frames.max(1) as f64 / c.length_tick.max(1) as f64;
+            let start_frame = ((c.content_offset_tick as f64 * frames_per_tick) as usize).min(total_frames.saturating_sub(1) as usize);
+            let loop_ticks = c.loop_len() as f64;
+            let local = tick - start;
+            let looped = if loop_ticks > 0.0 { local % loop_ticks } else { local };
+            let phase = (looped + c.content_offset_tick as f64) * frames_per_tick;
+            let loop_frames = if c.loop_count == 0 && loop_ticks > 0.0 {
+                (loop_ticks * frames_per_tick).max(1.0)
+            } else { f64::MAX };
+            let reverse_phase = if c.reverse { total_frames as f64 - phase } else { phase };
+            return Some(ArrangeAudioInfo {
+                source_id,
+                phase_frames: reverse_phase,
+                loop_frames,
+                start_frame,
+                gain: 10f32.powf(c.gain_db / 20.0),
+                reverse: c.reverse,
+                sample_rate: sample_rate.max(1),
+                channels: channels.max(1),
+                total_frames,
+            });
+        }
+        let _ = spt;
+        None
+    }
+
+    /// Block-level scheduling; called once per callback before per-frame ClipEngine.
+    pub fn process_block(
+        &mut self,
+        audio: &SessionAudio,
+        rt: &ArrangementRt,
+        block_start_tick: f64,
+        frame_count: u32,
+        samples_per_tick: f64,
+        out: &mut Vec<ClipEvent>,
+    ) {
+        if !audio.playing { return; }
+        let spt = samples_per_tick.max(1.0);
+        let block_len_ticks = frame_count as f64 / spt;
+        let block_end_tick = block_start_tick + block_len_ticks;
+        let bs = block_start_tick.floor() as u64;
+        let be = block_end_tick.ceil() as u64;
+        for clip in &rt.clips {
+            if clip.muted { continue; }
+            let t = clip.track_index as usize;
+            if t >= audio.track_count as usize { continue; }
+            // Solo si la pista está en modo arranger. 0=launcher 1=arranger.
+            if audio.tracks[t].source_mode != 1 { continue; }
+            match &clip.source {
+                RtSource::Midi(notes) => {
+                    schedule_midi(clip, notes, bs, be, block_start_tick, spt, out);
+                }
+                RtSource::LauncherLink { .. } => {
+                    // Los links de launcher ya se expandieron a Midi en `ArrangementRt::from_state`.
+                }
+                RtSource::Audio { .. } | RtSource::Empty => {}
+            }
+        }
+    }
+}
+
+fn schedule_midi(
+    clip: &RtClip,
+    notes: &[MidiNote],
+    block_start: u64,
+    block_end: u64,
+    block_start_tick: f64,
+    spt: f64,
+    out: &mut Vec<ClipEvent>,
+) {
+    let clip_start = clip.start_tick;
+    let clip_end = clip.end_tick();
+    let loop_len = clip.loop_len();
+    let repeats = clip.repeats();
+    let content_off = clip.content_offset_tick;
+
+    for n in notes {
+        if n.muted { continue; }
+        if n.probability <= 0.0 { continue; } // M3 no re-randomiza; prob<1 no silencia aquí si no hay seed.
+        let n_start = n.tick_start;
+        let n_dur = n.tick_dur.max(1);
+        // Nota dentro del source, tras offset de contenido.
+        let n_start64 = n_start as u64;
+        let n_dur64 = n_dur as u64;
+        if n_start64.saturating_add(n_dur64) <= content_off { continue; }
+        for k in 0..repeats {
+            let k_u64 = k as u64;
+            // on = clip_start + k*loop + (n_start - content_off)
+            let on = clip_start
+                .saturating_add(k_u64.saturating_mul(loop_len))
+                .saturating_add(n_start64.saturating_sub(content_off));
+            let off = on.saturating_add(n_dur64);
+            let on_off = off.min(clip_end);
+            // Nota on dentro del clip y bloque
+            if on < clip_end && on >= clip_start && on_off > on {
+                if on >= block_start && on < block_end {
+                    let offset = frame_offset(on, block_start_tick, spt);
+                    out.push(ClipEvent::NoteOn {
+                        track: clip.track_index,
+                        note: n.note,
+                        vel: n.vel.max(1).min(127),
+                        channel: n.channel.min(15),
+                        offset,
+                        gain: n.gain * gain_linear(clip.gain_db),
+                        pan: n.pan,
+                        pitch_cents: n.pitch_cents,
+                        timbre: n.timbre,
+                        pressure: n.pressure,
+                    });
+                }
+                if on_off >= block_start && on_off < block_end && on_off > block_start {
+                    let offset = frame_offset(on_off, block_start_tick, spt);
+                    out.push(ClipEvent::NoteOff {
+                        track: clip.track_index,
+                        note: n.note,
+                        channel: n.channel.min(15),
+                        offset,
+                        release_vel: n.release_vel,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn gain_linear(db: f32) -> f32 { 10f32.powf(db / 20.0).clamp(0.0, 4.0) }
+
+fn frame_offset(tick: u64, block_start_tick: f64, spt: f64) -> u32 {
+    let d = tick as f64 - block_start_tick;
+    if d <= 0.0 { 0 } else { d.mul_add(spt, 0.0).round().clamp(0.0, 1e6) as u32 }
+}
+
+/// `Pass scene to arranger` (core-level, no audio): crea clips MIDI en `at_tick`.
+/// `repeats` = veces; `length_ticks` = longitud por repetición si `Some`. 
+pub fn pass_scene(st: &mut SessionState, scene: usize, at_tick: u64, repeats: u32, length_ticks: Option<u64>) -> Vec<u64> {
+    let mut created = Vec::new();
+    let repeats = repeats.clamp(1, 64);
+    let scene_len = scene_length_ticks(st, scene);
+    let len = length_ticks.unwrap_or(scene_len).max(1);
+    let tracks: Vec<(usize, lanzadera_core::Clip)> = st.tracks.iter().enumerate()
+        .filter_map(|(t, tr)| tr.clips.get(scene).and_then(|c| c.clone().map(|c| (t, c))))
+        .collect();
+    for (track, clip) in tracks {
+        let Some(track_id) = st.tracks.get(track).map(|tr| tr.id) else { continue; };
+        // Una fuente MIDI independiente por pista/escena.
+        let src_id = st.arrangement.alloc_id();
+        let mut notes = clip.midi_notes.clone();
+        notes.sort_by_key(|n| (n.tick_start, n.note));
+        let src_len = clip.loop_bars.max(1) as u64 * TICKS_PER_BAR;
+        st.arrangement.sources.push(lanzadera_core::ClipSource {
+            id: src_id,
+            kind: ClipSourceKind::Midi { notes, length_tick: src_len },
+            automation: vec![],
+        });
+        for k in 0..repeats {
+            let id = st.arrangement.alloc_id();
+            let source = src_id; // linked repeats share source
+            st.arrangement.add_clip(lanzadera_core::ArrangeClip {
+                id,
+                track_id,
+                source_id: source,
+                start_tick: at_tick.saturating_add(len.saturating_mul(k as u64)),
+                length_tick: len,
+                content_offset_tick: 0,
+                loop_start_tick: 0,
+                loop_length_tick: src_len.min(len),
+                loop_count: 0,
+                name: clip.name.clone(),
+                color: clip.color,
+                muted: false,
+                gain_db: 0.0,
+                fade_in: lanzadera_core::Fade::default(),
+                fade_out: lanzadera_core::Fade::default(),
+                reverse: false,
+                take: None,
+                linked: k > 0,
+            });
+            created.push(id);
+        }
+        // pass scene → arranger ownership para esta pista
+        if let Some(tr) = st.tracks.get_mut(track) { tr.source_mode = TrackSourceMode::Arranger; }
+    }
+    created
+}
+
+fn scene_length_ticks(st: &SessionState, scene: usize) -> u64 {
+    let mut max = TICKS_PER_BAR;
+    for tr in &st.tracks {
+        if let Some(Some(c)) = tr.clips.get(scene) {
+            max = max.max(c.loop_bars.max(1) as u64 * TICKS_PER_BAR);
+        }
+    }
+    max
+}

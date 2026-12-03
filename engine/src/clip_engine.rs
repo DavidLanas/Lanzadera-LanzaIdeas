@@ -15,8 +15,11 @@ use lanzadera_core::{ClipState, FollowAction, LaunchMode, Quantize, Spsc, MAX_SC
 
 #[derive(Clone, Copy, Debug)]
 pub enum ClipEvent {
-    NoteOn { track: u8, note: u8, vel: u8, channel: u8, offset: u32 },
-    NoteOff { track: u8, note: u8, channel: u8, offset: u32 },
+    NoteOn {
+        track: u8, note: u8, vel: u8, channel: u8, offset: u32,
+        gain: f32, pan: f32, pitch_cents: f32, timbre: f32, pressure: f32,
+    },
+    NoteOff { track: u8, note: u8, channel: u8, offset: u32, release_vel: u8 },
     StateChange { track: u8, scene: u8, new_state: ClipState },
 }
 
@@ -184,6 +187,7 @@ impl ClipEngine {
                     // así todos disparan en el MISMO downbeat.
                     let mut common_q: u64 = 0;
                     for t in 0..audio.track_count as usize {
+                        if audio.tracks[t].source_mode == 1 { continue; } // ownership arranger
                         let meta = audio.clip_meta(t, s);
                         if !meta.exists { continue; }
                         let qt = meta.quantize.ticks();
@@ -201,6 +205,7 @@ impl ClipEngine {
                         if common_q == 0 { self.global_ticks = 0; } else { self.restart_q = Some(common_q); }
                     }
                     for t in 0..audio.track_count as usize {
+                        if audio.tracks[t].source_mode == 1 { continue; } // ownership arranger
                         let meta = audio.clip_meta(t, s);
                         if !meta.exists {
                             // La escena nueva no tiene clip en esta pista: parar el
@@ -258,6 +263,8 @@ impl ClipEngine {
 
     fn queue_launch(&mut self, audio: &SessionAudio, t: usize, s: usize, out: &mut Vec<ClipEvent>) {
         if t >= MAX_TRACKS || s >= MAX_SCENES { return; }
+        // Por-pista ownership: si manda el arranger, el launcher no lanza.
+        if audio.tracks[t].source_mode == 1 { return; }
         let meta = audio.clip_meta(t, s);
         if !meta.exists { return; }
         // Clip mute: el clip existe pero no se lanza.

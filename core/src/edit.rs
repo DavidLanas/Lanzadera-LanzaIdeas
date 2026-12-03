@@ -63,6 +63,8 @@ pub enum ArrangeEdit {
         id: u64,
         at_tick: u64,
     },
+    /// Unir clips seleccionados en un clip MIDI (source independiente).
+    JoinClips { ids: Vec<u64> },
     InsertTime {
         at_tick: u64,
         len_tick: u64,
@@ -163,6 +165,7 @@ pub fn apply_arrange_edit(st: &mut SessionState, cmd: ArrangeEdit) {
             linked,
         } => duplicate_clip(st, id, dx_ticks, n, linked),
         ArrangeEdit::SplitClip { id, at_tick } => split_clip(st, id, at_tick),
+        ArrangeEdit::JoinClips { ids } => join_clips(st, ids),
         ArrangeEdit::InsertTime { at_tick, len_tick } => st.insert_time(at_tick, len_tick),
         ArrangeEdit::DeleteTime { at_tick, len_tick } => st.delete_time(at_tick, len_tick),
         ArrangeEdit::AddMarker { marker } => st.arrangement.markers.push(marker),
@@ -248,6 +251,46 @@ fn split_clip(st: &mut SessionState, id: u64, at_tick: u64) {
     right.content_offset_tick = right_offset;
     let _ = left_offset; // content_offset del clip izquierdo no cambia
     st.arrangement.add_clip(right);
+}
+
+fn join_clips(st: &mut SessionState, ids: Vec<u64>) {
+    if ids.len() < 2 { return; }
+    let mut clips: Vec<crate::ArrangeClip> = ids.iter().filter_map(|id| st.arrangement.clip(*id).cloned()).collect();
+    if clips.len() < 2 { return; }
+    // Solo unir en la misma pista; cross-track no.
+    let track_id = clips[0].track_id;
+    if clips.iter().any(|c| c.track_id != track_id) { return; }
+    clips.sort_by_key(|c| c.start_tick);
+    let start = clips.iter().map(|c| c.start_tick).min().unwrap_or(0);
+    let end = clips.iter().map(|c| c.start_tick + c.length_tick).max().unwrap_or(start + 1);
+    let mut notes = Vec::new();
+    for c in &clips {
+        // Unir MIDI no destructivo: copia notas con offset al inicio del clip.
+        if let Some(src) = st.arrangement.source(c.source_id) {
+            if let crate::ClipSourceKind::Midi { notes: src_notes, .. } = &src.kind {
+                for n in src_notes {
+                    let mut n = *n;
+                    n.tick_start = n.tick_start.saturating_add(c.start_tick.saturating_sub(start) as u32);
+                    notes.push(n);
+                }
+            }
+        }
+    }
+    notes.sort_by_key(|n| (n.tick_start, n.note, n.channel));
+    let name = clips[0].name.clone();
+    let color = clips[0].color;
+    let src_len = (end - start).max(1);
+    let new_src = crate::ClipSource { id: st.arrangement.alloc_id(), kind: crate::ClipSourceKind::Midi { notes, length_tick: src_len }, automation: vec![] };
+    let new_id = st.arrangement.alloc_id();
+    // Eliminar originales y crear unido.
+    for c in &clips { st.arrangement.remove_clip(c.id); }
+    let src_id = new_src.id;
+    st.arrangement.sources.push(new_src);
+    st.arrangement.add_clip(crate::ArrangeClip {
+        id: new_id, track_id, source_id: src_id, start_tick: start, length_tick: src_len, content_offset_tick: 0,
+        loop_start_tick: 0, loop_length_tick: src_len, loop_count: 0, name, color, muted: false, gain_db: 0.0,
+        fade_in: crate::Fade::default(), fade_out: crate::Fade::default(), reverse: false, take: None, linked: false,
+    });
 }
 
 #[cfg(test)]

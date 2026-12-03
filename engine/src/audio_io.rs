@@ -377,6 +377,8 @@ fn recorded_duration(overdub: bool, loop_ticks: u32, start: u32, now: u32) -> u3
 
 struct Renderer {
     engine: ClipEngine,
+    arrange: crate::arrange_engine::ArrangeEngine,
+    arrange_rt_arc: Option<std::sync::Arc<crate::arrange_engine::ArrangementRt>>,
     synth: Synth,
     eq: EqBank,
     voices: [TrackVoice; MAX_TRACKS],
@@ -1015,6 +1017,20 @@ impl Renderer {
         }
 
         self.events.clear();
+        // ── Arranger M3: scheduling de clips sobre launcher ──
+        {
+            let rt_arc = shared.arrangement_rt.load_full()
+                .unwrap_or_else(|| std::sync::Arc::new(crate::arrange_engine::ArrangementRt::default()));
+            self.arrange.process_block(
+                &audio,
+                &rt_arc,
+                self.engine.position_ticks(),
+                frames as u32,
+                self.engine.samples_per_tick(),
+                &mut self.events,
+            );
+            self.arrange_rt_arc = Some(rt_arc);
+        }
         for f in 0..frames {
             self.engine.process(audio, &shared.trig_rx, &mut self.events, 1);
             if f == 0 {
@@ -1039,6 +1055,19 @@ impl Renderer {
             while ei < self.events.len() {
                 let ev = self.events[ei];
                 ei += 1;
+                match ev {
+                    ClipEvent::NoteOn { track, note, vel, channel, offset, gain, pan, pitch_cents, timbre, pressure } => {
+                        let t = track as usize;
+                        if t < n {
+                            self.note(t, offset, crate::midi::MidiMsg::On { note, vel, ch: channel, gain, pan, pitch_cents, timbre, pressure });
+                        }
+                    }
+                    ClipEvent::NoteOff { track, note, channel, offset, release_vel } => {
+                        let t = track as usize;
+                        if t < n { self.note(t, offset, crate::midi::MidiMsg::Off { note, vel: release_vel, ch: channel }); }
+                    }
+                    ClipEvent::StateChange { .. } => {}
+                }
                 if let ClipEvent::StateChange { track, scene, new_state } = ev {
                     let t = track as usize;
                     shared.rt.set_clip_state(t, scene as usize, new_state);
@@ -1076,6 +1105,7 @@ impl Renderer {
 
             // Notas del clip activo (playhead del motor).
             for t in 0..n {
+                if audio.tracks[t].source_mode == 1 { continue; } // arranger ownership
                 let Some(a) = self.engine.active(t) else { continue };
                 let Some(mv) = &mut self.voices[t].midi else { continue };
                 self.midi_out.clear();
@@ -1213,7 +1243,34 @@ impl Renderer {
                 let mut l = 0.0f32;
                 let mut r = 0.0f32;
                 // Sin instrumento la pista no genera voz (sinte interno retirado).
-                if let Some(sd) = &self.voices[t].audio {
+                // Arranger mode: clips de arranger toman ownership; launcher se silencia.
+                if audio.tracks[t].source_mode == 1 {
+                    if let Some(info) = self.arrange_rt_arc.as_ref().and_then(|rt| {
+                        crate::arrange_engine::ArrangeEngine::active_audio(rt, t, self.engine.position_ticks(), spt, self.sample_rate as f64)
+                    }) {
+                        if let Some(sd) = shared.arrange_samples.load(info.source_id) {
+                            let ch = sd.channels.max(1) as usize;
+                            let df = sd.data.len() / ch;
+                            if df > 0 {
+                                let loop_len = info.loop_frames.max(1.0).min(df as f64).max(1.0);
+                                let p = info.start_frame as f64 + (info.phase_frames % loop_len);
+                                let i0 = (p as usize).min(df - 1);
+                                let i1 = if info.reverse { i0.saturating_sub(1) } else { (i0 + 1) % df };
+                                let fr = (p - i0 as f64) as f32;
+                                let gain = info.gain;
+                                if ch == 1 {
+                                    let a = sd.data[i0]; let b = sd.data[i1];
+                                    let smp = a + (b - a) * fr;
+                                    l += smp * gain; r += smp * gain;
+                                } else {
+                                    let a = sd.data[i0 * ch]; let b = sd.data[i1 * ch];
+                                    let c = sd.data[i0 * ch + 1]; let d = sd.data[i1 * ch + 1];
+                                    l += (a + (b - a) * fr) * gain; r += (c + (d - c) * fr) * gain;
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(sd) = &self.voices[t].audio {
                     if let (Some(a), Some(pos)) = (self.engine.active(t), self.engine.phase_frames(t)) {
                         let ch = sd.channels.max(1) as usize;
                         let df = sd.data.len() / ch;
@@ -2276,6 +2333,8 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
 
     let mut renderer = Renderer {
         engine: ClipEngine::new(sample_rate as f64),
+        arrange: crate::arrange_engine::ArrangeEngine::new(),
+        arrange_rt_arc: None,
         synth: Synth::new(sample_rate as f32),
         eq: EqBank::new(),
         voices: std::array::from_fn(|_| TrackVoice { audio: None, midi: None }),

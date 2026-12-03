@@ -35,6 +35,8 @@ pub struct TrackAudio {
     pub mono: bool,
     pub input_ch: u8,
     pub arm: bool,
+    /// 0=Launcher 1=Arranger. Quién manda en la pista.
+    pub source_mode: u8,
     pub active_clip: Option<ClipAudioRef>,
 }
 
@@ -44,7 +46,7 @@ impl TrackAudio {
         eq_low: 0.0, eq_mid: 0.0, eq_high: 0.0,
         eq_mid_f: 1000.0, eq_mid_q: 0.7,
         hpf_on: false, lpf_on: false,
-        hpf_hz: 20.0, lpf_hz: 20000.0, sends: [0.0; 4], mono: false, input_ch: 0, arm: false, active_clip: None,
+        hpf_hz: 20.0, lpf_hz: 20000.0, sends: [0.0; 4], mono: false, input_ch: 0, arm: false, source_mode: 0, active_clip: None,
     };
 }
 impl Default for TrackAudio { fn default() -> Self { Self::EMPTY } }
@@ -194,7 +196,9 @@ impl SessionAudio {
                 eq_low: tr.eq_low, eq_mid: tr.eq_mid, eq_high: tr.eq_high,
                 eq_mid_f: tr.eq_mid_f, eq_mid_q: tr.eq_mid_q,
                 hpf_on: tr.hpf_on, lpf_on: tr.lpf_on, hpf_hz: tr.hpf_hz, lpf_hz: tr.lpf_hz,
-                sends: tr.sends, mono: tr.mono, input_ch: tr.input_channel, arm: tr.arm, active_clip: active,
+                sends: tr.sends, mono: tr.mono, input_ch: tr.input_channel, arm: tr.arm,
+                source_mode: match tr.source_mode { crate::arrangement::TrackSourceMode::Arranger => 1, _ => 0 },
+                active_clip: active,
             };
             out.any_solo |= tr.solo;
         }
