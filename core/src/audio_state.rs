@@ -4,7 +4,7 @@
 //! Sin String, sin Vec: arrays fijos copiables por TripleBuffer.
 //! Extensión de Fase 1: tabla ClipMeta (quantize/launch/follow/probability por
 //! clip) para que el ClipEngine no necesite tocar SessionState ni hacer lock.
-use crate::{ClipState, FollowAction, LaunchMode, Quantize, SessionState, MAX_SCENES, MAX_TRACKS, TICKS_PER_BAR};
+use crate::{ClipState, FollowAction, LaunchMode, Quantize, SessionState, TrackKind, MAX_SCENES, MAX_TRACKS, TICKS_PER_BAR};
 use crate::modulation::{compile_mod_snapshot, ModSnapshotRt};
 
 #[derive(Clone, Copy, Debug)]
@@ -18,6 +18,12 @@ pub struct ClipAudioRef {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TrackAudio {
+    /// Identidad estable (routing groups).
+    pub id: u64,
+    /// Tipo de pista.
+    pub kind: TrackKind,
+    /// Salida a bus `TrackKind::Group` (`Track.output`), None = master.
+    pub output: Option<u64>,
     pub volume: f32,
     pub pan: f32,
     pub mute: bool,
@@ -42,6 +48,7 @@ pub struct TrackAudio {
 
 impl TrackAudio {
     pub const EMPTY: Self = TrackAudio {
+        id: 0, kind: TrackKind::Instrument, output: None,
         volume: 0.0, pan: 0.0, mute: false, solo: false,
         eq_low: 0.0, eq_mid: 0.0, eq_high: 0.0,
         eq_mid_f: 1000.0, eq_mid_q: 0.7,
@@ -192,6 +199,7 @@ impl SessionAudio {
                 }
             }
             out.tracks[ti] = TrackAudio {
+                id: tr.id, kind: tr.kind, output: tr.output,
                 volume: tr.volume, pan: tr.pan, mute: tr.mute, solo: tr.solo,
                 eq_low: tr.eq_low, eq_mid: tr.eq_mid, eq_high: tr.eq_high,
                 eq_mid_f: tr.eq_mid_f, eq_mid_q: tr.eq_mid_q,

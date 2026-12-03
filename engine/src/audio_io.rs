@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use lanzadera_core::control::ControlCmd;
-use lanzadera_core::{ClipState, SessionAudio, MAX_TRACKS, TICKS_PER_BAR};
+use lanzadera_core::{ClipState, SessionAudio, TrackKind, MAX_TRACKS, TICKS_PER_BAR};
 use ringbuf::traits::Consumer;
 use std::sync::Mutex;
 
@@ -532,6 +532,25 @@ impl Drop for Renderer {
 impl Renderer {
     /// Procesa la cadena de inserts de audio de `t` sobre `self.bufs[t]`.
     /// `t` puede ser una pista o un bus (MASTER_BUS / GROOVE_BUS).
+    fn route_tracks(&mut self, audio: &SessionAudio, n: usize, frames: usize) {
+        for t in 0..n {
+            let ta = &audio.tracks[t];
+            if ta.kind == TrackKind::Master || ta.kind == TrackKind::Return { continue; }
+            let Some(out_id) = ta.output else { continue; };
+            let Some(target) = (0..n).find(|&i| audio.tracks[i].id == out_id) else { continue; };
+            if target == t { continue; }
+            if audio.tracks[target].kind != TrackKind::Group { continue; }
+            for f in 0..frames {
+                let sl = self.bufs[t][0][f];
+                let sr = self.bufs[t][1][f];
+                self.bufs[t][0][f] = 0.0;
+                self.bufs[t][1][f] = 0.0;
+                self.bufs[target][0][f] += sl;
+                self.bufs[target][1][f] += sr;
+            }
+        }
+    }
+
     fn process_inserts(&mut self, t: usize, frames: usize) {
         for ci in 0..self.fx_chains[t].len() {
             match &mut self.fx_chains[t][ci] {
@@ -1416,6 +1435,8 @@ impl Renderer {
         // audio): la mezcla de la pista entra al plugin y su salida la sustituye.
         // Sirve igual para pistas MIDI (salida del instrumento) y de audio.
         for t in 0..n { self.process_inserts(t, frames); }
+        // M7 routing: pistas con salida a `TrackKind::Group` suman en el bus de grupo; no duplican a master.
+        self.route_tracks(&audio, n, frames);
         #[cfg(feature = "clap")]
         { self.steady = self.steady.wrapping_add(frames as u64); }
 

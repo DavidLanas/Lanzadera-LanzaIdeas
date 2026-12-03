@@ -442,8 +442,10 @@ fn render_canvas(
                         );
                         t = t.saturating_add(bar_ticks);
                     }
-                    // Clips: sólo visibles en pistas conocidas.
-                    let by_track = snap.arrangement.clips.iter().filter(|c| !c.muted || true);
+                    // Clips: sólo visibles en pistas conocidas + rango de tiempo visible.
+                    let visible_ticks = (total_w / zoom).max(1.0) as u64;
+                    let by_track = snap.arrangement.clips.iter()
+                        .filter(|c| c.start_tick.saturating_add(c.length_tick) >= scroll && c.start_tick <= scroll.saturating_add(visible_ticks));
                     for clip in by_track {
                         if let Some(i) = snap.tracks.iter().position(|tr| tr.id == clip.track_id) {
                             let top = rect.top() + i as f32 * track_h;
@@ -660,8 +662,17 @@ fn render_dock(
                         } else { ui.label("Selecciona un clip. Editor acoplado."); }
                     }
                     DockTab::Mixer => {
-                        // M4 mixer compartido con el launcher.
+                        // M4 mixer compartido con el launcher. M7 groups + bounce/export.
                         view.mixer(ui, shared, audio_on);
+                        ui.separator();
+                        if ui.button("Bounce WAV").on_hover_text("Render arranger a WAV estéreo 48k").clicked() {
+                            let out = format!("bounce_{}.wav", snap.arrangement.clips.len());
+                            let frames = (snap.arrangement.clips.iter().map(|c| c.start_tick + c.length_tick).max().unwrap_or(lanzadera_core::TICKS_PER_BAR) * 48_000 / (lanzadera_core::PPQ as u64 * 4)).max(1) as usize;
+                            match lanzadera_engine::offline::bounce_in_place(shared, &out, frames) { Ok(()) => view.msg = format!("Bounce → {}", out), Err(e) => view.msg = e, }
+                        }
+                        if ui.button("Stems").on_hover_text("Una WAV por pista en .").clicked() {
+                            let frames = 48_000 * 8; let _ = lanzadera_engine::offline::export_stems(shared, ".", frames);
+                        }
                     }
                     DockTab::Automation => {
                         // M5 carriles por pista + automatización de clip. Read/Touch/Latch/Write.
