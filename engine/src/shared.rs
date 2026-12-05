@@ -131,6 +131,10 @@ pub struct SessionShared {
     pub arranger_capture: AtomicBool,
     /// clip id activo por pista/escena para cerrar CaptureStop.
     pub active_capture: [AtomicU64; lanzadera_core::MAX_TRACKS * lanzadera_core::MAX_SCENES],
+    /// Línea de tiempo continua del arrange (publicada por el hilo de audio cada bloque).
+    pub capture_tick: AtomicU64,
+    /// Si true, la grabación de automatización durante captura escribe en ClipSource (clip) en vez de pista.
+    pub write_clip_automation: AtomicBool,
     /// CC MIDI entrante: escrito por los callbacks midir, leído por el hilo de
     /// audio sin locks. Alimenta las fuentes de modulación `Midi`.
     pub midi_cc_bank: MidiCcBank,
@@ -289,6 +293,8 @@ impl SessionShared {
             capture_rx: crate::capture::CaptureRing::new(),
             arranger_capture: AtomicBool::new(false),
             active_capture: std::array::from_fn(|_| AtomicU64::new(0)),
+            capture_tick: AtomicU64::new(0),
+            write_clip_automation: AtomicBool::new(false),
             midi_cc_bank: MidiCcBank::default(),
             rt: Arc::new(RtStore::new()),
             transport_ticks: AtomicU64::new(0),
@@ -607,7 +613,7 @@ impl SessionShared {
             }
             s.apply_control(r);
             let tick = self.transport_ticks.load(Ordering::Relaxed);
-            record_automation(s, r, tick);
+            record_automation(self, s, r, tick);
             (r, updates)
         });
         // Derive Groove-arm recording from the real clip state the core just
@@ -630,6 +636,12 @@ impl SessionShared {
                 .view
                 .cursor_tick;
             let _ = self.pass_scene(scene as usize, at_tick, repeats as u32, None);
+        }
+        // Bitwig: al desactivar el transporte la grabación del arranger termina en el playhead.
+        // La captura sigue armada: empieza de nuevo con el siguiente Play o lanzamiento.
+        // Se cierra con el último tick publicado, antes de que el motor procese el comando.
+        if matches!(resolved, ControlCmd::StopAll | ControlCmd::Stop) {
+            self.finish_arranger_capture();
         }
         if matches!(
             resolved,
@@ -931,6 +943,20 @@ impl SessionShared {
                     let track_id = tr.id;
                     let src_len = clip.effective_loop_ticks();
                     let scene_len = capture_scene_length(st, scene);
+                    // El lanzamiento real cae en la rejilla de quantize del clip; el tick del evento
+                    // llega con hasta un bloque de retraso, así que se redondea a esa rejilla.
+                    let at = lanzadera_core::arrangement::round_to_grid(
+                        ev.at_tick,
+                        clip.quantize.ticks(),
+                    );
+                    // Una pista, una voz: lo que se estuviera capturando en esta pista termina aquí.
+                    for sc in 0..lanzadera_core::MAX_SCENES {
+                        let prev = self.active_capture[track * lanzadera_core::MAX_SCENES + sc]
+                            .swap(0, Ordering::Relaxed);
+                        if prev != 0 {
+                            st.arrangement.finish_captured_clip(prev, at, CAPTURE_OVERWRITES);
+                        }
+                    }
                     let loop_start_tick = ((clip.loop_start_sec.max(0.0) as f64 * st.tempo.max(1.0)
                         / 60.0
                         * lanzadera_core::PPQ as f64)
@@ -965,14 +991,14 @@ impl SessionShared {
                     st.arrangement.sources.push(lanzadera_core::ClipSource {
                         id: src_id,
                         kind,
-                        automation: vec![],
+                        automation: clip.automation.clone(),
                     });
                     let id = st.arrangement.alloc_id();
                     st.arrangement.add_clip(lanzadera_core::ArrangeClip {
                         id,
                         track_id,
                         source_id: src_id,
-                        start_tick: ev.at_tick,
+                        start_tick: at,
                         length_tick: scene_len,
                         content_offset_tick: loop_start_tick,
                         loop_start_tick,
@@ -989,9 +1015,7 @@ impl SessionShared {
                         take: None,
                         linked: false,
                     });
-                    if let Some(tr) = st.tracks.get_mut(track) {
-                        tr.source_mode = lanzadera_core::TrackSourceMode::Arranger;
-                    }
+                    // El launcher sigue mandando en esta pista mientras se captura (Bitwig).
                     pending_audio = clip.audio_path.clone().map(|p| (src_id, p));
                     self.active_capture[slot].store(id, Ordering::Relaxed);
                     src_id
@@ -1033,11 +1057,35 @@ impl SessionShared {
                 if id == 0 {
                     return;
                 }
-                // `CaptureStop` cierra evento; no recorta el loop/clip capturado.
-                self.active_capture[slot].store(0, Ordering::Relaxed);
+                self.edit(|st| {
+                    let q = st
+                        .tracks
+                        .get(track)
+                        .and_then(|t| t.clips.get(scene))
+                        .and_then(|c| c.as_ref())
+                        .map(|c| c.quantize.ticks())
+                        .unwrap_or(0);
+                    let at = lanzadera_core::arrangement::round_to_grid(ev.at_tick, q);
+                    st.arrangement.finish_captured_clip(id, at, CAPTURE_OVERWRITES);
+                });
             }
             _ => {}
         }
+    }
+
+    /// Cierra los clips que siguen abiertos con el último tick publicado por el audio.
+    /// Como en Bitwig, la captura NO devuelve el control de las pistas al Arranger: eso solo
+    /// ocurre con «Switch playback to Arranger» (botón →A o L/A por pista).
+    pub fn finish_arranger_capture(&self) {
+        let end = self.capture_tick.load(Ordering::Relaxed);
+        self.edit(|st| {
+            for slot in 0..self.active_capture.len() {
+                let id = self.active_capture[slot].swap(0, Ordering::Relaxed);
+                if id != 0 {
+                    st.arrangement.finish_captured_clip(id, end, CAPTURE_OVERWRITES);
+                }
+            }
+        });
     }
 
     /// Carga audio para `ClipSource::Audio` de arranger (`source_id`). `track == usize::MAX` marca arranger.
@@ -2368,7 +2416,7 @@ impl SessionShared {
 }
 
 // M5 write/touch/latch: grabar automatización mientras `s.playing`.
-fn record_automation(st: &mut lanzadera_core::SessionState, cmd: ControlCmd, tick: u64) {
+fn record_automation(shared: &SessionShared, st: &mut lanzadera_core::SessionState, cmd: ControlCmd, tick: u64) {
     use lanzadera_core::arrangement::Curve;
     use lanzadera_core::remote::DeviceRef;
     use lanzadera_core::{AutomationMode, AutomationTarget, ParamTarget};
@@ -2377,6 +2425,12 @@ fn record_automation(st: &mut lanzadera_core::SessionState, cmd: ControlCmd, tic
     if matches!(cmd, ControlCmd::AutomationTouchEnd) {
         for tr in &mut st.tracks {
             for lane in &mut tr.automation {
+                lane.touching = false;
+            }
+        }
+        // también en automatización de clips (ClipSource)
+        for src in &mut st.arrangement.sources {
+            for lane in &mut src.automation {
                 lane.touching = false;
             }
         }
@@ -2442,6 +2496,44 @@ fn record_automation(st: &mut lanzadera_core::SessionState, cmd: ControlCmd, tic
     } else {
         track_opt.clone().into_iter().collect()
     };
+
+    // Lote 2: grabar automatización en ClipSource durante captura (modo clip automation).
+    // IMPORTANTE: ClipSource.automation se evalúa en ticks LOCALES al clip
+    // (local = tick_global - clip.start_tick + clip.content_offset_tick).
+    if shared.write_clip_automation.load(Ordering::Relaxed) && shared.arranger_capture.load(Ordering::Relaxed) {
+        for track in &global_tracks {
+            // buscar clip capturado activo en esta pista
+            let mut clip_id = 0u64;
+            for sc in 0..lanzadera_core::MAX_SCENES {
+                let id = shared.active_capture[*track * lanzadera_core::MAX_SCENES + sc].load(Ordering::Relaxed);
+                if id != 0 { clip_id = id; break; }
+            }
+            if clip_id == 0 { continue; }
+            let Some(arr_clip) = st.arrangement.clip(clip_id).cloned() else { continue; };
+            let local_tick = tick
+                .saturating_sub(arr_clip.start_tick)
+                .saturating_add(arr_clip.content_offset_tick);
+            let local_snapped = st.arrangement.snap_tick(local_tick);
+            let Some(src) = st.arrangement.source_mut(arr_clip.source_id) else { continue; };
+            // asegurar lane
+            if !src.automation.iter().any(|l| l.target == target) {
+                let mut lane = lanzadera_core::AutomationLane::new(target.clone());
+                lane.mode = AutomationMode::Write;
+                src.automation.push(lane);
+            }
+            for lane in &mut src.automation {
+                if lane.target != target { continue; }
+                match lane.mode {
+                    AutomationMode::Write => add_point(lane, local_snapped, value, Curve::Linear),
+                    AutomationMode::Touch => { lane.touching = true; add_point(lane, local_snapped, value, Curve::Linear); }
+                    AutomationMode::Latch => { lane.latch_active = true; add_point(lane, local_snapped, value, Curve::Linear); }
+                    _ => continue,
+                }
+            }
+        }
+        return;
+    }
+
     for track in global_tracks {
         let Some(tr) = st.tracks.get_mut(track) else {
             continue;
@@ -2533,6 +2625,10 @@ mod automation_record_tests {
     }
 }
 
+/// Grabar en el arrange sobrescribe lo que hubiera debajo (como Bitwig). Pon `false` para
+/// conservar los clips anteriores aunque se solapen.
+const CAPTURE_OVERWRITES: bool = true;
+
 fn capture_scene_length(st: &lanzadera_core::SessionState, scene: usize) -> u64 {
     let mut scene_len = lanzadera_core::TICKS_PER_BAR;
     let mut any = false;
@@ -2620,6 +2716,68 @@ mod gm4_arranger_capture_tests {
             }
             other => panic!("capture no debe applanarse a MIDI/audio: {other:?}"),
         }
+    }
+
+    #[test]
+    fn captura_copia_la_automatizacion_del_clip_al_arranger() {
+        use lanzadera_core::arrangement::Curve;
+        use lanzadera_core::AutomationTarget;
+        let shared = SessionShared::new();
+        shared.arranger_capture.store(true, Ordering::Relaxed);
+        shared.edit(|st| {
+            let mut clip = lanzadera_core::Clip::default();
+            clip.set_automation_point(AutomationTarget::Volume, 0, 0.2, Curve::Linear);
+            clip.set_automation_point(AutomationTarget::Volume, 960, 0.9, Curve::Linear);
+            st.tracks[0].clips[0] = Some(clip);
+        });
+        shared.apply_arranger_capture(crate::capture::CaptureEvent {
+            track: 0,
+            scene: 0,
+            at_tick: 1920,
+            kind: crate::capture::CAPTURE_START,
+        });
+        let st = shared.state.lock().unwrap();
+        let c = &st.arrangement.clips[0];
+        let src = st.arrangement.source(c.source_id).unwrap();
+        assert_eq!(src.automation.len(), 1);
+        assert_eq!(src.automation[0].target, AutomationTarget::Volume);
+        assert_eq!(src.automation[0].points.len(), 2);
+        assert_eq!(src.automation[0].points[1].value, 0.9);
+    }
+
+    #[test]
+    fn captura_mantiene_launcher_y_cierra_clips_al_parar() {
+        use lanzadera_core::TrackSourceMode;
+        let shared = SessionShared::new();
+        shared.arranger_capture.store(true, Ordering::Relaxed);
+        shared.edit(|st| {
+            st.tracks[0].clips[0] = Some(lanzadera_core::Clip::default());
+            st.tracks[0].clips[1] = Some(lanzadera_core::Clip::default());
+        });
+        let ev = |scene: u8, at_tick: u64, kind: u8| crate::capture::CaptureEvent {
+            track: 0,
+            scene,
+            at_tick,
+            kind,
+        };
+        shared.apply_arranger_capture(ev(0, 1920, crate::capture::CAPTURE_START));
+        // Lanzar otra escena en la misma pista cierra el clip anterior en ese instante.
+        shared.apply_arranger_capture(ev(1, 3840, crate::capture::CAPTURE_START));
+        {
+            let st = shared.state.lock().unwrap();
+            assert_eq!(st.tracks[0].source_mode, TrackSourceMode::Launcher);
+            assert_eq!(st.arrangement.clips.len(), 2);
+            let first = st.arrangement.clips.iter().find(|c| c.start_tick == 1920).unwrap();
+            assert_eq!(first.length_tick, 1920);
+        }
+        // Stop/desarmar: cierra el clip abierto con el último tick publicado. Como en Bitwig,
+        // la pista sigue en Launcher hasta «Switch playback to Arranger».
+        shared.capture_tick.store(7680, Ordering::Relaxed);
+        shared.finish_arranger_capture();
+        let st = shared.state.lock().unwrap();
+        let second = st.arrangement.clips.iter().find(|c| c.start_tick == 3840).unwrap();
+        assert_eq!(second.length_tick, 3840);
+        assert_eq!(st.tracks[0].source_mode, TrackSourceMode::Launcher);
     }
 }
 

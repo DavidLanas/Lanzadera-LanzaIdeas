@@ -1074,6 +1074,9 @@ impl Renderer {
             self.engine.global_ticks(),
             std::sync::atomic::Ordering::Relaxed,
         );
+        shared
+            .capture_tick
+            .store(self.engine.timeline_ticks(), std::sync::atomic::Ordering::Relaxed);
         self.mod_rt.eval_block_with_cc(
             audio,
             frames,
@@ -1510,16 +1513,15 @@ impl Renderer {
                     {
                         let kind = match new_state {
                             ClipState::Playing => Some(crate::capture::CAPTURE_START),
-                            ClipState::Stopping | ClipState::Empty => {
-                                Some(crate::capture::CAPTURE_STOP)
-                            }
+                            // `Stopping` solo es la petición; el corte real llega con `Empty`.
+                            ClipState::Empty => Some(crate::capture::CAPTURE_STOP),
                             _ => None,
                         };
                         if let Some(kind) = kind {
                             let _ = shared.capture_rx.push(crate::capture::CaptureEvent {
                                 track,
                                 scene,
-                                at_tick: self.engine.global_ticks(),
+                                at_tick: self.engine.timeline_ticks(),
                                 kind,
                             });
                         }

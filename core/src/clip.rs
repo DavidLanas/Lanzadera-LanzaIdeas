@@ -99,9 +99,40 @@ pub struct Clip {
     /// Groove Machine only: slot contient `PatternSequenceClip`; other tracks ignore.
     #[serde(default)]
     pub groove_sequence: Option<crate::groove::PatternSequenceClip>,
+    /// Automatización de clip (Lote 2): viaja al arranger al capturar/pasar escena.
+    #[serde(default)]
+    pub automation: Vec<crate::arrangement::AutomationLane>,
 }
 
 impl Clip {
+    /// Pone (o reemplaza) un punto de automatización en el lane de `target`, creando el lane
+    /// si no existe. Mantiene los puntos ordenados por tick.
+    pub fn set_automation_point(
+        &mut self,
+        target: crate::arrangement::AutomationTarget,
+        tick: u64,
+        value: f32,
+        curve: crate::arrangement::Curve,
+    ) {
+        let idx = match self.automation.iter().position(|l| l.target == target) {
+            Some(i) => i,
+            None => {
+                self.automation
+                    .push(crate::arrangement::AutomationLane::new(target));
+                self.automation.len() - 1
+            }
+        };
+        let lane = &mut self.automation[idx];
+        let point = crate::arrangement::AutomationPoint { tick, value, curve };
+        match lane.points.iter().position(|p| p.tick == tick) {
+            Some(i) => lane.points[i] = point,
+            None => {
+                lane.points.push(point);
+                lane.points.sort_by_key(|p| p.tick);
+            }
+        }
+    }
+
     /// Longitud efectiva del clip: `groove_sequence`, no `loop_bars`, si existe.
     pub fn groove_loop_ticks(&self) -> u32 {
         self.groove_sequence.as_ref()
@@ -148,6 +179,7 @@ impl Default for Clip {
             muted: false,
             seed: 0,
             groove_sequence: None,
+            automation: Vec::new(),
         }
     }
 }

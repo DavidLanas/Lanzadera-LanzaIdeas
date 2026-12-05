@@ -482,6 +482,11 @@ impl SessionState {
 
     /// Lanza un clip existente: Immediate → Playing, si no → Triggered.
     pub fn launch_clip(&mut self, t: usize, s: usize) {
+        // Bitwig: el Launcher toma el control de la pista en cuanto se lanza un clip en ella;
+        // el Arranger solo lo recupera con «Switch playback to Arranger».
+        if let Some(tr) = self.tracks.get_mut(t) {
+            tr.source_mode = crate::arrangement::TrackSourceMode::Launcher;
+        }
         let q_global = self.quantize;
         // Una sola ranura sonando por pista (lógica Bitwig/Ableton): al lanzar
         // un clip, los demás de ESA pista se detienen. Las otras pistas no se
@@ -640,6 +645,10 @@ impl SessionState {
     }
 
     pub fn launch_scene(&mut self, s: usize) {
+        // Bitwig: lanzar una escena entrega TODAS las pistas al Launcher.
+        for tr in self.tracks.iter_mut() {
+            tr.source_mode = crate::arrangement::TrackSourceMode::Launcher;
+        }
         // Cambiar de escena detiene TODA la escena anterior, incluidas las
         // pistas cuyo slot en la escena nueva está vacío. Sin esto, esas
         // pistas seguían sonando y la escena se mezclaba con la anterior.
@@ -706,6 +715,10 @@ impl SessionState {
             }
             ControlCmd::StopClip { track } => {
                 let t = self.resolve_track(track);
+                // Bitwig: «Stop Clips» de una pista también entrega la pista al Launcher.
+                if let Some(tr) = self.tracks.get_mut(t) {
+                    tr.source_mode = crate::arrangement::TrackSourceMode::Launcher;
+                }
                 self.stop_track(t);
             }
             ControlCmd::CreateClip { track, scene, bars } => {

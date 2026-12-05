@@ -466,7 +466,7 @@ pub fn pass_scene(
         st.arrangement.sources.push(lanzadera_core::ClipSource {
             id: src_id,
             kind,
-            automation: vec![],
+            automation: clip.automation.clone(),
         });
         for k in 0..repeats {
             let id = st.arrangement.alloc_id();
@@ -579,7 +579,15 @@ pub fn apply_arranger_automation_with_params(
         if tick < start || tick >= end {
             continue;
         }
-        let local = (tick - start) as u64 + c.content_offset_tick;
+        let rel = (tick - start) as u64;
+        // Un clip que se repite (loop_count > 0, p. ej. venido del launcher) repite también su
+        // automatización en cada pasada del loop, como la automatización de clip de Bitwig.
+        let local = if c.loop_count > 0 {
+            let ll = c.loop_len().max(1);
+            (rel % ll + c.content_offset_tick) % ll
+        } else {
+            rel + c.content_offset_tick
+        };
         for lane in &c.automation {
             if lane.mode == lanzadera_core::AutomationMode::Off {
                 continue;
@@ -762,6 +770,62 @@ mod automation_tests {
         let msg = q.pop().expect("macro mapping");
         assert_eq!(msg.param_id, 55);
         assert_eq!(f32::from_bits(msg.value_bits), 0.5);
+    }
+
+    fn rt_clip_with_lane(loop_count: u32, lane: AutomationLane) -> ArrangementRt {
+        ArrangementRt {
+            rev: 1,
+            track_automation: vec![],
+            clips: vec![RtClip {
+                id: 1,
+                automation: vec![lane],
+                track_index: 0,
+                source: RtSource::Empty,
+                start_tick: 0,
+                length_tick: 7680,
+                content_offset_tick: 0,
+                loop_start_tick: 0,
+                loop_length_tick: 1920,
+                loop_count,
+                muted: false,
+                gain_db: 0.0,
+                reverse: false,
+                fade_in_tick: 0,
+                fade_out_tick: 0,
+            }],
+            loop_region: None,
+            markers: vec![],
+        }
+    }
+
+    fn volume_lane() -> AutomationLane {
+        let mut lane = AutomationLane::new(AutomationTarget::Volume);
+        lane.points = vec![
+            lanzadera_core::arrangement::AutomationPoint {
+                tick: 0,
+                value: 0.0,
+                curve: lanzadera_core::arrangement::Curve::Linear,
+            },
+            lanzadera_core::arrangement::AutomationPoint {
+                tick: 960,
+                value: 1.0,
+                curve: lanzadera_core::arrangement::Curve::Linear,
+            },
+        ];
+        lane
+    }
+
+    #[test]
+    fn automatizacion_de_clip_se_repite_con_el_loop() {
+        let audio = lanzadera_core::audio_state::SessionAudio::from_state(&SessionState::default());
+        let looped = rt_clip_with_lane(3, volume_lane());
+        let first = apply_arranger_automation_with_params(audio, &looped, 480.0, None);
+        let again = apply_arranger_automation_with_params(audio, &looped, 1920.0 + 480.0, None);
+        assert_eq!(first.tracks[0].volume, again.tracks[0].volume);
+        // Sin repeticiones (loop_count 0) se conserva el comportamiento anterior: no se repite.
+        let single = rt_clip_with_lane(0, volume_lane());
+        let past = apply_arranger_automation_with_params(audio, &single, 1920.0 + 480.0, None);
+        assert_ne!(first.tracks[0].volume, past.tracks[0].volume);
     }
 }
 

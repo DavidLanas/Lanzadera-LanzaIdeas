@@ -494,6 +494,196 @@ impl PianoRoll {
         // `show_embedded` no relanza el clip; audición sigue siendo live por armada.
     }
 
+    /// Editor Groove para `ClipSourceKind::GroovePatternSequence` del Arranger.
+    /// Misma UI que el piano roll groove de clips (bloques + grid + edición).
+    pub fn show_groove_source_embedded(&mut self, ui: &mut egui::Ui, shared: &SessionShared, source_id: u64) {
+        let (seq, bank) = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let seq = st.arrangement.source(source_id).and_then(|src| match &src.kind {
+                lanzadera_core::ClipSourceKind::GroovePatternSequence { sequence, .. } => Some(sequence.clone()),
+                _ => None,
+            }).unwrap_or_default();
+            (seq, st.groove_pattern_bank.clone())
+        };
+        let notes = seq.to_groove_notes(&bank, 36);
+        const PADS: usize = 25;
+        const ROW_H: f32 = 14.0;
+        const STEP_W: f32 = 15.0;
+        const KEY_W: f32 = 64.0;
+        const RULER_H: f32 = 22.0;
+        const BLOCKS_H: f32 = 26.0;
+        let step_ticks = GROOVE_TICKS_PER_STEP as u32;
+        let clip_len = seq.length_ticks_total().min(u32::MAX as u64) as u32;
+        let total_steps = (clip_len / step_ticks).max(1) as usize;
+        let bar_ticks = (TICKS_PER_BAR as u32).max(step_ticks);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(format!("{} · Groove · mini-arrange", seq.name)).strong().color(T.accent_gold));
+            ui.separator();
+            ui.label(egui::RichText::new("Clic vacío = añadir paso · clic nota = quitar · patrón compartido (editar afecta a todos los clips)").small().color(T.text_dim));
+            ui.separator();
+            let mut used: Vec<u64> = notes.iter().map(|n| n.pattern_id).collect();
+            used.extend(seq.blocks.iter().map(|b| b.pattern_id));
+            used.sort_unstable(); used.dedup();
+            for id in &used {
+                if let Some(p) = bank.pattern(*id) {
+                    let c = Color32::from_rgb(p.color[0], p.color[1], p.color[2]);
+                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, c);
+                    ui.label(egui::RichText::new(&p.name).small());
+                }
+            }
+            ui.separator();
+            if ui.small_button("Hacer único (clip)").on_hover_text("Clona los patrones usados y re-enlaza solo este clip").clicked() {
+                make_unique_clip_source(shared, source_id);
+            }
+            if ui.small_button("Hacer único (bloques)").on_hover_text("Clona el patrón de cada bloque y re-enlaza").clicked() {
+                make_unique_blocks_source(shared, source_id);
+            }
+            ui.separator();
+            if ui.small_button("Cuantizar compás").on_hover_text("Ajusta inicio/largo de bloques al compás").clicked() {
+                quantize_groove_blocks_to_bar_source(shared, source_id);
+            }
+            if ui.small_button("Cuantizar pasos").on_hover_text("Alinea patrones usados a la rejilla").clicked() {
+                quantize_groove_patterns_steps_source(shared, source_id);
+            }
+        });
+        ui.separator();
+
+        let w = total_steps as f32 * STEP_W;
+        let h = PADS as f32 * ROW_H;
+        let blocks_h = BLOCKS_H + RULER_H;
+
+        egui::ScrollArea::horizontal().id_source(("groove_roll_scroll_src", source_id)).show(ui, |ui| {
+            ui.vertical(|ui| {
+                let (blocks_rect, _) = ui.allocate_exact_size(vec2(KEY_W + w, blocks_h), Sense::hover());
+                let grid_left = blocks_rect.left() + KEY_W;
+                let grid_top = blocks_rect.top();
+                for bar in 0..=(clip_len / bar_ticks) {
+                    let x = grid_left + (bar * bar_ticks) as f32 / step_ticks as f32 * STEP_W;
+                    let p = ui.painter();
+                    p.line_segment([pos2(x, grid_top + BLOCKS_H), pos2(x, grid_top + blocks_h)], Stroke::new(1.0, T.strip_border));
+                    p.text(pos2(x + 2.0, grid_top + BLOCKS_H), Align2::LEFT_TOP, format!("{}", bar + 1), FontId::proportional(9.0), T.text_dim);
+                }
+                for (bi, b) in seq.blocks.iter().enumerate() {
+                    let span = b.length_ticks_total().min(u32::MAX as u64) as u32;
+                    let x0 = grid_left + b.start_tick as f32 / step_ticks as f32 * STEP_W;
+                    let x1 = x0 + span as f32 / step_ticks as f32 * STEP_W;
+                    let rect = Rect::from_min_max(pos2(x0, grid_top), pos2(x1.max(x0 + 1.0), grid_top + BLOCKS_H));
+                    let name = bank.pattern(b.pattern_id).map(|p| p.name.clone()).unwrap_or_else(|| format!("#{}", b.pattern_id));
+                    let color = bank.pattern(b.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(T.accent_gold);
+                    let p = ui.painter();
+                    p.rect_filled(rect, 3.0, color.gamma_multiply(if b.muted { 0.18 } else { 0.42 }));
+                    p.rect_stroke(rect, 3.0, Stroke::new(1.0, color));
+                    let label = if b.repeats > 1 { format!("{name} ×{}", b.repeats) } else { name };
+                    p.text(rect.left_top() + vec2(3.0, 2.0), Align2::LEFT_TOP, label, FontId::proportional(10.0), T.text_bright);
+                    p.text(rect.left_top() + vec2(3.0, 13.0), Align2::LEFT_TOP, format!("bloque {}", bi + 1), FontId::proportional(8.0), T.text_dim);
+                    if let Some(pat) = bank.pattern(b.pattern_id) {
+                        let pat_steps = pat.steps().max(1);
+                        let total = (span / step_ticks).max(1) as usize;
+                        let reps = total.div_ceil(pat_steps);
+                        for r in 1..reps {
+                            let xr = x0 + (r * pat_steps) as f32 * STEP_W;
+                            if xr < x1 { ui.painter().line_segment([pos2(xr, rect.top()), pos2(xr, rect.bottom())], Stroke::new(1.0, color.gamma_multiply(0.6))); }
+                        }
+                    }
+                }
+
+                let (grid, resp) = ui.allocate_exact_size(vec2(KEY_W + w, h), Sense::click_and_drag());
+                let left = grid.left() + KEY_W;
+                let top = grid.top();
+                let painter = ui.painter().clone();
+                for stp in 0..=total_steps {
+                    let x = left + stp as f32 * STEP_W;
+                    let bar = (stp % GROOVE_STEPS_PER_BAR) == 0;
+                    let big = ((stp * step_ticks as usize) % bar_ticks as usize) == 0;
+                    let col = if big { T.strip_border } else { T.strip_border };
+                    painter.line_segment([pos2(x, top), pos2(x, top + h)], Stroke::new(if bar { 1.2 } else { 0.5 }, col));
+                }
+                for pad in 0..PADS {
+                    let y = top + pad as f32 * ROW_H;
+                    painter.line_segment([pos2(left, y), pos2(left + w, y)], Stroke::new(0.5, T.strip_border));
+                    painter.rect_filled(Rect::from_min_size(pos2(grid.left(), y), vec2(KEY_W - 2.0, ROW_H)), 0.0, if pad % 2 == 0 { T.bg } else { T.panel });
+                    painter.text(pos2(grid.left() + 4.0, y + ROW_H * 0.5), Align2::LEFT_CENTER, pad_name(pad), FontId::proportional(9.0), T.text_dim);
+                }
+                painter.line_segment([pos2(left, top + h), pos2(left + w, top + h)], Stroke::new(1.0, T.strip_border));
+                for b in &seq.blocks {
+                    let x = left + b.start_tick as f32 / step_ticks as f32 * STEP_W;
+                    painter.line_segment([pos2(x, top), pos2(x, top + h)], Stroke::new(1.2, T.accent_gold.gamma_multiply(0.5)));
+                }
+                for n in &notes {
+                    let pad = n.pad as usize;
+                    if pad >= PADS { continue; }
+                    let x = left + n.midi.tick_start as f32 / step_ticks as f32 * STEP_W;
+                    let rect = Rect::from_min_size(pos2(x + 1.0, top + pad as f32 * ROW_H + 1.0), vec2(STEP_W - 2.0, ROW_H - 2.0));
+                    let color = bank.pattern(n.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(T.accent_gold);
+                    let v = 0.45 + 0.55 * (n.midi.vel as f32 / 127.0);
+                    let is_ghost = n.midi.vel <= 40;
+                    let alpha = if is_ghost { 90u8 } else { 255u8 };
+                    let col = Color32::from_rgba_unmultiplied((color.r() as f32 * v) as u8, (color.g() as f32 * v) as u8, (color.b() as f32 * v) as u8, alpha);
+                    painter.rect_filled(rect, 2.0, col);
+                    painter.rect_stroke(rect, 2.0, Stroke::new(0.5, Color32::from_rgba_unmultiplied(0,0,0,70)));
+                    if is_ghost { painter.text(rect.center(), Align2::CENTER_CENTER, "g", FontId::proportional(8.0), T.text_dim); }
+                }
+
+                let resolve_cell = |pos: egui::Pos2| -> Option<(u64, usize, usize, bool, u8)> {
+                    let gx = pos.x - left; let gy = pos.y - top;
+                    if gx < 0.0 || gy < 0.0 || gx >= w || gy >= h { return None; }
+                    let pad = ((gy / ROW_H) as usize).min(PADS - 1);
+                    let abs_step = (gx / STEP_W) as u64;
+                    let tick = abs_step * step_ticks as u64;
+                    if let Some(n) = notes.iter().find(|n| {
+                        let nx = left + n.midi.tick_start as f32 / step_ticks as f32 * STEP_W;
+                        let ny = top + n.pad as f32 * ROW_H;
+                        pos.x >= nx && pos.x < nx + STEP_W && pos.y >= ny && pos.y < ny + ROW_H
+                    }) {
+                        let cur = bank.pattern(n.pattern_id).map(|p| p.cell_at(n.pad as usize, n.step as usize)).unwrap_or_default();
+                        return Some((n.pattern_id, n.pad as usize, n.step as usize, cur.on(), cur.vel));
+                    }
+                    let bi = block_at(&seq, tick)?;
+                    let b = &seq.blocks[bi];
+                    if b.muted { return None; }
+                    let pat = bank.pattern(b.pattern_id)?;
+                    let pat_len = pat.length_ticks().max(1);
+                    let repeat = (tick.saturating_sub(b.start_tick)) / pat_len;
+                    let base = b.start_tick + repeat * pat_len;
+                    let step = (((tick.saturating_sub(base)) / GROOVE_TICKS_PER_STEP) % pat.steps() as u64) as usize;
+                    let cur = pat.cell_at(pad, step);
+                    Some((b.pattern_id, pad, step, cur.on(), cur.vel))
+                };
+
+                let drag_id = egui::Id::new(("groove_src_drag", source_id));
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    if let Some((pid, pad, step, on, vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                        ui.ctx().data_mut(|d| d.insert_temp(drag_id, (pid, pad, step, vel as i32, on)));
+                    }
+                }
+                if resp.dragged_by(egui::PointerButton::Primary) {
+                    let d = ui.ctx().data(|d| d.get_temp::<(u64, usize, usize, i32, bool)>(drag_id));
+                    if let (Some(d), Some(pos), Some(o)) = (d, resp.interact_pointer_pos(), ui.input(|i| i.pointer.press_origin())) {
+                        if d.4 {
+                            set_groove_cell_vel(shared, d.0, d.1, d.2, d.3 + ((o.y - pos.y) * 1.3) as i32);
+                        }
+                    }
+                }
+                if resp.drag_stopped() { ui.ctx().data_mut(|d| d.remove::<(u64, usize, usize, i32, bool)>(drag_id)); }
+                if resp.clicked_by(egui::PointerButton::Primary) {
+                    if let Some((pid, pad, step, _on, _vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                        cycle_groove_cell(shared, pid, pad, step);
+                    }
+                }
+                if resp.secondary_clicked() {
+                    if let Some((pid, pad, step, _on, _vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                        toggle_groove_ghost(shared, pid, pad, step);
+                    }
+                }
+                if resp.hovered() {
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Groove piano roll: clic ciclo (golpe/suave/ghost/vacío) · clic derecho ghost · arrastrar vertical velocidad".to_string()));
+                }
+            });
+        });
+    }
+
     fn show_body(
         &mut self,
         ui: &mut egui::Ui,
@@ -561,9 +751,130 @@ impl PianoRoll {
                     let (vrect, vresp) = ui.allocate_exact_size(vec2(w_notes, h_vel), Sense::click_and_drag());
                     self.paint_velocity(ui, vrect, notes, t, shared);
                     *changed |= self.interact_velocity(&vresp, vrect, notes);
+
+                    // Automatización mínima del clip (Lote 2)
+                    self.show_clip_automation(ui, shared, t, s, w_notes, loop_ticks);
                 });
             });
         });
+    }
+
+    fn show_clip_automation(&mut self, ui: &mut egui::Ui, shared: &SessionShared, t: usize, s: usize, w_notes: f32, loop_ticks: u32) {
+        use lanzadera_core::arrangement::{AutomationLane, AutomationMode, AutomationPoint, AutomationTarget, Curve};
+        ui.add_space(4.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Automatización de clip").size(10.0).color(T.accent_gold));
+            let add = |label: &str, target: AutomationTarget, ui: &mut egui::Ui, shared: &SessionShared, t: usize, s: usize| {
+                let b = ui.small_button(label);
+                if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), format!("Agregar lane de automatización: {}", label))); }
+                if b.clicked() {
+                    shared.edit(|st| {
+                        if let Some(clip) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()) {
+                            if !clip.automation.iter().any(|l| l.target == target) {
+                                let mut lane = AutomationLane::new(target);
+                                lane.mode = AutomationMode::Read;
+                                clip.automation.push(lane);
+                            }
+                        }
+                    });
+                }
+            };
+            add("Vol", AutomationTarget::Volume, ui, shared, t, s);
+            add("Pan", AutomationTarget::Pan, ui, shared, t, s);
+            add("Send1", AutomationTarget::Send(0), ui, shared, t, s);
+            add("Send2", AutomationTarget::Send(1), ui, shared, t, s);
+            add("Send3", AutomationTarget::Send(2), ui, shared, t, s);
+            add("Send4", AutomationTarget::Send(3), ui, shared, t, s);
+        });
+
+        let lanes = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref()).map(|c| c.automation.clone()).unwrap_or_default()
+        };
+        let lane_h = 42.0f32;
+        for (li, lane) in lanes.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(lane.target.label()).size(9.0).color(T.text_dim));
+                let mut mode = lane.mode;
+                egui::ComboBox::from_id_source(("clip_auto_mode", t, s, li)).width(70.0).selected_text(format!("{:?}", mode)).show_ui(ui, |ui| {
+                    for m in [AutomationMode::Read, AutomationMode::Off, AutomationMode::Touch, AutomationMode::Latch, AutomationMode::Write] {
+                        if ui.selectable_value(&mut mode, m, format!("{:?}", m)).clicked() {
+                            let m2 = m;
+                            shared.edit(|st| { if let Some(l) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()).and_then(|c| c.automation.get_mut(li)) { l.mode = m2; } });
+                        }
+                    }
+                });
+                if ui.small_button("Limpiar").clicked() {
+                    shared.edit(|st| { if let Some(l) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()).and_then(|c| c.automation.get_mut(li)) { l.points.clear(); } });
+                }
+                if ui.small_button("✕").clicked() {
+                    shared.edit(|st| { if let Some(c) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()) { if li < c.automation.len() { c.automation.remove(li); } } });
+                }
+            });
+            let (rect, resp) = ui.allocate_exact_size(vec2(w_notes, lane_h), Sense::click());
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect, 2.0, T.panel);
+            p.rect_stroke(rect, 2.0, Stroke::new(1.0, T.strip_border));
+            // grid
+            let bar = TICKS_PER_BAR as f32;
+            let mut x = 0.0f32;
+            while x <= loop_ticks as f32 {
+                let px = rect.left() + x * self.px_per_tick;
+                p.line_segment([pos2(px, rect.top()), pos2(px, rect.bottom())], Stroke::new(1.0, T.strip_border.gamma_multiply(0.5)));
+                x += bar;
+            }
+            // line
+            let mut pts = lane.points.clone();
+            pts.sort_by_key(|pt| pt.tick);
+            if pts.len() >= 2 {
+                for w in pts.windows(2) {
+                    let a = &w[0]; let b = &w[1];
+                    let x0 = rect.left() + a.tick as f32 * self.px_per_tick;
+                    let x1 = rect.left() + b.tick as f32 * self.px_per_tick;
+                    let y0 = rect.bottom() - a.value.clamp(0.0,1.0) * rect.height();
+                    let y1 = rect.bottom() - b.value.clamp(0.0,1.0) * rect.height();
+                    p.line_segment([pos2(x0,y0), pos2(x1,y1)], Stroke::new(1.5, T.accent_gold));
+                }
+            }
+            for pt in &pts {
+                let x = rect.left() + pt.tick as f32 * self.px_per_tick;
+                let y = rect.bottom() - pt.value.clamp(0.0,1.0) * rect.height();
+                p.circle_filled(pos2(x,y), 3.0, T.accent_gold);
+            }
+            // click add point
+            if resp.clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let tick = (((pos.x - rect.left()) / self.px_per_tick).max(0.0) as u32).min(loop_ticks);
+                    let value = (1.0 - ((pos.y - rect.top()) / rect.height()).clamp(0.0,1.0)).clamp(0.0,1.0);
+                    shared.edit(|st| {
+                        if let Some(l) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()).and_then(|c| c.automation.get_mut(li)) {
+                            l.points.retain(|p| p.tick != tick as u64);
+                            l.points.push(AutomationPoint { tick: tick as u64, value, curve: Curve::Linear });
+                            l.points.sort_by_key(|p| p.tick);
+                        }
+                    });
+                }
+            }
+            // right click remove nearest
+            if resp.secondary_clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let tick = (((pos.x - rect.left()) / self.px_per_tick).max(0.0) as u32).min(loop_ticks);
+                    shared.edit(|st| {
+                        if let Some(l) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()).and_then(|c| c.automation.get_mut(li)) {
+                            if let Some((idx,_)) = l.points.iter().enumerate().min_by_key(|(_,p)| (p.tick as i64 - tick as i64).abs()) {
+                                if (l.points[idx].tick as i64 - tick as i64).abs() < (self.px_per_tick * 10.0) as i64 + 120 {
+                                    l.points.remove(idx);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+            if resp.hovered() {
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Automatización de clip: clic añade punto, clic derecho borra punto cercano".to_string()));
+            }
+        }
     }
 
     fn show_toolbar(&mut self, ui: &mut egui::Ui, clip: &lanzadera_core::Clip,
@@ -1452,6 +1763,79 @@ fn quantize_groove_patterns_steps(shared: &SessionShared, t: usize, s: usize) {
         if let Some(seq) = st.tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref()).and_then(|c| c.groove_sequence.as_ref()) {
             ids = seq.blocks.iter().map(|b| b.pattern_id).collect();
         }
+        ids.sort_unstable(); ids.dedup();
+        for id in ids {
+            if let Some(p) = st.groove_pattern_bank.pattern_mut(id) {
+                p.bars = p.bars.clamp(1, GROOVE_MAX_BARS);
+            }
+        }
+    });
+}
+
+fn groove_seq_source_mut(st: &mut lanzadera_core::SessionState, source_id: u64) -> Option<&mut PatternSequenceClip> {
+    st.arrangement.source_mut(source_id).and_then(|src| match &mut src.kind {
+        lanzadera_core::ClipSourceKind::GroovePatternSequence { sequence, .. } => Some(sequence),
+        _ => None,
+    })
+}
+fn groove_seq_source_ref(st: &lanzadera_core::SessionState, source_id: u64) -> Option<&PatternSequenceClip> {
+    st.arrangement.source(source_id).and_then(|src| match &src.kind {
+        lanzadera_core::ClipSourceKind::GroovePatternSequence { sequence, .. } => Some(sequence),
+        _ => None,
+    })
+}
+
+fn make_unique_clip_source(shared: &SessionShared, source_id: u64) {
+    shared.edit(|st| {
+        let mut bank = std::mem::take(&mut st.groove_pattern_bank);
+        let mut ids: Vec<u64> = groove_seq_source_ref(st, source_id).map(|seq| seq.blocks.iter().map(|b| b.pattern_id).collect()).unwrap_or_default();
+        ids.sort_unstable(); ids.dedup();
+        let mut remap: Vec<(u64, u64)> = Vec::new();
+        for id in ids { if let Some(new_id) = bank_duplicate(&mut bank, id) { remap.push((id, new_id)); } }
+        if let Some(seq) = groove_seq_source_mut(st, source_id) {
+            for b in &mut seq.blocks { if let Some((_, n)) = remap.iter().find(|(o, _)| *o == b.pattern_id) { b.pattern_id = *n; } }
+        }
+        st.groove_pattern_bank = bank;
+    });
+}
+
+fn make_unique_blocks_source(shared: &SessionShared, source_id: u64) {
+    shared.edit(|st| {
+        let mut bank = std::mem::take(&mut st.groove_pattern_bank);
+        if let Some(seq) = groove_seq_source_mut(st, source_id) {
+            for bi in 0..seq.blocks.len() {
+                let id = seq.blocks[bi].pattern_id;
+                if let Some(new_id) = bank_duplicate(&mut bank, id) { seq.blocks[bi].pattern_id = new_id; }
+            }
+        }
+        st.groove_pattern_bank = bank;
+    });
+}
+
+fn quantize_groove_blocks_to_bar_source(shared: &SessionShared, source_id: u64) {
+    let bar = TICKS_PER_BAR as u64;
+    shared.edit(|st| {
+        if let Some(seq) = groove_seq_source_mut(st, source_id) {
+            for b in &mut seq.blocks {
+                b.start_tick = (b.start_tick / bar) * bar;
+                let len = b.length_ticks_total().max(bar);
+                let qlen = ((len + bar - 1) / bar) * bar;
+                b.length_ticks = qlen;
+                b.repeats = 1;
+            }
+            seq.blocks.sort_by_key(|b| b.start_tick);
+            let mut cursor = 0u64;
+            for b in &mut seq.blocks {
+                if b.start_tick < cursor { b.start_tick = cursor; }
+                cursor = b.start_tick.saturating_add(b.length_ticks_total());
+            }
+        }
+    });
+}
+
+fn quantize_groove_patterns_steps_source(shared: &SessionShared, source_id: u64) {
+    shared.edit(|st| {
+        let mut ids: Vec<u64> = groove_seq_source_ref(st, source_id).map(|seq| seq.blocks.iter().map(|b| b.pattern_id).collect()).unwrap_or_default();
         ids.sort_unstable(); ids.dedup();
         for id in ids {
             if let Some(p) = st.groove_pattern_bank.pattern_mut(id) {

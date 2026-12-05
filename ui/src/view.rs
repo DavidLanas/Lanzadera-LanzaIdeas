@@ -1051,6 +1051,19 @@ impl SessionView {
         if self.app_mode == crate::arranger::AppMode::Arranger {
             crate::arranger::handle_shortcuts(ctx, shared, self);
             crate::arranger::render(ctx, shared, self, audio_on);
+            // Diálogos/proyecto/autoguardado también en Arranger (si no, el popup
+            // de "guardar cambios" no se muestra y queda invisible hasta salir).
+            self.project_tick(ctx, shared);
+            self.poll_scan();
+            self.poll_folder_dialog();
+            self.prefs_window(ctx);
+            self.confirm_window(ctx, shared);
+            self.recover_window(ctx, shared);
+            self.poll_dialog(shared);
+            self.path_prompt_window(ctx, shared);
+            self.help_windows(ctx);
+            self.window_layout_apply_frames = self.window_layout_apply_frames.saturating_sub(1);
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
             return;
         }
 
@@ -1725,6 +1738,7 @@ impl SessionView {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 ui.label(format!(
                     "«{}» tiene cambios sin guardar.",
@@ -2701,16 +2715,34 @@ impl SessionView {
                                 self.master_rec_path = path;
                             }
                         } else if arrange_armed {
+                            shared.finish_arranger_capture();
                             shared.arranger_capture.store(false, std::sync::atomic::Ordering::Relaxed);
                             self.msg = "Captura al arranger desarmada".into();
                         } else {
-                            // Armar captura al arranger; no inicia grabación hasta Play o lanzar escena.
+                            // Armar captura al arranger (Bitwig): no detiene transporte.
+                            // Si ya hay clips sonando, se capturan desde ahora.
                             shared.arranger_capture.store(true, std::sync::atomic::Ordering::Relaxed);
-                            if playing {
-                                // Si ya suena una escena, pausar y dejar armado.
-                                cmds.push(ControlCmd::Stop);
+                            let now_tick = shared.capture_tick.load(std::sync::atomic::Ordering::Relaxed);
+                            let n_tracks = { shared.state.lock().unwrap().tracks.len() };
+                            for t in 0..n_tracks {
+                                let scene = shared.rt.active_scene(t);
+                                if let Some(sc) = scene {
+                                    let playing_now = matches!(shared.rt.clip_state(t, sc as usize), lanzadera_core::ClipState::Playing);
+                                    if playing_now {
+                                        shared.apply_arranger_capture(lanzadera_engine::capture::CaptureEvent {
+                                            track: t as u8,
+                                            scene: sc as u8,
+                                            at_tick: now_tick,
+                                            kind: lanzadera_engine::capture::CAPTURE_START,
+                                        });
+                                    }
+                                }
                             }
-                            self.msg = "Captura al arranger armada (inicia con Play o lanzando escena)".into();
+                            self.msg = if playing {
+                                "Captura al arranger armada (grabando lo que ya suena)".into()
+                            } else {
+                                "Captura al arranger armada (inicia con Play o lanzando escena)".into()
+                            };
                         }
                     }
                     let rec_tip = if arranger {
@@ -2723,6 +2755,23 @@ impl SessionView {
                     };
                     if rec_btn.hovered() { self.hover_hint = rec_tip.into(); }
                     rec_btn.on_hover_text(rec_tip);
+                    // Bitwig «Switch playback to Arranger» (global): el Arranger recupera todas las pistas.
+                    let to_arr = ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("→A").size(12.0))
+                                .fill(T.panel_raised)
+                                .min_size(vec2(32.0, 26.0)),
+                        )
+                        .on_hover_text("Cambiar la reproducción de todas las pistas al Arranger");
+                    if to_arr.clicked() {
+                        shared.edit(|st| {
+                            for tr in st.tracks.iter_mut() {
+                                tr.source_mode = lanzadera_core::TrackSourceMode::Arranger;
+                            }
+                        });
+                        self.msg = "Reproducción devuelta al Arranger".into();
+                    }
+                    if to_arr.hovered() { self.hover_hint = "Switch playback to Arranger (todas las pistas)".into(); }
                     if arranger && master_rec {
                         let secs = (self.now - self.master_rec_started_at).max(0.0);
                         ui.label(

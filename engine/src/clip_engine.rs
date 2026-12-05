@@ -49,6 +49,9 @@ pub struct ClipEngine {
     active: [Option<ActiveClip>; MAX_TRACKS],
     pending: [Option<PendingTrigger>; MAX_TRACKS],
     global_ticks: u64, // ticks acumulados desde play (480 PPQ)
+    /// Ticks acumulados antes de los reinicios de `global_ticks` por relanzar escenas.
+    /// `timeline_base + global_ticks` es la línea de tiempo continua del arrange.
+    timeline_base: u64,
     sample_rate: f64,
     samples_per_tick: f64,
     fractional: f64,
@@ -73,6 +76,7 @@ impl ClipEngine {
             active: [None; MAX_TRACKS],
             pending: [None; MAX_TRACKS],
             global_ticks: 0,
+            timeline_base: 0,
             sample_rate,
             samples_per_tick: sample_rate * 60.0 / (120.0 * PPQ as f64),
             fractional: 0.0,
@@ -175,6 +179,9 @@ impl ClipEngine {
         }
     }
     pub fn global_ticks(&self) -> u64 { self.global_ticks }
+    /// Línea de tiempo continua: no retrocede cuando lanzar una escena reinicia el reloj a 1.1.
+    /// Vuelve a 0 con stop/seek. La usa la captura launcher → arrange.
+    pub fn timeline_ticks(&self) -> u64 { self.timeline_base.saturating_add(self.global_ticks) }
     /// Posición del reloj en ticks, con la fracción de tick acumulada.
     pub fn position_ticks(&self) -> f64 {
         self.global_ticks as f64 + self.fractional / self.samples_per_tick.max(1.0)
@@ -186,6 +193,7 @@ impl ClipEngine {
     /// downbeat y con Groove Machine.
     pub fn reset_transport(&mut self) {
         self.global_ticks = 0;
+        self.timeline_base = 0;
         self.fractional = 0.0;
     }
 
@@ -194,6 +202,7 @@ impl ClipEngine {
     /// hilo de audio al consumir `SessionShared::seek_req`.
     pub fn seek_ticks(&mut self, tick: u64) {
         self.global_ticks = tick;
+        self.timeline_base = 0;
         self.fractional = 0.0;
         self.restart_q = None;
         for a in self.active.iter_mut().flatten() {
@@ -258,7 +267,10 @@ impl ClipEngine {
                     // Machine (que sigue ese reloj) arranca su ciclo de nuevo.
                     let restart = audio.playing;
                     if restart {
-                        if common_q == 0 { self.global_ticks = 0; } else { self.restart_q = Some(common_q); }
+                        if common_q == 0 {
+                            self.timeline_base = self.timeline_base.saturating_add(self.global_ticks);
+                            self.global_ticks = 0;
+                        } else { self.restart_q = Some(common_q); }
                     }
                     for t in 0..audio.track_count as usize {
                         if audio.tracks[t].source_mode == 1 { continue; } // ownership arranger
@@ -310,6 +322,7 @@ impl ClipEngine {
                     }
                     self.restart_q = None;
                     self.global_ticks = 0;
+                    self.timeline_base = 0;
                     self.fractional = 0.0;
                 }
                 _ => {} // el resto de comandos los resuelve el hilo de UI
@@ -472,6 +485,7 @@ impl ClipEngine {
         if let Some(q) = self.restart_q {
             if q == 0 || self.global_ticks % q == 0 {
                 self.restart_q = None;
+                self.timeline_base = self.timeline_base.saturating_add(self.global_ticks);
                 self.global_ticks = 0;
             }
         }

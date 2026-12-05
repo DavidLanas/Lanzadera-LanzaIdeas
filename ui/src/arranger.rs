@@ -326,7 +326,11 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                     let _ = pass_scene_to_arranger(shared, scene, at, repeats, length_ticks);
                 }
                 let capturing = shared.arranger_capture.load(Ordering::Relaxed);
-                let cap = ui.selectable_label(capturing, "Capturar launcher").on_hover_text("Graba lanzamientos/cambios de escena en arranger"); if cap.hovered() { view.hover_hint = "Armar/desarmar captura de lanzamientos del Clip Launch al Arranger".into(); } if cap.clicked() { shared.arranger_capture.store(!capturing, Ordering::Relaxed); }
+                let cap = ui.selectable_label(capturing, "Capturar launcher").on_hover_text("Graba lanzamientos/cambios de escena en arranger"); if cap.hovered() { view.hover_hint = "Armar/desarmar captura de lanzamientos del Clip Launch al Arranger".into(); } if cap.clicked() { if capturing { shared.finish_arranger_capture(); } shared.arranger_capture.store(!capturing, Ordering::Relaxed); }
+                let write_clip = shared.write_clip_automation.load(std::sync::atomic::Ordering::Relaxed);
+                let wbtn = ui.selectable_label(write_clip, if write_clip { "Write clip automation" } else { "Write arranger automation" });
+                if wbtn.hovered() { view.hover_hint = "Destino de automatización al grabar: clip (captura) o pista/arranger".into(); }
+                if wbtn.clicked() { shared.write_clip_automation.store(!write_clip, std::sync::atomic::Ordering::Relaxed); }
                 if open {
                     for tab in [DockTab::Editor, DockTab::Mixer, DockTab::Automation, DockTab::Inspector] {
                         let active = snap.arrangement.view.dock_tab == tab;
@@ -357,6 +361,11 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                             ui.label("Piano roll / editor: usa Ctrl+Q, Ctrl+↑/↓, Ctrl+L, cuchilla; doble clic no relanza.");
                             let is_midi = source.map(|s| matches!(s.kind, lanzadera_core::ClipSourceKind::Midi { .. })).unwrap_or(false);
                             if is_midi { ui.separator(); view.roll.show_embedded(ui, shared, clip.source_id); }
+                            let is_groove = source.map(|s| matches!(s.kind, lanzadera_core::ClipSourceKind::GroovePatternSequence { .. })).unwrap_or(false);
+                            if is_groove {
+                                ui.separator();
+                                view.roll.show_groove_source_embedded(ui, shared, clip.source_id);
+                            }
                             let is_audio = source.map(|s| matches!(s.kind, ClipSourceKind::Audio { .. })).unwrap_or(false);
                             if is_audio {
                                 ui.separator();
@@ -393,6 +402,314 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                                     if ui.add(egui::DragValue::new(&mut fade_in).speed(10.0).range(0..=1_000_000)).changed() { let id=clip.id; shared.edit(move |st| apply_arrange_edit(st, ArrangeEdit::SetClipFadeIn { id, length_tick: fade_in })); }
                                     ui.label("fade out");
                                     if ui.add(egui::DragValue::new(&mut fade_out).speed(10.0).range(0..=1_000_000)).changed() { let id=clip.id; shared.edit(move |st| apply_arrange_edit(st, ArrangeEdit::SetClipFadeOut { id, length_tick: fade_out })); }
+                                });
+                            }
+
+                            // --- Automatización del clip (ClipSource) ---
+                            ui.separator();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Automatización del clip (source)").strong().color(T.accent_gold));
+                                let add_lane = |label: &str, target: lanzadera_core::AutomationTarget, ui: &mut egui::Ui| {
+                                    if ui.small_button(label).clicked() {
+                                        let sid = clip.source_id;
+                                        let target = target.clone();
+                                        shared.edit(move |st| {
+                                            if let Some(src) = st.arrangement.source_mut(sid) {
+                                                if !src.automation.iter().any(|l| l.target == target) {
+                                                    let mut lane = lanzadera_core::AutomationLane::new(target);
+                                                    lane.mode = lanzadera_core::AutomationMode::Read;
+                                                    src.automation.push(lane);
+                                                }
+                                            }
+                                        });
+                                    }
+                                };
+                                add_lane("Vol", lanzadera_core::AutomationTarget::Volume, ui);
+                                add_lane("Pan", lanzadera_core::AutomationTarget::Pan, ui);
+                                add_lane("Send1", lanzadera_core::AutomationTarget::Send(0), ui);
+                                add_lane("Send2", lanzadera_core::AutomationTarget::Send(1), ui);
+                                add_lane("Send3", lanzadera_core::AutomationTarget::Send(2), ui);
+                                add_lane("Send4", lanzadera_core::AutomationTarget::Send(3), ui);
+                                add_lane("Master", lanzadera_core::AutomationTarget::MasterVolume, ui);
+                                add_lane("Tempo", lanzadera_core::AutomationTarget::Tempo, ui);
+                            });
+                            // Targets avanzados: Macro / Plugin
+                            ui.horizontal(|ui| {
+                                let macro_id = ui.ctx().data(|d| d.get_temp::<u8>(egui::Id::new(("arr_clip_macro_id", clip.source_id))).unwrap_or(0));
+                                let mut macro_id = macro_id;
+                                ui.label(egui::RichText::new("Macro").size(9.0).color(T.text_dim));
+                                if ui.add(egui::DragValue::new(&mut macro_id).speed(0.1).range(0..=31)).changed() {
+                                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("arr_clip_macro_id", clip.source_id)), macro_id));
+                                }
+                                if ui.small_button("+Macro").clicked() {
+                                    let sid = clip.source_id;
+                                    let target = lanzadera_core::AutomationTarget::Macro(macro_id);
+                                    shared.edit(move |st| {
+                                        if let Some(src) = st.arrangement.source_mut(sid) {
+                                            if !src.automation.iter().any(|l| l.target == target) {
+                                                let mut lane = lanzadera_core::AutomationLane::new(target);
+                                                lane.mode = lanzadera_core::AutomationMode::Read;
+                                                src.automation.push(lane);
+                                            }
+                                        }
+                                    });
+                                }
+                                ui.separator();
+                                // Selector real de parámetro plugin por nombre/lista (Instrument / FX / NoteFX)
+                                let (devices, device_params_map) = {
+                                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                                    let mut devices: Vec<(lanzadera_core::remote::DeviceRef, String)> = Vec::new();
+                                    let mut params_map: Vec<(lanzadera_core::remote::DeviceRef, Vec<(String, String, f32)>)> = Vec::new();
+                                    if let Some(tr) = st.tracks.iter().find(|t| t.id == clip.track_id) {
+                                        // Instrumento
+                                        let inst_dev = lanzadera_core::remote::DeviceRef::Instrument;
+                                        devices.push((inst_dev, "Instrumento".into()));
+                                        let inst = if !tr.plugin_params.is_empty() {
+                                            tr.plugin_params.clone()
+                                        } else {
+                                            tr.remote_controls.container_ref(inst_dev).map(|c| c.params.clone()).unwrap_or_default()
+                                        };
+                                        params_map.push((inst_dev, inst));
+                                        // Note FX
+                                        for (i, sl) in tr.note_fx_chain.iter().enumerate() {
+                                            let dev = lanzadera_core::remote::DeviceRef::NoteFx { slot_uid: sl.slot_uid };
+                                            let name = sl.id.clone().or_else(|| sl.path.split('/').last().map(|s| s.to_string())).unwrap_or_else(|| format!("NoteFX {}", i+1));
+                                            devices.push((dev, name.clone()));
+                                            let ps = tr.remote_controls.container_ref(dev).map(|c| c.params.clone()).unwrap_or_default();
+                                            params_map.push((dev, ps));
+                                        }
+                                        // FX
+                                        for (i, sl) in tr.fx_chain.iter().enumerate() {
+                                            let dev = lanzadera_core::remote::DeviceRef::Fx { slot_uid: sl.slot_uid };
+                                            let name = sl.id.clone().or_else(|| sl.path.split('/').last().map(|s| s.to_string())).unwrap_or_else(|| format!("FX {}", i+1));
+                                            devices.push((dev, name.clone()));
+                                            let ps = tr.remote_controls.container_ref(dev).map(|c| c.params.clone()).unwrap_or_default();
+                                            params_map.push((dev, ps));
+                                        }
+                                    }
+                                    (devices, params_map)
+                                };
+                                let dev_key = egui::Id::new(("arr_clip_plug_dev", clip.source_id));
+                                let param_key = egui::Id::new(("arr_clip_plug_param_id", clip.source_id));
+                                let mut dev_sel = ui.ctx().data(|d| d.get_temp::<usize>(dev_key)).unwrap_or(0usize);
+                                if dev_sel >= devices.len() { dev_sel = 0; }
+                                let mut param_sel = ui.ctx().data(|d| d.get_temp::<String>(param_key)).unwrap_or_default();
+
+                                ui.label(egui::RichText::new("Plugin").size(9.0).color(T.text_dim));
+                                egui::ComboBox::from_id_source(("arr_clip_plug_dev_cb", clip.source_id))
+                                    .width(120.0)
+                                    .selected_text(devices.get(dev_sel).map(|(_,n)| n.clone()).unwrap_or_else(|| "sin dispositivo".into()))
+                                    .show_ui(ui, |ui| {
+                                        for (i, (_, name)) in devices.iter().enumerate() {
+                                            if ui.selectable_value(&mut dev_sel, i, name).clicked() {
+                                                ui.ctx().data_mut(|d| d.insert_temp(dev_key, i));
+                                                ui.ctx().data_mut(|d| d.insert_temp(param_key, String::new()));
+                                            }
+                                        }
+                                    });
+
+                                let current_params: Vec<(String,String,f32)> = devices.get(dev_sel)
+                                    .and_then(|(dev, _)| device_params_map.iter().find(|(d, _)| d == dev).map(|(_, p)| p.clone()))
+                                    .unwrap_or_default();
+                                let selected_name = current_params.iter().find(|(id,_,_)| id == &param_sel).map(|(_,n,_)| n.clone())
+                                    .unwrap_or_else(|| if param_sel.is_empty() { "param...".into() } else { param_sel.clone() });
+                                egui::ComboBox::from_id_source(("arr_clip_plug_param_cb", clip.source_id))
+                                    .width(160.0)
+                                    .selected_text(selected_name)
+                                    .show_ui(ui, |ui| {
+                                        for (id, name, _v) in &current_params {
+                                            if ui.selectable_label(param_sel == *id, name).clicked() {
+                                                param_sel = id.clone();
+                                                ui.ctx().data_mut(|d| d.insert_temp(param_key, param_sel.clone()));
+                                            }
+                                        }
+                                        if current_params.is_empty() {
+                                            ui.label(egui::RichText::new("(sin lista de params; usa ID manual)").size(9.0).color(T.text_dim));
+                                        }
+                                    });
+                                // fallback manual id
+                                let mut manual = ui.ctx().data(|d| d.get_temp::<String>(egui::Id::new(("arr_clip_plug_param_manual", clip.source_id)))).unwrap_or_default();
+                                let mr = ui.add(egui::TextEdit::singleline(&mut manual).desired_width(60.0).hint_text("id"));
+                                if mr.changed() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("arr_clip_plug_param_manual", clip.source_id)), manual.clone())); }
+                                if ui.small_button("+Plugin").clicked() {
+                                    let chosen = if !param_sel.is_empty() { param_sel.clone() } else { manual.clone() };
+                                    if !chosen.is_empty() {
+                                        if let Some((dev, _)) = devices.get(dev_sel).cloned() {
+                                            let sid = clip.source_id;
+                                            let target = lanzadera_core::AutomationTarget::Plugin(lanzadera_core::remote::ParamTarget {
+                                                device: dev,
+                                                param_id: chosen,
+                                                slot: 0,
+                                            });
+                                            shared.edit(move |st| {
+                                                if let Some(src) = st.arrangement.source_mut(sid) {
+                                                    if !src.automation.iter().any(|l| l.target == target) {
+                                                        let mut lane = lanzadera_core::AutomationLane::new(target);
+                                                        lane.mode = lanzadera_core::AutomationMode::Read;
+                                                        src.automation.push(lane);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    }
+                                }
+                            });
+                            let src_automation = source.map(|s| s.automation.clone()).unwrap_or_default();
+                            if src_automation.is_empty() {
+                                ui.label(egui::RichText::new("Sin lanes (se crean al grabar en modo 'Write clip automation' o con los botones).").size(9.0).color(T.text_dim));
+                            } else {
+                                let clip_len = clip.length_tick.max(1) as f32;
+                                egui::ScrollArea::vertical().id_source(("clip_src_auto", clip.source_id)).max_height(220.0).show(ui, |ui| {
+                                    for (li, lane) in src_automation.iter().enumerate() {
+                                        let curve_id = egui::Id::new(("arr_clip_curve", clip.source_id, li));
+                                        let mut curve = ui.ctx().data(|d| d.get_temp::<lanzadera_core::arrangement::Curve>(curve_id)).unwrap_or(lanzadera_core::arrangement::Curve::Linear);
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(lane.target.label()).size(9.0).color(T.text_bright));
+                                            let mut mode = lane.mode;
+                                            egui::ComboBox::from_id_source(("arr_clip_auto_mode", clip.source_id, li)).width(72.0).selected_text(format!("{:?}", mode)).show_ui(ui, |ui| {
+                                                for m in [lanzadera_core::AutomationMode::Read, lanzadera_core::AutomationMode::Off, lanzadera_core::AutomationMode::Touch, lanzadera_core::AutomationMode::Latch, lanzadera_core::AutomationMode::Write] {
+                                                    if ui.selectable_value(&mut mode, m, format!("{:?}", m)).clicked() {
+                                                        let sid = clip.source_id; let m2 = m;
+                                                        shared.edit(move |st| { if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) { l.mode = m2; } });
+                                                    }
+                                                }
+                                            });
+                                            egui::ComboBox::from_id_source(("arr_clip_curve_cb", clip.source_id, li)).width(64.0).selected_text(format!("{:?}", curve)).show_ui(ui, |ui| {
+                                                for c in [lanzadera_core::arrangement::Curve::Linear, lanzadera_core::arrangement::Curve::SCurve, lanzadera_core::arrangement::Curve::Hold, lanzadera_core::arrangement::Curve::Exponential] {
+                                                    if ui.selectable_value(&mut curve, c, format!("{:?}", c)).clicked() {
+                                                        ui.ctx().data_mut(|d| d.insert_temp(curve_id, c));
+                                                    }
+                                                }
+                                            });
+                                            if ui.small_button("Limpiar").clicked() {
+                                                let sid = clip.source_id;
+                                                shared.edit(move |st| { if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) { l.points.clear(); } });
+                                            }
+                                            if ui.small_button("✕").clicked() {
+                                                let sid = clip.source_id;
+                                                shared.edit(move |st| { if let Some(src) = st.arrangement.source_mut(sid) { if li < src.automation.len() { src.automation.remove(li); } } });
+                                            }
+                                            ui.label(egui::RichText::new(format!("{} pts", lane.points.len())).size(9.0).color(T.text_dim));
+                                        });
+
+                                        // mini-lane editable (ticks locales al clip)
+                                        let lane_h = 42.0f32;
+                                        let avail_w = ui.available_width().max(120.0);
+                                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(avail_w, lane_h), egui::Sense::click_and_drag());
+                                        let p = ui.painter_at(rect);
+                                        p.rect_filled(rect, 2.0, T.panel);
+                                        p.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, T.strip_border));
+                                        // grid bars
+                                        let bar = lanzadera_core::TICKS_PER_BAR as f32;
+                                        let mut gx = 0.0f32;
+                                        while gx <= clip_len {
+                                            let x = rect.left() + (gx / clip_len) * rect.width();
+                                            p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0, T.strip_border.gamma_multiply(0.45)));
+                                            gx += bar;
+                                        }
+                                        // line/points
+                                        let mut pts = lane.points.clone();
+                                        pts.sort_by_key(|pt| pt.tick);
+                                        if pts.len() >= 2 {
+                                            for w in pts.windows(2) {
+                                                let a = &w[0]; let b = &w[1];
+                                                let x0 = rect.left() + (a.tick as f32 / clip_len) * rect.width();
+                                                let x1 = rect.left() + (b.tick as f32 / clip_len) * rect.width();
+                                                let y0 = rect.bottom() - a.value.clamp(0.0,1.0) * rect.height();
+                                                let y1 = rect.bottom() - b.value.clamp(0.0,1.0) * rect.height();
+                                                p.line_segment([egui::pos2(x0,y0), egui::pos2(x1,y1)], egui::Stroke::new(1.5, T.accent_gold));
+                                            }
+                                        }
+                                        for pt in &pts {
+                                            let x = rect.left() + (pt.tick as f32 / clip_len) * rect.width();
+                                            let y = rect.bottom() - pt.value.clamp(0.0,1.0) * rect.height();
+                                            p.circle_filled(egui::pos2(x,y), 3.0, T.accent_gold);
+                                        }
+
+                                        let drag_id = egui::Id::new(("arr_clip_drag_pt", clip.source_id, li));
+                                        let to_tick_val = |pos: egui::Pos2| -> (u64, f32) {
+                                            let tick = (((pos.x - rect.left()) / rect.width()) * clip_len).max(0.0) as u64;
+                                            let tick = tick.min(clip.length_tick);
+                                            let value = (1.0 - ((pos.y - rect.top()) / rect.height()).clamp(0.0,1.0)).clamp(0.0,1.0);
+                                            (tick, value)
+                                        };
+                                        // drag start: seleccionar punto cercano (guardar tick origen, no índice)
+                                        if resp.drag_started() {
+                                            if let Some(pos) = resp.interact_pointer_pos() {
+                                                let (tick, _) = to_tick_val(pos);
+                                                let near = pts.iter().min_by_key(|p| (p.tick as i64 - tick as i64).abs());
+                                                if let Some(p) = near {
+                                                    if (p.tick as i64 - tick as i64).abs() < (clip_len as i64 / 25).max(80) {
+                                                        ui.ctx().data_mut(|d| d.insert_temp(drag_id, p.tick as i64));
+                                                    } else {
+                                                        ui.ctx().data_mut(|d| d.insert_temp::<i64>(drag_id, -1));
+                                                    }
+                                                } else {
+                                                    ui.ctx().data_mut(|d| d.insert_temp::<i64>(drag_id, -1));
+                                                }
+                                            }
+                                        }
+                                        // drag: mover punto (localizar por tick guardado; reordenar seguro)
+                                        if resp.dragged() {
+                                            let dragging_tick = ui.ctx().data(|d| d.get_temp::<i64>(drag_id)).unwrap_or(-1);
+                                            if dragging_tick >= 0 {
+                                                if let Some(pos) = resp.interact_pointer_pos() {
+                                                    let (new_tick, value) = to_tick_val(pos);
+                                                    let sid = clip.source_id;
+                                                    let anchor = dragging_tick as u64;
+                                                    let curve_keep = pts.iter().min_by_key(|p| (p.tick as i64 - anchor as i64).abs()).map(|p| p.curve).unwrap_or(curve);
+                                                    shared.edit(move |st| {
+                                                        if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) {
+                                                            if let Some((idx,_)) = l.points.iter().enumerate().min_by_key(|(_,p)| (p.tick as i64 - anchor as i64).abs()) {
+                                                                l.points[idx].tick = new_tick;
+                                                                l.points[idx].value = value;
+                                                                l.points[idx].curve = curve_keep;
+                                                                l.points.sort_by_key(|p| p.tick);
+                                                            }
+                                                        }
+                                                    });
+                                                    ui.ctx().data_mut(|d| d.insert_temp(drag_id, new_tick as i64));
+                                                }
+                                            }
+                                        }
+                                        if resp.drag_stopped() {
+                                            ui.ctx().data_mut(|d| d.remove::<i64>(drag_id));
+                                        }
+                                        // click add (solo si no fue drag de punto)
+                                        if resp.clicked() {
+                                            let dragging = ui.ctx().data(|d| d.get_temp::<i64>(drag_id)).unwrap_or(-1);
+                                            if dragging < 0 {
+                                                if let Some(pos) = resp.interact_pointer_pos() {
+                                                    let (tick, value) = to_tick_val(pos);
+                                                    let sid = clip.source_id;
+                                                    let c = curve;
+                                                    shared.edit(move |st| {
+                                                        if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) {
+                                                            l.points.retain(|p| p.tick != tick);
+                                                            l.points.push(lanzadera_core::arrangement::AutomationPoint { tick, value, curve: c });
+                                                            l.points.sort_by_key(|p| p.tick);
+                                                        }
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        if resp.secondary_clicked() {
+                                            if let Some(pos) = resp.interact_pointer_pos() {
+                                                let (tick, _) = to_tick_val(pos);
+                                                let sid = clip.source_id;
+                                                shared.edit(move |st| {
+                                                    if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) {
+                                                        if let Some((idx,_)) = l.points.iter().enumerate().min_by_key(|(_,p)| (p.tick as i64 - tick as i64).abs()) {
+                                                            if (l.points[idx].tick as i64 - tick as i64).abs() < (clip_len as i64 / 25).max(80) { l.points.remove(idx); }
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        if resp.hovered() {
+                                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Automatización clip: clic añade punto, arrastrar mueve punto, clic derecho borra, curva seleccionable".to_string()));
+                                        }
+                                    }
                                 });
                             }
                         } else { ui.label("Selecciona un clip. Editor acoplado."); }
@@ -436,9 +753,62 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                                 }
                             });
                             ui.label("Plugin (CLAP/VST3)/macros: targets persistidos; aplicación RT aparte. Clip automation en ClipSource.");
+
+                            ui.separator();
+                            // Automatización del clip seleccionado (ClipSource)
+                            let sel_id = snap.arrangement.view.selected_clip;
+                            if let Some(clip) = sel_id.and_then(|id| snap.arrangement.clip(id)) {
+                                let source = snap.arrangement.source(clip.source_id);
+                                ui.label(RichText::new(format!("Automatización del clip: {}", clip.name)).strong().color(T.accent_gold));
+                                if let Some(src) = source {
+                                    if src.automation.is_empty() {
+                                        ui.label(egui::RichText::new("Sin lanes. Agrégalas en Editor o graba con 'Write clip automation'.").size(9.0).color(T.text_dim));
+                                    }
+                                    for (li, lane) in src.automation.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(lane.target.label()).size(9.0));
+                                            let mut mode = lane.mode;
+                                            egui::ComboBox::from_id_source(("arr_dock_clip_auto_mode", clip.source_id, li)).width(70.0).selected_text(format!("{:?}", mode)).show_ui(ui, |ui| {
+                                                for m in [lanzadera_core::AutomationMode::Read, lanzadera_core::AutomationMode::Off, lanzadera_core::AutomationMode::Touch, lanzadera_core::AutomationMode::Latch, lanzadera_core::AutomationMode::Write] {
+                                                    if ui.selectable_value(&mut mode, m, format!("{:?}", m)).clicked() {
+                                                        let sid = clip.source_id; let m2 = m;
+                                                        shared.edit(move |st| { if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) { l.mode = m2; } });
+                                                    }
+                                                }
+                                            });
+                                            ui.label(egui::RichText::new(format!("{} pts", lane.points.len())).size(9.0).color(T.text_dim));
+                                            if ui.small_button("Limpiar").clicked() {
+                                                let sid = clip.source_id;
+                                                shared.edit(move |st| { if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) { l.points.clear(); } });
+                                            }
+                                        });
+                                    }
+                                }
+                            } else {
+                                ui.label(egui::RichText::new("Selecciona un clip para ver su automatización.").size(9.0).color(T.text_dim));
+                            }
                         }
                     }
-                    DockTab::Inspector => { ui.label("Inspector de pista/clip."); }
+                    DockTab::Inspector => {
+                        let sel_id = snap.arrangement.view.selected_clip;
+                        let clip = sel_id.and_then(|id| snap.arrangement.clip(id));
+                        if let Some(clip) = clip {
+                            let source = snap.arrangement.source(clip.source_id);
+                            ui.label(RichText::new(format!("Clip: {}", clip.name)).strong());
+                            ui.label(format!("Track {} · inicio {} · len {} · offset {}", clip.track_id, clip.start_tick, clip.length_tick, clip.content_offset_tick));
+                            ui.label(format!("Loop: start {} len {} count {}", clip.loop_start_tick, clip.loop_length_tick, clip.loop_count));
+                            if let Some(src) = source {
+                                ui.label(format!("Source #{} · automation lanes: {}", src.id, src.automation.len()));
+                                for lane in &src.automation {
+                                    ui.label(egui::RichText::new(format!("  • {} [{:?}] ({} pts)", lane.target.label(), lane.mode, lane.points.len())).size(9.0).color(T.text_dim));
+                                }
+                                ui.add_space(4.0);
+                                ui.label(egui::RichText::new("Tip: edita puntos en pestaña Editor (mini-lane).").size(9.0).color(T.text_dim));
+                            }
+                        } else {
+                            ui.label("Inspector de pista/clip: selecciona un clip.");
+                        }
+                    }
                 }
             }
 }
@@ -559,6 +929,7 @@ fn render_timeline(ctx: &egui::Context, shared: &SessionShared, view: &mut Sessi
                 let painter = ui.painter();
                 paint_track_bg(&painter, snap, &layout, rect, zoom);
                 paint_clips(&painter, shared, snap, &layout, rect, zoom);
+                paint_automation(&painter, snap, &layout, rect, zoom);
                 paint_loop_region(&painter, snap, rect, play_tick, zoom);
                 paint_playhead(&painter, snap, rect, play_tick, zoom);
                 paint_cursor(&painter, snap, rect, zoom);
@@ -698,6 +1069,77 @@ fn paint_clips(painter: &egui::Painter, shared: &SessionShared, snap: &ArrangerS
                 let lx = rect.left() + (c.loop_start_tick as f32) * zoom;
                 let lw = (c.loop_length_tick as f32 * zoom).max(2.0);
                 painter.line_segment([pos2(lx, r.top() + 3.0), pos2(lx + lw, r.top() + 3.0)], Stroke::new(2.0, egui::Color32::from_rgb(230, 190, 55)));
+            }
+        }
+    }
+}
+
+fn paint_automation(painter: &egui::Painter, snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, zoom: f32) {
+    let lane_color = |i: usize| -> egui::Color32 {
+        match i % 4 { 0 => T.accent_gold, 1 => T.accent, 2 => T.clip_playing, _ => T.text_dim }
+    };
+    // Track automation (global, spans row)
+    for (ti, tr) in snap.tracks.iter().enumerate() {
+        let top = rect.top() + layout.tops.get(ti).copied().unwrap_or(0.0);
+        let h = layout.heights.get(ti).copied().unwrap_or(60.0);
+        let row = egui::Rect::from_min_max(egui::pos2(rect.left(), top), egui::pos2(rect.right(), top + h));
+        let visible_lanes: Vec<_> = tr.automation.iter().filter(|l| l.visible && l.mode != lanzadera_core::AutomationMode::Off && !l.points.is_empty()).collect();
+        for (li, lane) in visible_lanes.iter().enumerate() {
+            let color = lane_color(li).gamma_multiply(0.75);
+            let mut pts = lane.points.clone();
+            pts.sort_by_key(|p| p.tick);
+            if pts.len() >= 2 {
+                for w in pts.windows(2) {
+                    let a = &w[0]; let b = &w[1];
+                    let x0 = rect.left() + a.tick as f32 * zoom;
+                    let x1 = rect.left() + b.tick as f32 * zoom;
+                    let y0 = row.bottom() - a.value.clamp(0.0,1.0) * row.height();
+                    let y1 = row.bottom() - b.value.clamp(0.0,1.0) * row.height();
+                    painter.line_segment([egui::pos2(x0,y0), egui::pos2(x1,y1)], egui::Stroke::new(1.0, color));
+                }
+            }
+            for pt in &pts {
+                let x = rect.left() + pt.tick as f32 * zoom;
+                let y = row.bottom() - pt.value.clamp(0.0,1.0) * row.height();
+                painter.circle_filled(egui::pos2(x,y), 2.0, color);
+            }
+        }
+    }
+
+    // Clip automation (local al clip, dibujada dentro del clip)
+    for c in &snap.arrangement.clips {
+        let Some((ti, _)) = snap.tracks.iter().enumerate().find(|(_, t)| t.id == c.track_id) else { continue; };
+        let top = rect.top() + layout.tops.get(ti).copied().unwrap_or(0.0);
+        let h = layout.heights.get(ti).copied().unwrap_or(60.0);
+        let row = egui::Rect::from_min_max(egui::pos2(rect.left(), top + 2.0), egui::pos2(rect.right(), top + h - 2.0));
+        let Some(src) = snap.arrangement.source(c.source_id) else { continue; };
+        let lanes: Vec<_> = src.automation.iter().filter(|l| l.mode != lanzadera_core::AutomationMode::Off && !l.points.is_empty()).collect();
+        for (li, lane) in lanes.iter().enumerate() {
+            let color = lane_color(li + 2);
+            let mut pts = lane.points.clone();
+            pts.sort_by_key(|p| p.tick);
+            // convertir local->global: global = local - content_offset + start
+            let to_global = |local: u64| -> f32 {
+                let g = (local as i64 - c.content_offset_tick as i64 + c.start_tick as i64).max(0) as f32;
+                rect.left() + g * zoom
+            };
+            let x_start = rect.left() + c.start_tick as f32 * zoom;
+            let x_end = rect.left() + (c.start_tick + c.length_tick) as f32 * zoom;
+            if pts.len() >= 2 {
+                for w in pts.windows(2) {
+                    let a = &w[0]; let b = &w[1];
+                    let x0 = to_global(a.tick).clamp(x_start, x_end);
+                    let x1 = to_global(b.tick).clamp(x_start, x_end);
+                    let y0 = row.bottom() - a.value.clamp(0.0,1.0) * row.height();
+                    let y1 = row.bottom() - b.value.clamp(0.0,1.0) * row.height();
+                    painter.line_segment([egui::pos2(x0,y0), egui::pos2(x1,y1)], egui::Stroke::new(1.2, color));
+                }
+            }
+            for pt in &pts {
+                let x = to_global(pt.tick);
+                if x < x_start || x > x_end { continue; }
+                let y = row.bottom() - pt.value.clamp(0.0,1.0) * row.height();
+                painter.circle_filled(egui::pos2(x,y), 2.0, color);
             }
         }
     }
@@ -920,17 +1362,73 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
         }
     }
 
-    let _ = resp.context_menu(|ui| {
-        ui.set_min_width(200.0);
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        let Some((cid, _edge)) = hit_test_clip(snap, layout, rect, idx_at(pointer.y), pointer, zoom) else { return (); };
-        let b = ui.button("Duplicar"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Duplicar clip seleccionado".to_string())); } if b.clicked() {
-            if let Some(c) = snap.arrangement.clip(cid).cloned() { let mut created = Vec::new(); shared.edit(|st| { if let Some(nid) = duplicate_at(st, &c, c.start_tick + c.length_tick.max(1), c.track_id) { created.push(nid); } }); view.arranger_selected = created; }
+    // Capturar objetivo del menú en el click secundario (no re-hit-testear cada frame:
+    // al mover el mouse dentro del menú el puntero ya no cae sobre el clip y el menú se colapsaba).
+    if resp.secondary_clicked() {
+        let hit = hit_test_clip(snap, layout, rect, idx_at(pointer.y), pointer, zoom);
+        view.arr_menu_clip = hit.map(|(cid, _)| cid);
+        view.arr_menu_tick = snap.arrangement.snap_tick(((pointer.x - rect.left()) / zoom).max(0.0) as u64);
+        if let Some(cid) = view.arr_menu_clip {
+            if !view.arranger_selected.contains(&cid) { set_selection(shared, view, vec![cid]); }
         }
-        if ui.button("Dividir en cursor").clicked() { if let Some(c) = snap.arrangement.clip(cid) { apply_edit(shared, ArrangeEdit::SplitClip { id: cid, at_tick: snap.arrangement.view.cursor_tick.clamp(c.start_tick, c.start_tick + c.length_tick) }); } }
-        if ui.button("Silenciar").clicked() { if let Some(c) = snap.arrangement.clip(cid) { apply_edit(shared, ArrangeEdit::SetClipMuted { id: cid, muted: !c.muted }); } }
-        if ui.button("Eliminar").clicked() { apply_edit(shared, ArrangeEdit::RemoveClip { id: cid }); }
-        if ui.button("Abrir editor").clicked() { set_selection(shared, view, vec![cid]); shared.edit(|st| { st.arrangement.view.dock_open = true; st.arrangement.view.dock_tab = DockTab::Editor; }); }
+    }
+    let menu_cid = view.arr_menu_clip;
+    let menu_tick = view.arr_menu_tick;
+    let _ = resp.context_menu(|ui| {
+        ui.set_min_width(220.0);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        let Some(cid) = menu_cid else { return (); };
+        let Some(c0) = snap.arrangement.clip(cid).cloned() else { return (); };
+
+        let b = ui.button("Duplicar"); 
+        if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Duplicar clip".to_string())); } 
+        if b.clicked() {
+            let mut created = Vec::new();
+            shared.edit(|st| { if let Some(nid) = duplicate_at(st, &c0, c0.start_tick + c0.length_tick.max(1), c0.track_id) { created.push(nid); } });
+            view.arranger_selected = created;
+            ui.close_menu();
+        }
+        if ui.button("Dividir en cursor").clicked() {
+            let at = snap.arrangement.view.cursor_tick.clamp(c0.start_tick, c0.start_tick + c0.length_tick);
+            apply_edit(shared, ArrangeEdit::SplitClip { id: cid, at_tick: at });
+            ui.close_menu();
+        }
+        if ui.button("Dividir aquí").clicked() {
+            let at = menu_tick.clamp(c0.start_tick + 1, c0.start_tick + c0.length_tick.saturating_sub(1));
+            apply_edit(shared, ArrangeEdit::SplitClip { id: cid, at_tick: at });
+            ui.close_menu();
+        }
+        let mute_label = if c0.muted { "Desmutear" } else { "Silenciar" };
+        if ui.button(mute_label).clicked() { apply_edit(shared, ArrangeEdit::SetClipMuted { id: cid, muted: !c0.muted }); ui.close_menu(); }
+        ui.separator();
+        if ui.button("Copiar").clicked() {
+            view.arranger_clipboard.clear();
+            if let Some(src) = snap.arrangement.source(c0.source_id).cloned() { view.arranger_clipboard.push((c0.clone(), src)); }
+            ui.close_menu();
+        }
+        if ui.button("Pegar en cursor").clicked() { paste_clipboard(shared, view, snap.arrangement.view.cursor_tick); ui.close_menu(); }
+        ui.separator();
+        let loop_on = c0.loop_count != 1;
+        let loop_label = if loop_on { "Desactivar loop" } else { "Activar loop" };
+        if ui.button(loop_label).clicked() {
+            let new_count = if loop_on { 1 } else { 0 };
+            shared.edit(|st| { if let Some(c) = st.arrangement.clip_mut(cid) { c.loop_count = new_count; } });
+            ui.close_menu();
+        }
+        if ui.button("Renombrar...").clicked() {
+            // edición rápida: abrir inspector/editor
+            set_selection(shared, view, vec![cid]);
+            shared.edit(|st| { st.arrangement.view.dock_open = true; st.arrangement.view.dock_tab = DockTab::Inspector; });
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("Abrir editor (piano roll)").clicked() {
+            set_selection(shared, view, vec![cid]);
+            shared.edit(|st| { st.arrangement.view.dock_open = true; st.arrangement.view.dock_tab = DockTab::Editor; });
+            ui.close_menu();
+        }
+        let del = ui.button(egui::RichText::new("Eliminar").color(T.clip_rec));
+        if del.clicked() { apply_edit(shared, ArrangeEdit::RemoveClip { id: cid }); ui.close_menu(); }
         ()
     });
 }

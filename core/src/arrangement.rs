@@ -795,6 +795,80 @@ impl Arrangement {
 }
 
 /// LCM entero para cuantización LCM (cap evita periodos enormes; `None` si desborda).
+/// Redondea `tick` a la rejilla `grid` (ticks). `grid == 0` (Immediate) no cambia nada.
+pub fn round_to_grid(tick: u64, grid: u64) -> u64 {
+    if grid == 0 {
+        return tick;
+    }
+    tick.saturating_add(grid / 2) / grid * grid
+}
+
+impl Arrangement {
+    /// Cierra un clip capturado en vivo en `end_tick`: la longitud real pasa a ser
+    /// `end_tick - start_tick`, se acotan loops y fades y (opcional) se sobrescribe
+    /// lo que hubiera debajo en la misma pista, como al grabar en el arrange de Bitwig.
+    /// Devuelve `false` si el clip no existe o `end_tick` no es posterior al inicio.
+    pub fn finish_captured_clip(&mut self, id: u64, end_tick: u64, overwrite: bool) -> bool {
+        let Some(c) = self.clip_mut(id) else {
+            return false;
+        };
+        if end_tick <= c.start_tick {
+            return false;
+        }
+        let len = end_tick - c.start_tick;
+        c.length_tick = len;
+        let covering = len
+            .div_ceil(c.loop_length_tick.max(1))
+            .saturating_sub(1)
+            .min(u32::MAX as u64) as u32;
+        c.loop_count = c.loop_count.min(covering);
+        c.fade_in.length_tick = c.fade_in.length_tick.min(len);
+        c.fade_out.length_tick = c.fade_out.length_tick.min(len);
+        let (track_id, start) = (c.track_id, c.start_tick);
+        if overwrite {
+            self.overwrite_range(track_id, id, start, end_tick);
+        }
+        true
+    }
+
+    /// Libera `[start, end)` en una pista para el clip `keep_id`: borra los clips
+    /// totalmente cubiertos, recorta por la derecha el que empieza antes y recorta por
+    /// la izquierda (avanzando su `content_offset_tick`) el que termina después.
+    /// Si un clip ajeno rodea el rango por ambos lados se conserva solo su parte
+    /// izquierda (la cola se descarta).
+    pub fn overwrite_range(&mut self, track_id: u64, keep_id: u64, start: u64, end: u64) {
+        if end <= start {
+            return;
+        }
+        let mut covered = Vec::new();
+        for c in self
+            .clips
+            .iter_mut()
+            .filter(|c| c.track_id == track_id && c.id != keep_id)
+        {
+            let c_end = c.start_tick.saturating_add(c.length_tick);
+            if c_end <= start || c.start_tick >= end {
+                continue;
+            }
+            if c.start_tick >= start && c_end <= end {
+                covered.push(c.id);
+            } else if c.start_tick < start {
+                c.length_tick = start - c.start_tick;
+                c.fade_in.length_tick = c.fade_in.length_tick.min(c.length_tick);
+                c.fade_out.length_tick = c.fade_out.length_tick.min(c.length_tick);
+            } else {
+                let shift = end - c.start_tick;
+                c.start_tick = end;
+                c.length_tick = c_end - end;
+                c.content_offset_tick = c.content_offset_tick.saturating_add(shift);
+                c.fade_in.length_tick = c.fade_in.length_tick.min(c.length_tick);
+                c.fade_out.length_tick = c.fade_out.length_tick.min(c.length_tick);
+            }
+        }
+        self.clips.retain(|c| !covered.contains(&c.id));
+    }
+}
+
 pub fn lcm_ticks(a: u64, b: u64) -> Option<u64> {
     if a == 0 || b == 0 {
         return None;
@@ -1009,4 +1083,79 @@ pub fn automation_value(lane: &AutomationLane, tick: u64) -> Option<f32> {
 /// Puntos de una `Curve` en forma (no requiere UI).
 pub fn curve_is_ramp(c: Curve) -> bool {
     !matches!(c, Curve::Hold)
+}
+
+#[cfg(test)]
+mod capture_close_tests {
+    use super::*;
+
+    fn clip(id: u64, track: u64, start: u64, len: u64) -> ArrangeClip {
+        ArrangeClip {
+            id,
+            track_id: track,
+            source_id: id,
+            start_tick: start,
+            length_tick: len,
+            content_offset_tick: 0,
+            loop_start_tick: 0,
+            loop_length_tick: TICKS_PER_BAR,
+            loop_count: 99,
+            name: format!("c{id}"),
+            color: [1, 2, 3],
+            muted: false,
+            gain_db: 0.0,
+            fade_in: Fade { length_tick: len, curve: Curve::Linear },
+            fade_out: Fade::default(),
+            reverse: false,
+            take: None,
+            linked: false,
+        }
+    }
+
+    #[test]
+    fn round_to_grid_redondea_y_respeta_immediate() {
+        assert_eq!(round_to_grid(1000, 0), 1000);
+        assert_eq!(round_to_grid(1910, 1920), 1920);
+        assert_eq!(round_to_grid(1000, 1920), 1920);
+        assert_eq!(round_to_grid(900, 1920), 0);
+    }
+
+    #[test]
+    fn finish_recorta_longitud_loops_y_fades() {
+        let mut a = Arrangement::new();
+        a.add_clip(clip(1, 7, 1920, 8 * TICKS_PER_BAR));
+        assert!(a.finish_captured_clip(1, 1920 + 2 * TICKS_PER_BAR, false));
+        let c = a.clip(1).unwrap();
+        assert_eq!(c.length_tick, 2 * TICKS_PER_BAR);
+        assert_eq!(c.loop_count, 1); // 2 compases = 2 pasadas = 1 repetición
+        assert_eq!(c.fade_in.length_tick, 2 * TICKS_PER_BAR);
+    }
+
+    #[test]
+    fn finish_ignora_fin_anterior_al_inicio() {
+        let mut a = Arrangement::new();
+        a.add_clip(clip(1, 7, 4000, 4000));
+        assert!(!a.finish_captured_clip(1, 0, true));
+        assert!(!a.finish_captured_clip(1, 4000, true));
+        assert_eq!(a.clip(1).unwrap().length_tick, 4000);
+        assert!(!a.finish_captured_clip(99, 9999, true));
+    }
+
+    #[test]
+    fn overwrite_borra_recorta_y_solo_afecta_a_su_pista() {
+        let mut a = Arrangement::new();
+        a.add_clip(clip(10, 1, 0, 2000)); // recortado por la derecha
+        a.add_clip(clip(11, 1, 2500, 500)); // cubierto del todo
+        a.add_clip(clip(12, 1, 4000, 4000)); // recortado por la izquierda
+        a.add_clip(clip(13, 2, 2000, 3000)); // otra pista: intacto
+        a.add_clip(clip(1, 1, 1000, 5000)); // el capturado: [1000, 6000)
+        assert!(a.finish_captured_clip(1, 6000, true));
+        assert_eq!(a.clip(10).unwrap().length_tick, 1000);
+        assert!(a.clip(11).is_none());
+        let c12 = a.clip(12).unwrap();
+        assert_eq!((c12.start_tick, c12.length_tick, c12.content_offset_tick), (6000, 2000, 2000));
+        let c13 = a.clip(13).unwrap();
+        assert_eq!((c13.start_tick, c13.length_tick), (2000, 3000));
+        assert_eq!(a.clip(1).unwrap().length_tick, 5000);
+    }
 }
