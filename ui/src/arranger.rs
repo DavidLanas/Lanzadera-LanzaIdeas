@@ -199,7 +199,7 @@ fn add_track_end(shared: &SessionShared) {
 }
 
 fn tool_short_label(t: ArrangerTool) -> &'static str {
-    match t { ArrangerTool::Pointer => "V", ArrangerTool::Pencil => "P", ArrangerTool::Blade => "B", ArrangerTool::Eraser => "E", ArrangerTool::Mute => "M", ArrangerTool::TimeSelect => "T" }
+    match t { ArrangerTool::Pointer => "↖", ArrangerTool::Pencil => "✎", ArrangerTool::Blade => "✂", ArrangerTool::Eraser => "⌧", ArrangerTool::Mute => "⊘", ArrangerTool::TimeSelect => "↔" }
 }
 
 // ── render ──────────────────────────────────────────────────────────────────
@@ -254,9 +254,11 @@ fn render_toolbar(ui: &mut egui::Ui, shared: &SessionShared, view: &mut SessionV
                 ArrangerTool::Mute => "Herramienta Mute: silenciar/activar clip",
                 ArrangerTool::TimeSelect => "Herramienta Selección de tiempo: arrastrar para seleccionar rango/loop",
             };
-            let r = ui.button(label);
+            let selected = snap.arrangement.view.tool == tool;
+            let r = ui.add(egui::Button::new(egui::RichText::new(label).size(14.0).color(if selected { Color32::WHITE } else { T.text_dim })).fill(if selected { T.accent.gamma_multiply(0.35) } else { T.panel_raised }).min_size(vec2(28.0, 24.0)));
             if r.clicked() { set_view(shared, move |v| v.tool = tool); }
             if r.hovered() { view.hover_hint = tip.into(); }
+            r.on_hover_text(tip);
         }
         ui.separator();
         let mut snap_sel = snap.arrangement.view.grid.snap;
@@ -917,9 +919,13 @@ fn render_tracks(ctx: &egui::Context, shared: &SessionShared, view: &mut Session
             egui::ScrollArea::vertical().id_source("arranger_headers_scroll").scroll_offset(egui::Vec2::new(0.0, view.arr_v_scroll)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let layout = layout_for(snap, &view.arr_auto_tracks);
+                let total_h = layout.total.max(ui.available_height());
+                let (block_rect, _) = ui.allocate_exact_size(vec2(TRACK_W - 10.0, total_h), Sense::hover());
                 for idx in 0..snap.tracks.len() {
                     let ht = layout.heights.get(idx).copied().unwrap_or(60.0);
-                    let (rect, resp) = ui.allocate_exact_size(vec2(TRACK_W - 10.0, ht), Sense::click_and_drag());
+                    let top = block_rect.top() + layout.tops.get(idx).copied().unwrap_or(0.0);
+                    let rect = egui::Rect::from_min_size(egui::pos2(block_rect.left(), top), egui::vec2(block_rect.width(), ht));
+                    let resp = ui.interact(rect, ui.id().with(("arr_track_hdr", idx)), Sense::click());
                     let p = ui.painter();
                     let track_col = egui::Color32::from_rgb(snap.tracks[idx].color[0], snap.tracks[idx].color[1], snap.tracks[idx].color[2]);
                     // Pista pintada con color asignado (diferenciación visual vs clip launch)
@@ -2164,7 +2170,7 @@ fn render_shortcuts_window(ctx: &egui::Context, view: &mut SessionView) {
                 for (k, d) in [
                     ("Espacio", "Play / stop"),
                     ("R", "Grabar"),
-                    ("V / P / B / E / M", "Puntero / lápiz / cuchilla / borrador / silenciar"),
+                    ("↖ / ✎ / ✂ / ⌧ / ⊘ / ↔", "Puntero / lápiz / cuchilla / borrador / silenciar / selección de tiempo"),
                     ("1–5", "Herramientas arranger"),
                     ("Ctrl+Z / Ctrl+Y", "Deshacer / rehacer"),
                     ("S", "Dividir clip en cursor"),

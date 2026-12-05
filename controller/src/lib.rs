@@ -422,6 +422,40 @@ pub fn connect_mk3(
                 21 => shared.mk3_win_req.store(5, Ordering::Relaxed), // STAR: ciclar Arranger/Launcher
                 _ => {}
             }
+            // REC: armar pista / Shift+REC: armar captura a Arrange
+            if d1 == 43 {
+                if b.shift_held() {
+                    let on = !shared.arranger_capture.load(Ordering::Relaxed);
+                    if on {
+                        shared.arranger_capture.store(true, Ordering::Relaxed);
+                        let now_tick = shared.capture_tick.load(Ordering::Relaxed);
+                        let n_tracks = { shared.state.lock().unwrap_or_else(|e| e.into_inner()).tracks.len() };
+                        for t in 0..n_tracks {
+                            let scene = shared.rt.active_scene(t);
+                            if let Some(sc) = scene {
+                                let playing_now = matches!(shared.rt.clip_state(t, sc as usize), lanzadera_core::ClipState::Playing);
+                                if playing_now {
+                                    shared.apply_arranger_capture(lanzadera_engine::capture::CaptureEvent {
+                                        track: t as u8,
+                                        scene: sc as u8,
+                                        at_tick: now_tick,
+                                        kind: lanzadera_engine::capture::CAPTURE_START,
+                                    });
+                                }
+                            }
+                        }
+                        println!("[MK3] REC arranger capture ON");
+                    } else {
+                        shared.finish_arranger_capture();
+                        shared.arranger_capture.store(false, Ordering::Relaxed);
+                        println!("[MK3] REC arranger capture OFF");
+                    }
+                } else {
+                    let t = shared.state.lock().unwrap_or_else(|e| e.into_inner()).selected_track as u8;
+                    shared.apply_control(lanzadera_core::ControlCmd::ToggleArm { track: t });
+                    println!("[MK3] REC arm track {}", t);
+                }
+            }
             // En CHORDS, GROUP/AUTO/LOCK/NOTE REPEAT son los locks de
             // parámetro de la celda, no toggles de ventana.
             if !chords {

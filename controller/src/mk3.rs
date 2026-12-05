@@ -211,7 +211,8 @@ impl Mk3Bridge {
             CC_SELECT => self.select = press,
             CC_PLAY if press => { if self.shift { emit(ControlCmd::ToggleArranger); } else { emit(ControlCmd::Play); } }
             CC_STOP if press => emit(ControlCmd::Stop),
-            CC_REC if press => emit(ControlCmd::Record),
+            // REC se gestiona en lib.rs: armar pista / Shift+REC captura a Arrange.
+            CC_REC if press => {}
             CC_SCENE if press => { if self.shift { emit(ControlCmd::PassScene { scene: self.selected_scene, repeats: 1 }); } else { emit(ControlCmd::LaunchScene { scene: self.selected_scene }); } }
             CC_PATTERN if press => {
                 if self.groove_active { self.groove_sub_mode = GrooveSubMode::Pad; }
@@ -250,7 +251,8 @@ impl Mk3Bridge {
             CC_FIXED_VEL if press => self.fixed_vel = !self.fixed_vel,
             CC_LEFT if press => { if self.shift { emit(ControlCmd::MarkerPrev); } else { self.scene_bank = self.scene_bank.saturating_sub(1); emit(ControlCmd::SelectScene { delta: -1 }); } }
             CC_RIGHT if press => { if self.shift { emit(ControlCmd::MarkerNext); } else { self.scene_bank = (self.scene_bank + 1).min(1); emit(ControlCmd::SelectScene { delta: 1 }); } }
-            CC_MASCHINE if press => emit(ControlCmd::ToggleGrooveMachine),
+            // MASCHINE se gestiona en controller/src/lib.rs (mk3_win_req) para evitar doble toggle.
+            CC_MASCHINE if press => {}
             CC_FOLLOW if press => { if self.shift { emit(ControlCmd::ToggleLoop); } },
             _ => {}
         }
