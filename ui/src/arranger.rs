@@ -60,6 +60,13 @@ pub struct ArrangerDrag {
     pub items: Vec<(u64, u64, u64)>, // (clip_id, orig_start, orig_track_id)
 }
 
+#[derive(Clone, Debug)]
+pub struct ArrangerAutoDrag {
+    pub track_id: u64,
+    pub lane_index: usize,
+    pub orig_tick: u64,
+}
+
 impl ArrangerDrag {
     fn new(clip_id: u64, start_track: usize, orig_start: u64, orig_len: u64, orig_track_id: u64, orig_content_offset: u64) -> Self {
         Self { kind: ArrangerDragKind::Move, clip_id, start_pos: egui::Pos2::ZERO, start_tick: orig_start, start_track, orig_start, orig_len, orig_track_id, orig_content_offset, items: vec![(clip_id, orig_start, orig_track_id)] }
@@ -80,13 +87,22 @@ fn set_view(shared: &SessionShared, f: impl FnOnce(&mut lanzadera_core::Arranger
 #[derive(Clone, Debug)]
 struct TrackLayout { tops: Vec<f32>, heights: Vec<f32>, total: f32 }
 
-fn layout_for(snap: &ArrangerSnap) -> TrackLayout {
+const AUTO_LANE_H: f32 = 44.0;
+
+fn auto_lane_count(track: &Track, auto_tracks: &std::collections::HashSet<u64>) -> usize {
+    if !auto_tracks.contains(&track.id) { return 0; }
+    track.automation.iter().filter(|l| l.visible).count()
+}
+
+fn layout_for(snap: &ArrangerSnap, auto_tracks: &std::collections::HashSet<u64>) -> TrackLayout {
     let base = snap.arrangement.view.track_height.max(24.0);
     let mut tops = Vec::with_capacity(snap.tracks.len());
     let mut heights = Vec::with_capacity(snap.tracks.len());
     let mut y = 0.0f32;
     for tr in &snap.tracks {
-        let h = if tr.folded { 26.0 } else { base };
+        let main = if tr.folded { 26.0 } else { base };
+        let extra = if tr.folded { 0.0 } else { auto_lane_count(tr, auto_tracks) as f32 * AUTO_LANE_H };
+        let h = main + extra;
         tops.push(y);
         heights.push(h);
         y += h;
@@ -94,8 +110,17 @@ fn layout_for(snap: &ArrangerSnap) -> TrackLayout {
     TrackLayout { tops, heights, total: y }
 }
 
-fn row_index_for(tops: &[f32], y: f32) -> Option<usize> {
-    tops.iter().position(|t| y >= *t - 0.5 && y < *t + 16.0)
+fn main_track_h(snap: &ArrangerSnap, track: &Track) -> f32 {
+    let base = snap.arrangement.view.track_height.max(24.0);
+    if track.folded { 26.0 } else { base }
+}
+
+fn row_index_for(layout: &TrackLayout, y: f32) -> Option<usize> {
+    for (i, top) in layout.tops.iter().enumerate() {
+        let h = layout.heights.get(i).copied().unwrap_or(60.0);
+        if y >= *top && y < *top + h { return Some(i); }
+    }
+    None
 }
 
 fn content_end_tick(snap: &ArrangerSnap) -> u64 {
@@ -328,8 +353,11 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                 let capturing = shared.arranger_capture.load(Ordering::Relaxed);
                 let cap = ui.selectable_label(capturing, "Capturar launcher").on_hover_text("Graba lanzamientos/cambios de escena en arranger"); if cap.hovered() { view.hover_hint = "Armar/desarmar captura de lanzamientos del Clip Launch al Arranger".into(); } if cap.clicked() { if capturing { shared.finish_arranger_capture(); } shared.arranger_capture.store(!capturing, Ordering::Relaxed); }
                 let write_clip = shared.write_clip_automation.load(std::sync::atomic::Ordering::Relaxed);
-                let wbtn = ui.selectable_label(write_clip, if write_clip { "Write clip automation" } else { "Write arranger automation" });
-                if wbtn.hovered() { view.hover_hint = "Destino de automatización al grabar: clip (captura) o pista/arranger".into(); }
+                let wbtn = ui.selectable_label(
+                    write_clip,
+                    if write_clip { "Escribir auto. en clip" } else { "Escribir auto. en pista" },
+                ).on_hover_text("Destino al grabar automatización en vivo: Clip (source, viaja con el clip) o Pista (timeline del arranger)");
+                if wbtn.hovered() { view.hover_hint = "Destino de automatización al grabar: clip (source) o pista (timeline)".into(); }
                 if wbtn.clicked() { shared.write_clip_automation.store(!write_clip, std::sync::atomic::Ordering::Relaxed); }
                 if open {
                     for tab in [DockTab::Editor, DockTab::Mixer, DockTab::Automation, DockTab::Inspector] {
@@ -409,6 +437,7 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                             ui.separator();
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new("Automatización del clip (source)").strong().color(T.accent_gold));
+                                ui.label(egui::RichText::new("Vive dentro del clip (se mueve/loopea con él). Para automatizar la pista en el timeline usa la pestaña Automatización.").size(9.0).color(T.text_dim));
                                 let add_lane = |label: &str, target: lanzadera_core::AutomationTarget, ui: &mut egui::Ui| {
                                     if ui.small_button(label).clicked() {
                                         let sid = clip.source_id;
@@ -556,7 +585,7 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                             });
                             let src_automation = source.map(|s| s.automation.clone()).unwrap_or_default();
                             if src_automation.is_empty() {
-                                ui.label(egui::RichText::new("Sin lanes (se crean al grabar en modo 'Write clip automation' o con los botones).").size(9.0).color(T.text_dim));
+                                ui.label(egui::RichText::new("Sin lanes. Créala con los botones (+Vol/+Pan/...) o activa \"Escribir auto. en clip\" y mueve un control al reproducir.").size(9.0).color(T.text_dim));
                             } else {
                                 let clip_len = clip.length_tick.max(1) as f32;
                                 egui::ScrollArea::vertical().id_source(("clip_src_auto", clip.source_id)).max_height(220.0).show(ui, |ui| {
@@ -567,8 +596,15 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                                             ui.label(egui::RichText::new(lane.target.label()).size(9.0).color(T.text_bright));
                                             let mut mode = lane.mode;
                                             egui::ComboBox::from_id_source(("arr_clip_auto_mode", clip.source_id, li)).width(72.0).selected_text(format!("{:?}", mode)).show_ui(ui, |ui| {
-                                                for m in [lanzadera_core::AutomationMode::Read, lanzadera_core::AutomationMode::Off, lanzadera_core::AutomationMode::Touch, lanzadera_core::AutomationMode::Latch, lanzadera_core::AutomationMode::Write] {
-                                                    if ui.selectable_value(&mut mode, m, format!("{:?}", m)).clicked() {
+                                                for (m, tip) in [
+                                                    (lanzadera_core::AutomationMode::Read, "Read: reproduce"),
+                                                    (lanzadera_core::AutomationMode::Off, "Off: ignora"),
+                                                    (lanzadera_core::AutomationMode::Touch, "Touch: graba al tocar; suelta y vuelve"),
+                                                    (lanzadera_core::AutomationMode::Latch, "Latch: graba hasta parar"),
+                                                    (lanzadera_core::AutomationMode::Write, "Write: sobrescribe al reproducir"),
+                                                ] {
+                                                    let r = ui.selectable_value(&mut mode, m, format!("{:?}", m));
+                                                    if r.on_hover_text(tip).clicked() {
                                                         let sid = clip.source_id; let m2 = m;
                                                         shared.edit(move |st| { if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) { l.mode = m2; } });
                                                     }
@@ -633,17 +669,19 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                                             let value = (1.0 - ((pos.y - rect.top()) / rect.height()).clamp(0.0,1.0)).clamp(0.0,1.0);
                                             (tick, value)
                                         };
+                                        let near_point = |pos: egui::Pos2, pts: &[lanzadera_core::arrangement::AutomationPoint]| -> Option<u64> {
+                                            pts.iter().filter_map(|p| {
+                                                let x = rect.left() + (p.tick as f32 / clip_len) * rect.width();
+                                                let y = rect.bottom() - p.value.clamp(0.0, 1.0) * rect.height();
+                                                let d = ((pos.x - x).powi(2) + (pos.y - y).powi(2)).sqrt();
+                                                (d <= 8.0).then_some((d, p.tick))
+                                            }).min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)).map(|(_, t)| t)
+                                        };
                                         // drag start: seleccionar punto cercano (guardar tick origen, no índice)
                                         if resp.drag_started() {
                                             if let Some(pos) = resp.interact_pointer_pos() {
-                                                let (tick, _) = to_tick_val(pos);
-                                                let near = pts.iter().min_by_key(|p| (p.tick as i64 - tick as i64).abs());
-                                                if let Some(p) = near {
-                                                    if (p.tick as i64 - tick as i64).abs() < (clip_len as i64 / 25).max(80) {
-                                                        ui.ctx().data_mut(|d| d.insert_temp(drag_id, p.tick as i64));
-                                                    } else {
-                                                        ui.ctx().data_mut(|d| d.insert_temp::<i64>(drag_id, -1));
-                                                    }
+                                                if let Some(anchor_tick) = near_point(pos, &pts) {
+                                                    ui.ctx().data_mut(|d| d.insert_temp(drag_id, anchor_tick as i64));
                                                 } else {
                                                     ui.ctx().data_mut(|d| d.insert_temp::<i64>(drag_id, -1));
                                                 }
@@ -677,9 +715,9 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                                         }
                                         // click add (solo si no fue drag de punto)
                                         if resp.clicked() {
-                                            let dragging = ui.ctx().data(|d| d.get_temp::<i64>(drag_id)).unwrap_or(-1);
-                                            if dragging < 0 {
-                                                if let Some(pos) = resp.interact_pointer_pos() {
+                                            if let Some(pos) = resp.interact_pointer_pos() {
+                                                let near = near_point(pos, &pts);
+                                                if near.is_none() {
                                                     let (tick, value) = to_tick_val(pos);
                                                     let sid = clip.source_id;
                                                     let c = curve;
@@ -695,15 +733,14 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                                         }
                                         if resp.secondary_clicked() {
                                             if let Some(pos) = resp.interact_pointer_pos() {
-                                                let (tick, _) = to_tick_val(pos);
-                                                let sid = clip.source_id;
-                                                shared.edit(move |st| {
-                                                    if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) {
-                                                        if let Some((idx,_)) = l.points.iter().enumerate().min_by_key(|(_,p)| (p.tick as i64 - tick as i64).abs()) {
-                                                            if (l.points[idx].tick as i64 - tick as i64).abs() < (clip_len as i64 / 25).max(80) { l.points.remove(idx); }
+                                                if let Some(anchor_tick) = near_point(pos, &pts) {
+                                                    let sid = clip.source_id;
+                                                    shared.edit(move |st| {
+                                                        if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) {
+                                                            l.points.retain(|p| p.tick != anchor_tick);
                                                         }
-                                                    }
-                                                });
+                                                    });
+                                                }
                                             }
                                         }
                                         if resp.hovered() {
@@ -730,54 +767,92 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared, 
                         if let Some(track) = track {
                             let track_id = track.id;
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("Automación · {}", track.name)).strong());
+                                ui.label(RichText::new(format!("Automatización · Pista (timeline): {}", track.name)).strong());
                                 for (label, target) in [
                                     ("Vol", lanzadera_core::AutomationTarget::Volume), ("Pan", lanzadera_core::AutomationTarget::Pan), ("S1", lanzadera_core::AutomationTarget::Send(0)), ("S2", lanzadera_core::AutomationTarget::Send(1)), ("Master", lanzadera_core::AutomationTarget::MasterVolume), ("Tempo", lanzadera_core::AutomationTarget::Tempo),
                                 ] {
-                                    if ui.button(label).clicked() { let target = target.clone(); shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::AddAutomationLane { track_id, target, track_lane: true, clip_id: None })); }
+                                    let b = ui.button(label);
+                                    if b.hovered() { view.hover_hint = format!("Añadir lane de automatización de pista: {}", label); }
+                                    if b.clicked() { let target = target.clone(); shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::AddAutomationLane { track_id, target, track_lane: true, clip_id: None })); }
                                 }
                             });
+                            ui.label(
+                                egui::RichText::new(
+                                    "Pista (timeline): mueve controles de la pista a lo largo de la canción. Clip (source): automatización dentro del clip, viaja con él.",
+                                )
+                                .size(9.0)
+                                .color(T.text_dim),
+                            );
+                            ui.label(
+                                egui::RichText::new(
+                                    "Edición en timeline (modo A activo): clic añade punto, arrastrar mueve punto, clic derecho borra punto.",
+                                )
+                                .size(9.0)
+                                .color(T.text_dim),
+                            );
+                            ui.label(
+                                egui::RichText::new(
+                                    "Modos: Read = reproduce; Off = ignora; Touch = graba al tocar y al soltar vuelve; Latch = graba desde que tocas hasta parar; Write = sobrescribe mientras reproduce.",
+                                )
+                                .size(9.0)
+                                .color(T.text_dim),
+                            );
                             egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
                                 for (li, lane) in track.automation.iter().enumerate() {
                                     ui.horizontal(|ui| {
                                         ui.label(lane.target.label());
                                         let mut mode = lane.mode;
-                                        egui::ComboBox::from_id_source(("auto_mode", track_id, li)).selected_text(format!("{:?}", mode)).width(70.0).show_ui(ui, |ui| {
-                                            for m in [lanzadera_core::AutomationMode::Read, lanzadera_core::AutomationMode::Off, lanzadera_core::AutomationMode::Touch, lanzadera_core::AutomationMode::Latch, lanzadera_core::AutomationMode::Write] { if ui.selectable_value(&mut mode, m, format!("{:?}", m)).clicked() { let mode = m; shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::SetAutomationMode { track_id, lane_index: li, mode, track_lane: true, clip_id: None })); } }
+                                        let combo = egui::ComboBox::from_id_source(("auto_mode", track_id, li)).selected_text(format!("{:?}", mode)).width(76.0);
+                                        combo.show_ui(ui, |ui| {
+                                            for (m, tip) in [
+                                                (lanzadera_core::AutomationMode::Read, "Read: reproduce la automatización"),
+                                                (lanzadera_core::AutomationMode::Off, "Off: no aplica esta lane"),
+                                                (lanzadera_core::AutomationMode::Touch, "Touch: graba mientras tocas; al soltar vuelve"),
+                                                (lanzadera_core::AutomationMode::Latch, "Latch: graba desde que tocas hasta parar"),
+                                                (lanzadera_core::AutomationMode::Write, "Write: sobrescribe mientras reproduce"),
+                                            ] { let r = ui.selectable_value(&mut mode, m, format!("{:?}", m)); if r.on_hover_text(tip).clicked() { let mode = m; shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::SetAutomationMode { track_id, lane_index: li, mode, track_lane: true, clip_id: None })); } }
                                         });
-                                        if ui.small_button("+pt").clicked() { let tick = snap.arrangement.view.cursor_tick; shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::AddAutomationPoint { track_id, lane_index: li, tick, value: 0.5, curve: lanzadera_core::arrangement::Curve::Linear, track_lane: true, clip_id: None })); }
-                                        if ui.small_button("clr").clicked() { shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::ClearAutomationPoints { track_id, lane_index: li, track_lane: true, clip_id: None })); }
-                                        if ui.small_button("×").clicked() { shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::RemoveAutomationLane { track_id, lane_index: li, track_lane: true, clip_id: None })); }
+                                        let b = ui.small_button("+pt"); if b.on_hover_text("Agregar punto en el cursor").clicked() { let tick = snap.arrangement.view.cursor_tick; shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::AddAutomationPoint { track_id, lane_index: li, tick, value: 0.5, curve: lanzadera_core::arrangement::Curve::Linear, track_lane: true, clip_id: None })); }
+                                        let b = ui.small_button("clr"); if b.on_hover_text("Borrar puntos de la lane").clicked() { shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::ClearAutomationPoints { track_id, lane_index: li, track_lane: true, clip_id: None })); }
+                                        let b = ui.small_button("×"); if b.on_hover_text("Quitar lane").clicked() { shared.edit(|st| apply_arrange_edit(st, ArrangeEdit::RemoveAutomationLane { track_id, lane_index: li, track_lane: true, clip_id: None })); }
                                         ui.label(format!("{} pts", lane.points.len()));
                                     });
                                 }
                             });
-                            ui.label("Plugin (CLAP/VST3)/macros: targets persistidos; aplicación RT aparte. Clip automation en ClipSource.");
+                            ui.label(egui::RichText::new("Plugin (CLAP/VST3)/macros: targets persistidos; aplicación RT aparte.").size(9.0).color(T.text_dim));
 
                             ui.separator();
                             // Automatización del clip seleccionado (ClipSource)
                             let sel_id = snap.arrangement.view.selected_clip;
                             if let Some(clip) = sel_id.and_then(|id| snap.arrangement.clip(id)) {
                                 let source = snap.arrangement.source(clip.source_id);
-                                ui.label(RichText::new(format!("Automatización del clip: {}", clip.name)).strong().color(T.accent_gold));
+                                ui.label(RichText::new(format!("Automatización · Clip (source): {}", clip.name)).strong().color(T.accent_gold));
+                                ui.label(egui::RichText::new("Vive dentro del clip: se mueve/copia con el clip y se repite si el clip loopea.").size(9.0).color(T.text_dim));
                                 if let Some(src) = source {
                                     if src.automation.is_empty() {
-                                        ui.label(egui::RichText::new("Sin lanes. Agrégalas en Editor o graba con 'Write clip automation'.").size(9.0).color(T.text_dim));
+                                        ui.label(egui::RichText::new("Sin lanes. Agrégalas en Editor → Automatización de clip, o activa \"Escribir auto. en clip\" y mueve un control.").size(9.0).color(T.text_dim));
                                     }
                                     for (li, lane) in src.automation.iter().enumerate() {
                                         ui.horizontal(|ui| {
                                             ui.label(egui::RichText::new(lane.target.label()).size(9.0));
                                             let mut mode = lane.mode;
-                                            egui::ComboBox::from_id_source(("arr_dock_clip_auto_mode", clip.source_id, li)).width(70.0).selected_text(format!("{:?}", mode)).show_ui(ui, |ui| {
-                                                for m in [lanzadera_core::AutomationMode::Read, lanzadera_core::AutomationMode::Off, lanzadera_core::AutomationMode::Touch, lanzadera_core::AutomationMode::Latch, lanzadera_core::AutomationMode::Write] {
-                                                    if ui.selectable_value(&mut mode, m, format!("{:?}", m)).clicked() {
+                                            egui::ComboBox::from_id_source(("arr_dock_clip_auto_mode", clip.source_id, li)).width(76.0).selected_text(format!("{:?}", mode)).show_ui(ui, |ui| {
+                                                for (m, tip) in [
+                                                    (lanzadera_core::AutomationMode::Read, "Read: reproduce la automatización"),
+                                                    (lanzadera_core::AutomationMode::Off, "Off: no aplica esta lane"),
+                                                    (lanzadera_core::AutomationMode::Touch, "Touch: graba mientras tocas; al soltar vuelve"),
+                                                    (lanzadera_core::AutomationMode::Latch, "Latch: graba desde que tocas hasta parar"),
+                                                    (lanzadera_core::AutomationMode::Write, "Write: sobrescribe mientras reproduce"),
+                                                ] {
+                                                    let r = ui.selectable_value(&mut mode, m, format!("{:?}", m));
+                                                    if r.on_hover_text(tip).clicked() {
                                                         let sid = clip.source_id; let m2 = m;
                                                         shared.edit(move |st| { if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) { l.mode = m2; } });
                                                     }
                                                 }
                                             });
                                             ui.label(egui::RichText::new(format!("{} pts", lane.points.len())).size(9.0).color(T.text_dim));
-                                            if ui.small_button("Limpiar").clicked() {
+                                            let b = ui.small_button("Limpiar"); if b.on_hover_text("Borrar puntos de la lane").clicked() {
                                                 let sid = clip.source_id;
                                                 shared.edit(move |st| { if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) { l.points.clear(); } });
                                             }
@@ -837,7 +912,7 @@ fn render_tracks(ctx: &egui::Context, shared: &SessionShared, view: &mut Session
             // Importante: sin widgets extra aquí; el scroll debe arrancar alineado con el canvas.
             egui::ScrollArea::vertical().id_source("arranger_headers_scroll").scroll_offset(egui::Vec2::new(0.0, view.arr_v_scroll)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let layout = layout_for(snap);
+                let layout = layout_for(snap, &view.arr_auto_tracks);
                 for idx in 0..snap.tracks.len() {
                     let ht = layout.heights.get(idx).copied().unwrap_or(60.0);
                     let (rect, resp) = ui.allocate_exact_size(vec2(TRACK_W - 10.0, ht), Sense::click_and_drag());
@@ -894,10 +969,27 @@ fn render_tracks(ctx: &egui::Context, shared: &SessionShared, view: &mut Session
                     // Botón Automatización (estructura lista para fase siguiente)
                     let auto_open = view.arr_auto_tracks.contains(&tr.id);
                     let (a_clk, a_hov) = btn("A", auto_open, "Automatización", ui);
-                    if a_hov { view.hover_hint = "A (Automatización): mostrar/ocultar lanes de automatización (estructura preparada)".into(); }
+                    if a_hov { view.hover_hint = "A (Automatización): activar edición de automatización en la pista (clic añade punto, arrastrar mueve, clic derecho borra)".into(); }
                     if a_clk {
                         if auto_open { view.arr_auto_tracks.remove(&tr.id); }
-                        else { view.arr_auto_tracks.insert(tr.id); }
+                        else {
+                            view.arr_auto_tracks.insert(tr.id);
+                            let tid = tr.id;
+                            shared.edit(move |st| {
+                                if let Some(track) = st.tracks.iter_mut().find(|t| t.id == tid) {
+                                    if !track.automation.iter().any(|l| l.target == lanzadera_core::AutomationTarget::Volume) {
+                                        let mut lane = lanzadera_core::AutomationLane::new(lanzadera_core::AutomationTarget::Volume);
+                                        lane.mode = lanzadera_core::AutomationMode::Read;
+                                        lane.visible = true;
+                                        track.automation.push(lane);
+                                    } else if let Some(l) = track.automation.iter_mut().find(|l| l.target == lanzadera_core::AutomationTarget::Volume) {
+                                        l.visible = true;
+                                        if l.mode == lanzadera_core::AutomationMode::Off { l.mode = lanzadera_core::AutomationMode::Read; }
+                                    }
+                                }
+                            });
+                            set_view(shared, move |v| { v.selected_track = Some(tid); v.dock_open = true; v.dock_tab = DockTab::Automation; });
+                        }
                     }
 
                     // Icono pequeño de pista (audio/midi)
@@ -916,7 +1008,7 @@ fn render_timeline(ctx: &egui::Context, shared: &SessionShared, view: &mut Sessi
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let zoom = snap.arrangement.view.zoom_x.max(0.002);
-            let layout = layout_for(snap);
+            let layout = layout_for(snap, &view.arr_auto_tracks);
             let total_h = layout.total.max(ui.available_height());
             let total_ticks = content_end_tick(snap);
             let min_end = (total_ticks as f64 + ((view.arr_h_scroll as f64) / zoom as f64 + ui.available_width() as f64 / zoom as f64 + 4.0 * zoom as f64).max(32.0 * lanzadera_core::TICKS_PER_BAR as f64)).max(32.0 * lanzadera_core::TICKS_PER_BAR as f64);
@@ -929,7 +1021,7 @@ fn render_timeline(ctx: &egui::Context, shared: &SessionShared, view: &mut Sessi
                 let painter = ui.painter();
                 paint_track_bg(&painter, snap, &layout, rect, zoom);
                 paint_clips(&painter, shared, snap, &layout, rect, zoom);
-                paint_automation(&painter, snap, &layout, rect, zoom);
+                paint_automation(&painter, snap, &layout, rect, zoom, &view.arr_auto_tracks);
                 paint_loop_region(&painter, snap, rect, play_tick, zoom);
                 paint_playhead(&painter, snap, rect, play_tick, zoom);
                 paint_cursor(&painter, snap, rect, zoom);
@@ -1015,7 +1107,7 @@ fn paint_clips(painter: &egui::Painter, shared: &SessionShared, snap: &ArrangerS
     for c in &snap.arrangement.clips {
         if let Some(i) = snap.tracks.iter().position(|tr| tr.id == c.track_id) {
             let top = rect.top() + layout.tops.get(i).copied().unwrap_or(0.0);
-            let h = layout.heights.get(i).copied().unwrap_or(60.0);
+            let h = main_track_h(snap, &snap.tracks[i]);
             let x0 = rect.left() + (c.start_tick as f32) * zoom;
             let w = (c.length_tick as f32 * zoom).max(2.0);
             let r = egui::Rect::from_min_max(pos2(x0, top + 3.0), pos2(x0 + w, top + h - 3.0));
@@ -1074,43 +1166,53 @@ fn paint_clips(painter: &egui::Painter, shared: &SessionShared, snap: &ArrangerS
     }
 }
 
-fn paint_automation(painter: &egui::Painter, snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, zoom: f32) {
+fn paint_automation(painter: &egui::Painter, snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, zoom: f32, auto_tracks: &std::collections::HashSet<u64>) {
     let lane_color = |i: usize| -> egui::Color32 {
         match i % 4 { 0 => T.accent_gold, 1 => T.accent, 2 => T.clip_playing, _ => T.text_dim }
     };
-    // Track automation (global, spans row)
+    // Track automation sub-lanes (debajo de la fila principal)
     for (ti, tr) in snap.tracks.iter().enumerate() {
+        if !auto_tracks.contains(&tr.id) || tr.folded { continue; }
         let top = rect.top() + layout.tops.get(ti).copied().unwrap_or(0.0);
-        let h = layout.heights.get(ti).copied().unwrap_or(60.0);
-        let row = egui::Rect::from_min_max(egui::pos2(rect.left(), top), egui::pos2(rect.right(), top + h));
-        let visible_lanes: Vec<_> = tr.automation.iter().filter(|l| l.visible && l.mode != lanzadera_core::AutomationMode::Off && !l.points.is_empty()).collect();
-        for (li, lane) in visible_lanes.iter().enumerate() {
-            let color = lane_color(li).gamma_multiply(0.75);
+        let main_h = main_track_h(snap, tr);
+        let mut y = top + main_h;
+        let mut lane_i = 0usize;
+        for lane in tr.automation.iter() {
+            if !lane.visible { continue; }
+            let row = egui::Rect::from_min_max(egui::pos2(rect.left(), y), egui::pos2(rect.right(), y + AUTO_LANE_H));
+            let color = lane_color(lane_i).gamma_multiply(0.9);
+            painter.rect_filled(row, 0.0, Color32::from_rgba_unmultiplied(18, 18, 22, 235));
+            painter.line_segment([row.left_top(), row.right_top()], Stroke::new(1.0, T.strip_border.gamma_multiply(0.6)));
+            painter.text(pos2(row.left() + 4.0, row.top() + 2.0), Align2::LEFT_TOP, lane.target.label(), FontId::proportional(9.0), color);
+            painter.text(pos2(row.left() + 64.0, row.top() + 2.0), Align2::LEFT_TOP, format!("{:?}", lane.mode), FontId::proportional(8.0), T.text_dim);
+            let mid_y = row.center().y;
+            painter.line_segment([pos2(row.left(), mid_y), pos2(row.right(), mid_y)], Stroke::new(1.0, T.strip_border.gamma_multiply(0.25)));
             let mut pts = lane.points.clone();
             pts.sort_by_key(|p| p.tick);
+            let plot = |p: &lanzadera_core::arrangement::AutomationPoint| -> egui::Pos2 {
+                let x = rect.left() + p.tick as f32 * zoom;
+                let yy = row.bottom() - 4.0 - p.value.clamp(0.0, 1.0) * (AUTO_LANE_H - 10.0);
+                egui::pos2(x, yy)
+            };
             if pts.len() >= 2 {
                 for w in pts.windows(2) {
-                    let a = &w[0]; let b = &w[1];
-                    let x0 = rect.left() + a.tick as f32 * zoom;
-                    let x1 = rect.left() + b.tick as f32 * zoom;
-                    let y0 = row.bottom() - a.value.clamp(0.0,1.0) * row.height();
-                    let y1 = row.bottom() - b.value.clamp(0.0,1.0) * row.height();
-                    painter.line_segment([egui::pos2(x0,y0), egui::pos2(x1,y1)], egui::Stroke::new(1.0, color));
+                    painter.line_segment([plot(&w[0]), plot(&w[1])], Stroke::new(1.5, color));
                 }
             }
             for pt in &pts {
-                let x = rect.left() + pt.tick as f32 * zoom;
-                let y = row.bottom() - pt.value.clamp(0.0,1.0) * row.height();
-                painter.circle_filled(egui::pos2(x,y), 2.0, color);
+                painter.circle_filled(plot(pt), 3.0, color);
             }
+            y += AUTO_LANE_H;
+            lane_i += 1;
         }
+        painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, T.strip_border.gamma_multiply(0.6)));
     }
 
-    // Clip automation (local al clip, dibujada dentro del clip)
+    // Clip automation (local al clip, dibujada dentro del clip en la fila principal)
     for c in &snap.arrangement.clips {
         let Some((ti, _)) = snap.tracks.iter().enumerate().find(|(_, t)| t.id == c.track_id) else { continue; };
         let top = rect.top() + layout.tops.get(ti).copied().unwrap_or(0.0);
-        let h = layout.heights.get(ti).copied().unwrap_or(60.0);
+        let h = main_track_h(snap, &snap.tracks[ti]);
         let row = egui::Rect::from_min_max(egui::pos2(rect.left(), top + 2.0), egui::pos2(rect.right(), top + h - 2.0));
         let Some(src) = snap.arrangement.source(c.source_id) else { continue; };
         let lanes: Vec<_> = src.automation.iter().filter(|l| l.mode != lanzadera_core::AutomationMode::Off && !l.points.is_empty()).collect();
@@ -1118,13 +1220,18 @@ fn paint_automation(painter: &egui::Painter, snap: &ArrangerSnap, layout: &Track
             let color = lane_color(li + 2);
             let mut pts = lane.points.clone();
             pts.sort_by_key(|p| p.tick);
-            // convertir local->global: global = local - content_offset + start
             let to_global = |local: u64| -> f32 {
                 let g = (local as i64 - c.content_offset_tick as i64 + c.start_tick as i64).max(0) as f32;
                 rect.left() + g * zoom
             };
             let x_start = rect.left() + c.start_tick as f32 * zoom;
             let x_end = rect.left() + (c.start_tick + c.length_tick) as f32 * zoom;
+            let plot = |p: &lanzadera_core::arrangement::AutomationPoint| -> Option<egui::Pos2> {
+                let x = to_global(p.tick);
+                if x < x_start || x > x_end { return None; }
+                let yy = row.bottom() - p.value.clamp(0.0, 1.0) * row.height();
+                Some(egui::pos2(x, yy))
+            };
             if pts.len() >= 2 {
                 for w in pts.windows(2) {
                     let a = &w[0]; let b = &w[1];
@@ -1132,14 +1239,11 @@ fn paint_automation(painter: &egui::Painter, snap: &ArrangerSnap, layout: &Track
                     let x1 = to_global(b.tick).clamp(x_start, x_end);
                     let y0 = row.bottom() - a.value.clamp(0.0,1.0) * row.height();
                     let y1 = row.bottom() - b.value.clamp(0.0,1.0) * row.height();
-                    painter.line_segment([egui::pos2(x0,y0), egui::pos2(x1,y1)], egui::Stroke::new(1.2, color));
+                    painter.line_segment([egui::pos2(x0,y0), egui::pos2(x1,y1)], Stroke::new(1.2, color));
                 }
             }
             for pt in &pts {
-                let x = to_global(pt.tick);
-                if x < x_start || x > x_end { continue; }
-                let y = row.bottom() - pt.value.clamp(0.0,1.0) * row.height();
-                painter.circle_filled(egui::pos2(x,y), 2.0, color);
+                if let Some(p) = plot(pt) { painter.circle_filled(p, 2.0, color); }
             }
         }
     }
@@ -1205,7 +1309,7 @@ fn drag_info(snap: &ArrangerSnap, layout: &TrackLayout, d: &ArrangerDrag, drop: 
     let raw_dx = ((drop.x - d.start_pos.x) / zoom) as i64;
     let new_start = snap.arrangement.snap_tick((d.orig_start as i64 + raw_dx).max(0) as u64);
     let delta = new_start as i64 - d.orig_start as i64;
-    let idx = row_index_for(&layout.tops, drop.y - content_top).unwrap_or(d.start_track);
+    let idx = row_index_for(layout, drop.y - content_top).unwrap_or(d.start_track);
     let track_delta = (idx as i64) - (d.start_track as i64);
     (delta, track_delta, new_start)
 }
@@ -1216,10 +1320,10 @@ fn hit_test_clip(snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, track_in
     for c in &snap.arrangement.clips {
         if c.track_id != snap.tracks.get(track_index).map(|t| t.id).unwrap_or(0) { continue; }
         let top = rect.top() + layout.tops.get(track_index).copied().unwrap_or(0.0);
-        let h = layout.heights.get(track_index).copied().unwrap_or(60.0);
+        let main_h = snap.tracks.get(track_index).map(|t| main_track_h(snap, t)).unwrap_or(60.0);
         let x0 = rect.left() + (c.start_tick as f32) * zoom;
         let x1 = x0 + (c.length_tick as f32 * zoom).max(2.0);
-        let r = egui::Rect::from_min_max(pos2(x0, top + 3.0), pos2(x1, top + h - 3.0));
+        let r = egui::Rect::from_min_max(pos2(x0, top + 3.0), pos2(x1, top + main_h - 3.0));
         if !r.contains(pos) { continue; }
         let edge = if pos.x <= r.left() + EDGE { -1 } else if pos.x >= r.right() - EDGE { 1 } else { 0 };
         best = Some((c.id, edge));
@@ -1227,24 +1331,91 @@ fn hit_test_clip(snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, track_in
     best
 }
 
+fn track_auto_lane_index(track: &Track) -> Option<usize> {
+    if let Some(i) = track.automation.iter().position(|l| l.visible && l.mode != lanzadera_core::AutomationMode::Off && l.target == lanzadera_core::AutomationTarget::Volume) {
+        return Some(i);
+    }
+    track.automation.iter().position(|l| l.visible && l.mode != lanzadera_core::AutomationMode::Off)
+}
+
+fn track_auto_lane_at_y(snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, track_index: usize, pos: egui::Pos2, auto_tracks: &std::collections::HashSet<u64>) -> Option<usize> {
+    let tr = snap.tracks.get(track_index)?;
+    if !auto_tracks.contains(&tr.id) || tr.folded { return None; }
+    let top = rect.top() + layout.tops.get(track_index).copied().unwrap_or(0.0);
+    let main_h = main_track_h(snap, tr);
+    let mut y = top + main_h;
+    for (li, lane) in tr.automation.iter().enumerate() {
+        if !lane.visible { continue; }
+        let row = egui::Rect::from_min_max(egui::pos2(rect.left(), y), egui::pos2(rect.right(), y + AUTO_LANE_H));
+        if pos.y >= row.top() && pos.y < row.bottom() { return Some(li); }
+        y += AUTO_LANE_H;
+    }
+    None
+}
+
+fn track_auto_lane_rect(snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, track_index: usize, lane_index: usize, auto_tracks: &std::collections::HashSet<u64>) -> Option<egui::Rect> {
+    let tr = snap.tracks.get(track_index)?;
+    if !auto_tracks.contains(&tr.id) || tr.folded { return None; }
+    let top = rect.top() + layout.tops.get(track_index).copied().unwrap_or(0.0);
+    let main_h = main_track_h(snap, tr);
+    let mut y = top + main_h;
+    for (li, lane) in tr.automation.iter().enumerate() {
+        if !lane.visible { continue; }
+        let row = egui::Rect::from_min_max(egui::pos2(rect.left(), y), egui::pos2(rect.right(), y + AUTO_LANE_H));
+        if li == lane_index { return Some(row); }
+        y += AUTO_LANE_H;
+    }
+    None
+}
+
+fn hit_track_auto_point(snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, track_index: usize, pos: egui::Pos2, zoom: f32, auto_tracks: &std::collections::HashSet<u64>) -> Option<(usize, u64)> {
+    let tr = snap.tracks.get(track_index)?;
+    let lane_idx = track_auto_lane_at_y(snap, layout, rect, track_index, pos, auto_tracks)?;
+    let lane = tr.automation.get(lane_idx)?;
+    let row = track_auto_lane_rect(snap, layout, rect, track_index, lane_idx, auto_tracks)?;
+    let mut best: Option<(usize, u64, f32)> = None;
+    for p in &lane.points {
+        let x = rect.left() + p.tick as f32 * zoom;
+        let y = row.bottom() - 4.0 - p.value.clamp(0.0, 1.0) * (AUTO_LANE_H - 10.0);
+        let dx = (pos.x - x).abs();
+        let dy = (pos.y - y).abs();
+        if dx <= 7.0 && dy <= 7.0 {
+            let d = dx * dx + dy * dy;
+            if best.map(|b| d < b.2).unwrap_or(true) { best = Some((lane_idx, p.tick, d)); }
+        }
+    }
+    best.map(|(li, t, _)| (li, t))
+}
+
+fn track_auto_value_at(snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, track_index: usize, lane_index: usize, pos: egui::Pos2, auto_tracks: &std::collections::HashSet<u64>) -> f32 {
+    if let Some(row) = track_auto_lane_rect(snap, layout, rect, track_index, lane_index, auto_tracks) {
+        let h = (AUTO_LANE_H - 10.0).max(1.0);
+        let y = pos.y.clamp(row.top() + 4.0, row.bottom() - 4.0);
+        return (1.0 - ((y - (row.top() + 4.0)) / h)).clamp(0.0, 1.0);
+    }
+    0.5
+}
+
 fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut SessionView, snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, resp: &egui::Response, zoom: f32) {
     let tool = snap.arrangement.view.tool;
     let pointer_pos = ui.ctx().pointer_interact_pos();
     let pointer = pointer_pos.unwrap_or(rect.center());
     let content_top = rect.top();
-    let idx_at = |y: f32| row_index_for(&layout.tops, y - content_top).unwrap_or(0);
+    let idx_at = |y: f32| row_index_for(layout, y - content_top).unwrap_or(0);
 
     // ── arrastre sobre clip: mover / resize / rubber-band ──
     if resp.drag_started() {
         let press = ui.ctx().input(|i| i.pointer.press_origin()).unwrap_or(pointer);
-        let idx0 = row_index_for(&layout.tops, press.y - content_top).unwrap_or(0);
+        let idx0 = row_index_for(layout, press.y - content_top).unwrap_or(0);
         let hit = hit_test_clip(snap, layout, rect, idx0, press, zoom);
         let tool_ptr = tool == ArrangerTool::Pointer;
         let pencil = tool == ArrangerTool::Pencil;
+        let auto_mode = snap.tracks.get(idx0).map(|t| view.arr_auto_tracks.contains(&t.id)).unwrap_or(false);
+        let auto_hit = if tool_ptr && hit.is_none() && auto_mode { hit_track_auto_point(snap, layout, rect, idx0, press, zoom, &view.arr_auto_tracks) } else { None };
         if tool_ptr {
             if let Some((cid, _edge)) = hit {
                 let Some(c) = snap.arrangement.clip(cid).cloned() else { return; };
-                let start_track = row_index_for(&layout.tops, press.y - content_top).unwrap_or(0);
+                let start_track = row_index_for(layout, press.y - content_top).unwrap_or(0);
                 let mut drag = ArrangerDrag::new(cid, start_track, c.start_tick, c.length_tick, c.track_id, c.content_offset_tick);
                 if view.arranger_selected.len() > 1 && view.arranger_selected.contains(&cid) {
                     let mut items = Vec::new();
@@ -1252,6 +1423,10 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
                     drag.items = items;
                 }
                 view.arranger_drag = Some(drag);
+            } else if let Some((lane_index, orig_tick)) = auto_hit {
+                if let Some(tr) = snap.tracks.get(idx0) {
+                    view.arr_auto_drag = Some(ArrangerAutoDrag { track_id: tr.id, lane_index, orig_tick });
+                }
             } else {
                 view.arr_band = Some((press, press));
                 let mut d = ArrangerDrag::new(0, 0, 0, 0, 0, 0);
@@ -1271,7 +1446,29 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
     }
 
     if resp.dragged() {
-        if view.arranger_drag.as_ref().map(|d| d.kind) == Some(ArrangerDragKind::RubberBand) {
+        if let Some(ad) = view.arr_auto_drag.clone() {
+            let ti = idx_at(pointer.y);
+            let _ = ti;
+            let tick = snap.arrangement.snap_tick(((pointer.x - rect.left()) / zoom).max(0.0) as u64);
+            // usa la fila de la pista del lane (no la del puntero) para que el valor sea estable
+            let track_index = snap.tracks.iter().position(|t| t.id == ad.track_id).unwrap_or(idx_at(pointer.y));
+            let value = track_auto_value_at(snap, layout, rect, track_index, ad.lane_index, pointer, &view.arr_auto_tracks);
+            let tid = ad.track_id;
+            let li = ad.lane_index;
+            let anchor = ad.orig_tick;
+            shared.edit(move |st| {
+                if let Some(track) = st.tracks.iter_mut().find(|t| t.id == tid) {
+                    if let Some(lane) = track.automation.get_mut(li) {
+                        if let Some((idx, _)) = lane.points.iter().enumerate().min_by_key(|(_, p)| (p.tick as i64 - anchor as i64).abs()) {
+                            lane.points[idx].tick = tick;
+                            lane.points[idx].value = value;
+                            lane.points.sort_by_key(|p| p.tick);
+                        }
+                    }
+                }
+            });
+            if let Some(ad) = view.arr_auto_drag.as_mut() { ad.orig_tick = tick; }
+        } else if view.arranger_drag.as_ref().map(|d| d.kind) == Some(ArrangerDragKind::RubberBand) {
             if let Some(mut band) = view.arr_band {
                 band.1 = pointer;
                 view.arr_band = Some(band);
@@ -1280,13 +1477,15 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
     }
 
     if resp.drag_stopped() {
-        let Some(d) = view.arranger_drag.take() else { return };
+        if view.arr_auto_drag.take().is_some() {
+            view.arr_cursor_preview = None;
+        } else if let Some(d) = view.arranger_drag.take() {
         let drop = pointer;
         if d.kind == ArrangerDragKind::RubberBand {
             if let Some((b0, b1)) = view.arr_band.take() {
                 let (r0, r1) = band_min_max(b0, b1);
                 let y0 = r0.y; let y1 = r1.y;
-                let idx = row_index_for(&layout.tops, y0).unwrap_or(0);
+                let idx = row_index_for(layout, y0).unwrap_or(0);
                 let tid = snap.tracks.get(idx).map(|t| t.id).unwrap_or(0);
                 let x0 = rect.left() + ((r0.x - rect.left()) / zoom).max(0.0) as f32;
                 let x1 = rect.left() + ((r1.x - rect.left()) / zoom).max(0.0) as f32;
@@ -1331,6 +1530,7 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
             }
         }
         view.arr_cursor_preview = None;
+        }
     }
 
     if resp.clicked() {
@@ -1342,7 +1542,76 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
         match tool {
             ArrangerTool::Pointer => {
                 if let Some((cid, _edge)) = hit { set_selection(shared, view, vec![cid]); }
-                else { set_selection(shared, view, vec![]); }
+                else {
+                    set_selection(shared, view, vec![]);
+                    // Modo A activo en pista: clic en vacío añade punto de automatización.
+                    if let Some(tr) = snap.tracks.get(ti) {
+                        if view.arr_auto_tracks.contains(&tr.id) {
+                            let near = hit_track_auto_point(snap, layout, rect, ti, pointer, zoom, &view.arr_auto_tracks);
+                            if near.is_none() {
+                                let lane_idx_hit = track_auto_lane_at_y(snap, layout, rect, ti, pointer, &view.arr_auto_tracks);
+                                let tid = tr.id;
+                                let tick_pt = snap.arrangement.snap_tick(((pointer.x - rect.left()) / zoom).max(0.0) as u64);
+                                shared.edit(move |st| {
+                                    if let Some(track) = st.tracks.iter_mut().find(|t| t.id == tid) {
+                                        let lane_idx = if let Some(i) = lane_idx_hit {
+                                            i
+                                        } else if let Some(i) = track.automation.iter().position(|l| l.visible && l.mode != lanzadera_core::AutomationMode::Off && l.target == lanzadera_core::AutomationTarget::Volume) {
+                                            i
+                                        } else if let Some(i) = track.automation.iter().position(|l| l.visible && l.mode != lanzadera_core::AutomationMode::Off) {
+                                            i
+                                        } else if let Some(i) = track.automation.iter().position(|l| l.target == lanzadera_core::AutomationTarget::Volume) {
+                                            track.automation[i].visible = true;
+                                            if track.automation[i].mode == lanzadera_core::AutomationMode::Off { track.automation[i].mode = lanzadera_core::AutomationMode::Read; }
+                                            i
+                                        } else {
+                                            let mut lane = lanzadera_core::AutomationLane::new(lanzadera_core::AutomationTarget::Volume);
+                                            lane.mode = lanzadera_core::AutomationMode::Read;
+                                            track.automation.push(lane);
+                                            track.automation.len() - 1
+                                        };
+                                        let value = if let Some(li) = lane_idx_hit {
+                                            // valor según sub-lane
+                                            // se recalcula fuera: aquí usamos 0.5 por defecto si no hay rect; lo ajustamos abajo
+                                            let _ = li;
+                                            0.5
+                                        } else { 0.5 };
+                                        if let Some(lane) = track.automation.get_mut(lane_idx) {
+                                            lane.visible = true;
+                                            lane.points.retain(|p| p.tick != tick_pt);
+                                            lane.points.push(lanzadera_core::arrangement::AutomationPoint { tick: tick_pt, value, curve: lanzadera_core::arrangement::Curve::Linear });
+                                            lane.points.sort_by_key(|p| p.tick);
+                                        }
+                                    }
+                                });
+                                // Ajustar valor Y con coordenada real de la sub-lane (segunda pasada simple)
+                                if let Some(li) = lane_idx_hit {
+                                    let value = track_auto_value_at(snap, layout, rect, ti, li, pointer, &view.arr_auto_tracks);
+                                    shared.edit(move |st| {
+                                        if let Some(track) = st.tracks.iter_mut().find(|t| t.id == tid) {
+                                            if let Some(lane) = track.automation.get_mut(li) {
+                                                if let Some(p) = lane.points.iter_mut().find(|p| p.tick == tick_pt) { p.value = value; }
+                                            }
+                                        }
+                                    });
+                                } else {
+                                    // click en fila principal (no sub-lane): mapear contra fila principal
+                                    let top = rect.top() + layout.tops.get(ti).copied().unwrap_or(0.0);
+                                    let h = main_track_h(snap, &snap.tracks[ti]).max(1.0);
+                                    let value = (1.0 - ((pointer.y.clamp(top, top + h) - top) / h)).clamp(0.0, 1.0);
+                                    shared.edit(move |st| {
+                                        if let Some(track) = st.tracks.iter_mut().find(|t| t.id == tid) {
+                                            let lane_idx = track_auto_lane_index(track).unwrap_or(0);
+                                            if let Some(lane) = track.automation.get_mut(lane_idx) {
+                                                if let Some(p) = lane.points.iter_mut().find(|p| p.tick == tick_pt) { p.value = value; }
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
             }
             ArrangerTool::Pencil => {
                 if hit.is_none() { let id = create_midi_clip(shared, tid, tick, TICKS_PER_BAR); view.arranger_selected = vec![id]; }
@@ -1359,6 +1628,31 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
         if let Some((cid, _edge)) = hit_test_clip(snap, layout, rect, ti, pointer, zoom) {
             set_selection(shared, view, vec![cid]);
             shared.edit(|st| { st.arrangement.view.dock_open = true; st.arrangement.view.dock_tab = DockTab::Editor; });
+        } else if let Some(tr) = snap.tracks.get(ti) {
+            // Doble clic en área vacía (modo A / automatización): crear punto de volumen.
+            if view.arr_auto_tracks.contains(&tr.id) {
+                let top = rect.top() + layout.tops.get(ti).copied().unwrap_or(0.0);
+                let h = layout.heights.get(ti).copied().unwrap_or(60.0);
+                let y = pointer.y.clamp(top, top + h);
+                let value = (1.0 - ((y - top) / h.max(1.0))).clamp(0.0, 1.0);
+                let tick = snap.arrangement.snap_tick(((pointer.x - rect.left()) / zoom).max(0.0) as u64);
+                let tid = tr.id;
+                shared.edit(move |st| {
+                    if let Some(track) = st.tracks.iter_mut().find(|t| t.id == tid) {
+                        if !track.automation.iter().any(|l| l.target == lanzadera_core::AutomationTarget::Volume) {
+                            let mut lane = lanzadera_core::AutomationLane::new(lanzadera_core::AutomationTarget::Volume);
+                            lane.mode = lanzadera_core::AutomationMode::Read;
+                            track.automation.push(lane);
+                        }
+                        if let Some(lane) = track.automation.iter_mut().find(|l| l.target == lanzadera_core::AutomationTarget::Volume) {
+                            lane.visible = true;
+                            lane.points.retain(|p| p.tick != tick);
+                            lane.points.push(lanzadera_core::arrangement::AutomationPoint { tick, value, curve: lanzadera_core::arrangement::Curve::Linear });
+                            lane.points.sort_by_key(|p| p.tick);
+                        }
+                    }
+                });
+            }
         }
     }
 
@@ -1366,10 +1660,29 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
     // al mover el mouse dentro del menú el puntero ya no cae sobre el clip y el menú se colapsaba).
     if resp.secondary_clicked() {
         let hit = hit_test_clip(snap, layout, rect, idx_at(pointer.y), pointer, zoom);
-        view.arr_menu_clip = hit.map(|(cid, _)| cid);
-        view.arr_menu_tick = snap.arrangement.snap_tick(((pointer.x - rect.left()) / zoom).max(0.0) as u64);
-        if let Some(cid) = view.arr_menu_clip {
-            if !view.arranger_selected.contains(&cid) { set_selection(shared, view, vec![cid]); }
+        let ti = idx_at(pointer.y);
+        let auto_mode = snap.tracks.get(ti).map(|t| view.arr_auto_tracks.contains(&t.id)).unwrap_or(false);
+        let auto_pt = if hit.is_none() && auto_mode { hit_track_auto_point(snap, layout, rect, ti, pointer, zoom, &view.arr_auto_tracks) } else { None };
+        if let Some((lane_idx, pt_tick)) = auto_pt {
+            if let Some(tr) = snap.tracks.get(ti) {
+                let tid = tr.id;
+                shared.edit(move |st| {
+                    if let Some(track) = st.tracks.iter_mut().find(|t| t.id == tid) {
+                        if let Some(lane) = track.automation.get_mut(lane_idx) {
+                            lane.points.retain(|p| p.tick != pt_tick);
+                        }
+                    }
+                });
+            }
+            // No abrir menú de clip cuando se borró un punto de automatización.
+            view.arr_menu_clip = None;
+            view.arr_menu_tick = snap.arrangement.snap_tick(((pointer.x - rect.left()) / zoom).max(0.0) as u64);
+        } else {
+            view.arr_menu_clip = hit.map(|(cid, _)| cid);
+            view.arr_menu_tick = snap.arrangement.snap_tick(((pointer.x - rect.left()) / zoom).max(0.0) as u64);
+            if let Some(cid) = view.arr_menu_clip {
+                if !view.arranger_selected.contains(&cid) { set_selection(shared, view, vec![cid]); }
+            }
         }
     }
     let menu_cid = view.arr_menu_clip;

@@ -38,6 +38,11 @@ fn knob_impl(
         changed = true;
     }
     if resp.double_clicked() { *value = default; changed = true; }
+    let hint = format!("{label}: arrastrar para ajustar · doble clic = valor por defecto · Shift = ajuste fino");
+    resp.clone().on_hover_text(hint.clone());
+    if resp.hovered() {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), hint));
+    }
 
     let c = rect.center() - vec2(0.0, size.y * 0.12);
     let p = ui.painter();
@@ -109,6 +114,11 @@ fn fader_impl(
             *value = ((rect.bottom() - p.y) / height).clamp(0.0, 1.0);
             changed = true;
         }
+    }
+    let hint = "Fader: arrastrar o clic para ajustar · Shift = ajuste fino · doble clic en knobs = valor por defecto".to_string();
+    resp.clone().on_hover_text(hint.clone());
+    if resp.hovered() {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), hint));
     }
     let track = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(10.0, height));
     let p = ui.painter();

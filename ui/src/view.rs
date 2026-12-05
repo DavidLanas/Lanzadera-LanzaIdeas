@@ -510,6 +510,8 @@ pub struct SessionView {
     pub arranger_clipboard: Vec<(lanzadera_core::ArrangeClip, lanzadera_core::ClipSource)>,
     /// Pistas con lane de automatización expandida en Arranger.
     pub arr_auto_tracks: std::collections::HashSet<u64>,
+    /// Arrastre de punto de automatización de pista en timeline.
+    pub arr_auto_drag: Option<crate::arranger::ArrangerAutoDrag>,
     pub groove_tab: GrooveScreenTab,
     pub groove_detail_tab: GrooveDetailTab,
     pub groove_main_focus: GrooveMainFocus,
@@ -668,6 +670,7 @@ impl Default for SessionView {
             arranger_pass_length_ticks: 0,
             arranger_clipboard: Vec::new(),
             arr_auto_tracks: std::collections::HashSet::new(),
+            arr_auto_drag: None,
             groove_tab: GrooveScreenTab::default(),
             groove_detail_tab: GrooveDetailTab::default(),
             groove_main_focus: GrooveMainFocus::default(),

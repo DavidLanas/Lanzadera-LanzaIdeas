@@ -501,7 +501,7 @@ impl DockTab {
         match self {
             DockTab::Editor => "Editor",
             DockTab::Mixer => "Mixer",
-            DockTab::Automation => "Automación",
+            DockTab::Automation => "Automatización",
             DockTab::Inspector => "Inspector",
         }
     }
