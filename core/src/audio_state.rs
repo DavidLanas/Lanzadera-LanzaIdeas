@@ -73,6 +73,11 @@ pub struct ClipMeta {
     pub loop_start_sec: f32,
     pub muted: bool,
     pub seed: u64,
+    /// Groove Machine per-slot metadata (POD; no schedule in the POD snapshot).
+    pub groove: bool,
+    pub groove_loop_ticks: u32,
+    pub groove_content_offset_tick: u32,
+    pub groove_pattern_id: u64,
 }
 
 impl ClipMeta {
@@ -83,8 +88,18 @@ impl ClipMeta {
         loop_start_sec: 0.0,
         muted: false,
         seed: 0,
+        groove: false,
+        groove_loop_ticks: 0,
+        groove_content_offset_tick: 0,
+        groove_pattern_id: 0,
     };
 }
+impl ClipMeta {
+    pub fn effective_loop_ticks(&self) -> u64 {
+        if self.groove { self.groove_loop_ticks.max(1) as u64 } else { self.loop_bars.max(1) as u64 * TICKS_PER_BAR }
+    }
+}
+
 impl Default for ClipMeta { fn default() -> Self { Self::EMPTY } }
 
 #[derive(Clone, Copy)]
@@ -187,13 +202,21 @@ impl SessionAudio {
                         loop_start_sec: c.loop_start_sec,
                         muted: c.muted,
                         seed: c.seed,
+                        groove: c.groove_sequence.is_some() && crate::track::is_groove_track(tr),
+                        groove_loop_ticks: c.groove_loop_ticks(),
+                        groove_content_offset_tick: c.groove_sequence.as_ref().map(|g| g.content_offset_tick).unwrap_or(0).min(u32::MAX as u64) as u32,
+                        groove_pattern_id: c.groove_sequence.as_ref().and_then(|g| g.blocks.first()).map(|b| b.pattern_id).unwrap_or(0),
                     };
                     if active.is_none()
                         && matches!(c.state, ClipState::Playing | ClipState::Triggered | ClipState::Recording | ClipState::Overdubbing)
                     {
                         active = Some(ClipAudioRef {
                             track_idx: ti as u8, scene_idx: si as u8, state: c.state,
-                            playhead: 0, loop_ticks: c.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32,
+                            playhead: 0,
+                            // Groove: la longitud real es la de la secuencia, no
+                            // `loop_bars`. Si difieren, la fase publicada para el
+                            // calendario por ranura envolvía con el loop equivocado.
+                            loop_ticks: c.effective_loop_ticks().min(u32::MAX as u64) as u32,
                         });
                     }
                 }

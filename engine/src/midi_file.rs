@@ -19,7 +19,10 @@ use crate::shared::SessionShared;
 
 /// ¿Es un fichero MIDI por extension?
 pub fn is_midi_file(path: &str) -> bool {
-    match std::path::Path::new(path).extension().and_then(|e| e.to_str()) {
+    match std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+    {
         Some(ext) => matches!(ext.to_ascii_lowercase().as_str(), "mid" | "midi"),
         None => false,
     }
@@ -32,7 +35,7 @@ fn push_note(out: &mut Vec<MidiNote>, ch: u8, note: u8, start: u32, dur: u32, ve
         note,
         vel,
         channel: ch,
-        occurrence: 0,   // suena en todas las repeticiones del loop
+        occurrence: 0, // suena en todas las repeticiones del loop
         probability: 1.0,
         muted: false,
         release_vel: 64,
@@ -45,8 +48,13 @@ fn push_note(out: &mut Vec<MidiNote>, ch: u8, note: u8, start: u32, dur: u32, ve
 }
 
 /// Cierra la primera nota abierta que coincida con (canal, nota).
-fn close_note(open: &mut Vec<(u8, u8, u32, u8)>, out: &mut Vec<MidiNote>,
-              ch: u8, note: u8, at: u32) {
+fn close_note(
+    open: &mut Vec<(u8, u8, u32, u8)>,
+    out: &mut Vec<MidiNote>,
+    ch: u8,
+    note: u8,
+    at: u32,
+) {
     if let Some(i) = open.iter().position(|&(c, n, _, _)| c == ch && n == note) {
         let (_, _, st, v) = open.remove(i);
         push_note(out, ch, note, st, at.saturating_sub(st), v);
@@ -62,7 +70,9 @@ pub fn parse_midi(path: &str) -> Result<(Vec<MidiNote>, u8), String> {
     let div: u64 = match smf.header.timing {
         Timing::Metrical(d) => (d.as_int() as u64).max(1),
         Timing::Timecode(_, _) => {
-            return Err("MIDI en SMPTE (timecode) no soportado; usa MIDI metrico (ticks/negra)".into());
+            return Err(
+                "MIDI en SMPTE (timecode) no soportado; usa MIDI metrico (ticks/negra)".into(),
+            );
         }
     };
 
@@ -108,33 +118,44 @@ pub fn parse_midi(path: &str) -> Result<(Vec<MidiNote>, u8), String> {
     }
     out.sort_by_key(|n| n.tick_start);
 
-    let max_end = out.iter()
+    let max_end = out
+        .iter()
         .map(|n| n.tick_start as u64 + n.tick_dur as u64)
-        .max().unwrap_or(0);
+        .max()
+        .unwrap_or(0);
     let bars = ((max_end + TICKS_PER_BAR - 1) / TICKS_PER_BAR).clamp(1, 255) as u8;
     Ok((out, bars))
 }
 
 /// Carga un .mid en el slot (t, s) y lo publica al hilo de audio.
 /// Devuelve el numero de notas cargadas.
-pub fn install_midi(shared: &SessionShared, t: usize, s: usize, path: &str) -> Result<usize, String> {
+pub fn install_midi(
+    shared: &SessionShared,
+    t: usize,
+    s: usize,
+    path: &str,
+) -> Result<usize, String> {
     let (notes, mut bars) = parse_midi(path)?;
 
     // Igual que la grabacion de audio: si Groove esta activo, la longitud del
     // clip es multiplo de su ciclo, para que el loop caiga en el 1.1 de la
     // bateria en cada vuelta.
     let g_bars: u8 = if shared.caja_sched.enabled.load(Ordering::Relaxed) {
-        shared.caja_sched.schedule.lock()
-            .map(|sch| ((sch.loop_ticks as u64 / TICKS_PER_BAR).max(1)).min(255) as u8)
-            .unwrap_or(1)
-    } else { 1 };
+        ((shared.caja_sched.schedule.load_full().loop_ticks as u64 / TICKS_PER_BAR).max(1)).min(255)
+            as u8
+    } else {
+        1
+    };
     if g_bars > 1 {
         let mult = ((bars as f32 / g_bars as f32).round().max(1.0)) as u8;
         bars = mult.saturating_mul(g_bars).clamp(g_bars, 255);
     }
 
     let name = std::path::Path::new(path)
-        .file_stem().and_then(|x| x.to_str()).unwrap_or("MIDI").to_string();
+        .file_stem()
+        .and_then(|x| x.to_str())
+        .unwrap_or("MIDI")
+        .to_string();
     let n = notes.len();
     let q = { shared.state.lock().unwrap().quantize };
 

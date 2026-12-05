@@ -27,6 +27,7 @@ pub struct TransportSnapshot {
 pub struct GrooveSnapshotRow {
     pub name: String,
     pub clips: Vec<Option<ClipSnapshot>>,
+    pub armed: bool,
 }
 
 #[derive(Clone, Debug, Default)]

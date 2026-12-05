@@ -177,6 +177,9 @@ impl eframe::App for LanzaderaApp {
                     ControlCmd::ToggleMetronome => {
                         self.shared.edit(|st| st.metronome = !st.metronome);
                     }
+                    ControlCmd::ToggleGrooveMachine => {
+                        self.view.windows.groove_machine_visible = !self.view.windows.groove_machine_visible;
+                    }
                     ControlCmd::ToggleArranger => {
                         self.view.app_mode = if self.view.app_mode == lanzadera_ui::arranger::AppMode::Arranger { lanzadera_ui::arranger::AppMode::Launcher } else { lanzadera_ui::arranger::AppMode::Arranger };
                         self.shared.view_mode.store(if self.view.app_mode == lanzadera_ui::arranger::AppMode::Arranger { 1 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
@@ -317,6 +320,9 @@ impl eframe::App for LanzaderaApp {
         #[cfg(feature = "clap")]
         if let Some(a) = &mut self._audio { a.poll_gui_requests(); }
 
+        // Mantener el banco global de patrones al día para que editar un patrón
+        // actualice todos los clips Groove que lo comparten (una vez por frame).
+        self.shared.sync_groove_bank();
         self.view.show(ctx, &self.shared, self._audio.is_some());
         // Cerrar automatización `Touch` al soltar mouse/control. `Latch` no se cancela.
         if ctx.input(|i| i.pointer.any_released()) {

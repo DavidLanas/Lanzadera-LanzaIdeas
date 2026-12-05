@@ -18,7 +18,9 @@ Launcher y Arranger comparten transporte, mixer, undo/redo y clipboard. **Mouse 
 | Cursor inicio | `Home` / Ctrl+`Home` | `ControlCmd::CursorHome` |
 | Snap | `ControlCmd::SetSnap` | enlazable |
 | Herramienta | `V` puntero, `P` lápiz, `B` cuchilla, `E` borrador, `M` silenciar | `ControlCmd::SetArrangerTool` |
-| Zoom | `+` / `-`; `=`; `-` | `ControlCmd::ZoomIn/ZoomOut`; ratón scroll |
+| Zoom | `+` / `-`; `=`; `-`; `Ctrl+0` resetea zoom | `ControlCmd::ZoomIn/ZoomOut`; ratón scroll |
+| Zoom a contenido | `Shift+Z` | — |
+| Siguiente clip | `Tab` | — |
 | Pasar escena | botón UI | MK3 Shift+`CC_SCENE`; `ControlCmd::PassScene` |
 | Source mode | botón `L/A` | `ControlCmd::SetSourceMode` |
 
@@ -36,6 +38,8 @@ Launcher y Arranger comparten transporte, mixer, undo/redo y clipboard. **Mouse 
 - `Ctrl+↑/↓`: transponer.
 - `Ctrl+L`: legato.
 - Doble clic: abrir editor acoplado **sin relanzar**.
+- `Enter`: abrir editor acoplado en el clip seleccionado.
+- ←/→: nudge clip; `Shift+←/→`: barra; `Ctrl+←/→`: mover 1 barra; `Alt+←/→`: navegar loop.
 - `AutomationTouchEnd`: soltar control; cierra `Touch`, no cancela `Latch`.
 
 ## M5 automatización

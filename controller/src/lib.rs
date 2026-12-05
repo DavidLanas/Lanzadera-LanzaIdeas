@@ -416,11 +416,16 @@ pub fn connect_mk3(
                     _ => {}
                 }
             }
+            // MASCHINE/STAR siempre deben funcionar (también en CHORDS).
+            match d1 {
+                20 => shared.mk3_win_req.store(1, Ordering::Relaxed), // MASCHINE: Groove Machine
+                21 => shared.mk3_win_req.store(5, Ordering::Relaxed), // STAR: ciclar Arranger/Launcher
+                _ => {}
+            }
             // En CHORDS, GROUP/AUTO/LOCK/NOTE REPEAT son los locks de
             // parámetro de la celda, no toggles de ventana.
             if !chords {
                 match d1 {
-                    20 => shared.mk3_win_req.store(1, Ordering::Relaxed),
                     34 => shared.mk3_win_req.store(2, Ordering::Relaxed),
                     35 => shared.mk3_win_req.store(0, Ordering::Relaxed),
                     36 => shared.mk3_win_req.store(3, Ordering::Relaxed),
@@ -464,10 +469,8 @@ pub fn connect_mk3(
                 24 => { swing_mode = (swing_mode + 1) % 5;
                         shared.mk3_swing_mode.store(swing_mode, Ordering::Relaxed); return; }
                 21 => {
-                    match shared.groove.export_midi(false, false) {
-                        Ok(p)  => println!("[MK3] MIDI exportado: {}", p.display()),
-                        Err(e) => println!("[MK3] export: {}", e),
-                    }
+                    // STAR: ciclar vista Arranger/Launcher (global, pedido por usuario).
+                    shared.mk3_win_req.store(5, Ordering::Relaxed);
                     return;
                 }
                 28 => {
@@ -632,7 +635,7 @@ pub fn connect_mk3(
                     return;
                 }
                 if gm && pattern_mode {
-                    shared.groove.select_pattern(pad);
+                    shared.select_groove_pattern(pad);
                     println!("[MK3] Patrón {}", pad + 1);
                     return;
                 }

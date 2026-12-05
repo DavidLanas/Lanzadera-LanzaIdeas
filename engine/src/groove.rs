@@ -17,6 +17,13 @@ use caja_core::pieces::NUM_PIECES;
 use caja_core::schedule::Schedule;
 use caja_core::session::{ParamSnap, Session};
 
+use lanzadera_core::arrangement::{AutomationPoint, Curve};
+use lanzadera_core::groove::{
+    GrooveCell, GrooveEvent, GroovePattern, GroovePatternBank, GroovePatternParams, PatternBlock,
+    PatternId, PatternOrigin, PatternSequenceClip, GROOVE_STEPS_PER_BAR,
+};
+use lanzadera_core::{AutomationLane, AutomationMode, AutomationTarget};
+
 use crate::caja_drums::CajaSchedulerShared;
 
 /// Copia ligera de lo que la GUI necesita en un fotograma.
@@ -41,8 +48,33 @@ pub struct GrooveSnapshot {
     pub message: String,
 }
 
+/// Groove-arm recording output. UI/control thread only; RT still consumes `CajaSchedulerShared`.
+#[derive(Clone, Debug)]
+pub struct GrooveRecording {
+    pub clip: PatternSequenceClip,
+    pub bank: GroovePatternBank,
+}
+
+/// Internal recording state. `PatternId` is stable and independent of Caja slot index.
+#[derive(Clone, Debug)]
+struct GrooveRecordingState {
+    /// `Groove` track and scene that own the clip being recorded.
+    clip_target: (usize, usize),
+    length_ticks: u64,
+    start_tick: u64,
+    current_tick: u64,
+    active_pattern_id: PatternId,
+    caja_pattern_ids: Vec<PatternId>,
+    blocks: Vec<PatternBlock>,
+    events: Vec<GrooveEvent>,
+    automation: Vec<AutomationLane>,
+    bank: GroovePatternBank,
+}
+
 pub struct GrooveModel {
     session: Mutex<Session>,
+    /// `Some` while the special `Groove` track is armed and recording.
+    recording: Mutex<Option<GrooveRecordingState>>,
     /// Contador de revisiones: la GUI lo compara para saber si refrescar.
     rev: AtomicU64,
     /// Destino de cada patrón recalculado.
@@ -72,6 +104,7 @@ impl GrooveModel {
 
         let m = GrooveModel {
             session: Mutex::new(session),
+            recording: Mutex::new(None),
             rev: AtomicU64::new(1),
             sched,
         };
@@ -87,11 +120,147 @@ impl GrooveModel {
 
     /// Recalcula el Schedule desde la sesión y lo publica. Sube la revisión.
     fn publish(&self, s: &Session) {
+        self.record_caja_change(s);
         let (loop_ticks, hits) = s.hits();
         let mut sch = Schedule::default();
         sch.fill(loop_ticks, &hits);
         self.sched.set_schedule(sch);
         self.rev.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Start `Groove`-arm recording using the existing `Clip` length and the
+    /// global bank. Existing `PatternId`s mapped to a `Caja` slot are reused, so
+    /// every clip referencing that pattern keeps sharing edits and renames.
+    pub fn start_recording(
+        &self,
+        track: usize,
+        scene: usize,
+        length_ticks: u64,
+        start_tick: u64,
+        mut bank: GroovePatternBank,
+    ) {
+        let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        // Build/reuse the global `GroovePatternBank`; `PatternId` is not Caja's slot index.
+        sync_bank(&session, &mut bank);
+        let caja_pattern_ids: Vec<PatternId> = (0..session.rack.entries.len())
+            .map(|slot| bank.caja_slots.get(slot).copied().unwrap_or(0))
+            .collect();
+        let active_pattern_id = caja_pattern_ids.get(session.rack.active).copied().unwrap_or(0);
+        let mut rec = GrooveRecordingState {
+            clip_target: (track, scene),
+            length_ticks: length_ticks.max(1),
+            start_tick,
+            current_tick: start_tick,
+            active_pattern_id,
+            caja_pattern_ids,
+            blocks: Vec::new(),
+            events: Vec::new(),
+            automation: Vec::new(),
+            bank,
+        };
+        sync_caja_pattern(&session, &mut rec);
+        rec.blocks.push(PatternBlock { pattern_id: active_pattern_id, start_tick: 0, length_ticks: rec.length_ticks,
+            repeats: 1, transpose: 0, muted: false, content_offset_tick: 0 });
+        stamp_block_offsets(&mut rec);
+        *self.recording.lock().unwrap_or_else(|e| e.into_inner()) = Some(rec);
+    }
+
+    /// `(track, scene)` of the clip currently being recorded, if any.
+    pub fn recording_target(&self) -> Option<(usize, usize)> {
+        self.recording
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|r| r.clip_target)
+    }
+
+    /// Mirror the current `Caja` rack into the global bank. Reuses the
+    /// `PatternId` mapped to each slot, so every clip/block that references a
+    /// pattern sees later edits (shared pattern, FL-style).
+    pub fn sync_bank(&self, bank: &mut GroovePatternBank) {
+        let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        sync_bank(&session, bank);
+    }
+
+    pub fn set_recording_tick(&self, tick: u64) {
+        if let Some(rec) = self.recording.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { rec.current_tick = tick; }
+    }
+
+    pub fn is_recording(&self) -> bool { self.recording.lock().unwrap_or_else(|e| e.into_inner()).is_some() }
+
+    /// Record Groove FX inside `PatternSequenceClip.automation` (local clip ticks).
+    pub fn record_fx(&self, target: AutomationTarget, value: f32, tick: u64) {
+        let mut guard = self.recording.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(rec) = guard.as_mut() else { return; };
+        let local = tick.saturating_sub(rec.start_tick).min(rec.length_ticks);
+        let point = AutomationPoint { tick: local, value: value.clamp(0.0, 1.0), curve: Curve::Linear };
+        if let Some(lane) = rec.automation.iter_mut().find(|l| l.target == target) {
+            lane.mode = AutomationMode::Write;
+            lane.points.retain(|p| p.tick != local);
+            lane.points.push(point);
+            lane.points.sort_by_key(|p| p.tick);
+        } else {
+            rec.automation.push(AutomationLane { target, mode: AutomationMode::Write, points: vec![point], visible: true, height: 40.0, touching: false, latch_active: false });
+        }
+    }
+
+    pub fn record_event(&self, event: GrooveEvent) {
+        if let Some(rec) = self.recording.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { rec.events.push(event); }
+    }
+
+    pub fn stop_recording(&self) -> Option<GrooveRecording> {
+        let mut rec = self.recording.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let length = rec.length_ticks;
+        if rec.blocks.is_empty() {
+            rec.blocks.push(PatternBlock { pattern_id: rec.active_pattern_id, start_tick: 0, length_ticks: length,
+                repeats: 1, transpose: 0, muted: false, content_offset_tick: 0 });
+        }
+        stamp_block_offsets(&mut rec);
+        let blocks = rec.blocks;
+        let clip = PatternSequenceClip { id: 0, name: "Recorded Groove".into(), color: [240,170,60], length_ticks: length,
+            loop_: true, content_offset_tick: 0, blocks, events: rec.events, automation: rec.automation,
+            origin: PatternOrigin::Recorded, source_origin: Some("Caja".into()) };
+        Some(GrooveRecording { clip, bank: rec.bank })
+    }
+
+    fn record_caja_change(&self, s: &Session) {
+        let Some(mut rec_guard) = self.recording.lock().ok() else { return; };
+        let Some(rec) = rec_guard.as_mut() else { return; };
+        let prev = rec.active_pattern_id;
+        let active = s.rack.active.min(s.rack.entries.len().saturating_sub(1));
+        let next = rec.caja_pattern_ids.get(active).copied().unwrap_or(prev);
+        let local_tick = rec.current_tick.saturating_sub(rec.start_tick).min(rec.length_ticks);
+        // Content edits must not create block boundaries; only an actual pattern
+        // switch closes the current block and opens a new one.
+        if next != prev {
+            let last_start = rec.blocks.last().map(|b| b.start_tick).unwrap_or(0);
+            rec.events.push(GrooveEvent::PatternBoundary { pattern_id: next, at_tick: local_tick });
+            if local_tick <= last_start {
+                // Cambio durante la cuenta atrás (antes de que abra la puerta de
+                // captura) o dos cambios en el mismo tick: el bloque inicial
+                // arranca ya con el patrón nuevo, sin crear uno de longitud cero.
+                if let Some(last) = rec.blocks.last_mut() {
+                    last.pattern_id = next;
+                }
+                rec.active_pattern_id = next;
+            } else {
+                if let Some(last) = rec.blocks.last_mut() {
+                    let end = local_tick.min(rec.length_ticks);
+                    last.length_ticks = end.saturating_sub(last.start_tick).max(1);
+                }
+                rec.active_pattern_id = next;
+                if local_tick < rec.length_ticks {
+                    rec.blocks.push(PatternBlock { pattern_id: next, start_tick: local_tick, length_ticks: rec.length_ticks - local_tick,
+                        repeats: 1, transpose: 0, muted: false, content_offset_tick: 0 });
+                }
+            }
+        }
+        sync_caja_pattern(s, rec);
+        // Cada bloque guarda su fase real dentro del patrón (posición absoluta
+        // del cambio módulo la longitud del patrón). Así el directo y el clip
+        // reproducido caen en el mismo punto del grid aunque el cambio no
+        // estuviera alineado con el inicio del patrón.
+        stamp_block_offsets(rec);
     }
 
     fn publish_locked(&self) {
@@ -246,6 +415,25 @@ impl GrooveModel {
     pub fn select_pattern(&self, idx: usize) {
         let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
         let _ = s.select_pattern(idx.min(31));
+        // `publish` → `record_caja_change` captures the block boundary exactly
+        // once when the active rack slot changes.
+        self.publish(&s);
+    }
+
+    /// Edita una celda de un `Caja` rack slot concreto y republica. Usado por
+    /// el piano roll de clips Groove para mantener el patrón compartido
+    /// (`PatternId`) en sincronía con la vista step/rack global. No es RT.
+    pub fn edit_caja_cell(&self, slot: usize, pad: usize, step: usize, vel: u8, ghost: bool) {
+        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        let slots = s.rack.entries.len();
+        if slot >= slots { return; }
+        let entry = &mut s.rack.entries[slot];
+        let max_steps = entry.pattern.cell.len().min(usize::MAX);
+        let _ = max_steps;
+        if pad >= entry.pattern.cell.len() { return; }
+        if step >= entry.pattern.cell[pad].len() { return; }
+        entry.pattern.cell[pad][step].vel = vel;
+        entry.pattern.cell[pad][step].ghost = ghost;
         self.publish(&s);
     }
 
@@ -288,5 +476,108 @@ impl GrooveSnapshot {
     fn with_genre_index(mut self, _gi: usize) -> Self {
         self.p.genre = self.p.genre.max(0);
         self
+    }
+}
+
+
+fn sync_bank(s: &Session, bank: &mut GroovePatternBank) {
+    bank.adopt_legacy_order();
+    for (slot, entry) in s.rack.entries.iter().enumerate() {
+        let name = if entry.name.is_empty() {
+            format!("Pattern {}", slot + 1)
+        } else {
+            entry.name.clone()
+        };
+        let id = bank.pattern_for_caja_slot(slot, name);
+        sync_caja_entry(entry, s, id, bank);
+    }
+}
+
+fn sync_caja_pattern(s: &Session, rec: &mut GrooveRecordingState) {
+    let active = s.rack.active.min(s.rack.entries.len().saturating_sub(1));
+    let id = rec.caja_pattern_ids.get(active).copied().unwrap_or(rec.active_pattern_id);
+    rec.active_pattern_id = id;
+    if let Some(entry) = s.rack.entries.get(active) { sync_caja_entry(entry, s, id, &mut rec.bank); }
+}
+
+/// Fija `content_offset_tick` de cada bloque a su fase real dentro del patrón:
+/// la posición absoluta (origen de captura + inicio local) módulo la longitud
+/// del patrón. Es la misma fase que tenía el Groove Machine global al grabar,
+/// porque el scheduler Caja interpreta los golpes contra la posición absoluta.
+fn stamp_block_offsets(rec: &mut GrooveRecordingState) {
+    for block in rec.blocks.iter_mut() {
+        let abs = rec.start_tick.saturating_add(block.start_tick);
+        let pat_len = rec
+            .bank
+            .patterns
+            .iter()
+            .find(|p| p.id == block.pattern_id)
+            .map(|p| p.length_ticks())
+            .unwrap_or(1)
+            .max(1);
+        block.content_offset_tick = abs % pat_len;
+    }
+}
+
+fn sync_caja_entry(entry: &caja_core::pattern_rack::PatternEntry, _s: &Session, id: PatternId, bank: &mut GroovePatternBank) {
+    let p = &entry.pattern;
+    let params = entry.params;
+    let name = if entry.name.is_empty() { format!("Pattern {}", id) } else { entry.name.clone() };
+    let mut cells = vec![GrooveCell::default(); 25 * GROOVE_STEPS_PER_BAR * lanzadera_core::groove::GROOVE_MAX_BARS];
+    let steps = p.steps().min(lanzadera_core::groove::GROOVE_MAX_BARS * GROOVE_STEPS_PER_BAR);
+    for pad in 0..25 {
+        for step in 0..steps {
+            let c = p.cell[pad][step];
+            cells[pad * GROOVE_STEPS_PER_BAR * lanzadera_core::groove::GROOVE_MAX_BARS + step] = GrooveCell { vel: c.vel, ghost: c.ghost };
+        }
+    }
+    let pattern = GroovePattern { id, name, color: [240,170,60], bars: p.bars.clamp(1, lanzadera_core::groove::GROOVE_MAX_BARS),
+        cell: cells, params: GroovePatternParams { genre: params.genre, bars_idx: params.bars_idx, swing: params.swing,
+            human: params.human, density: params.density, seed: params.seed, accent: params.accent }, automation: Vec::new() };
+    if let Some(existing) = bank.patterns.iter_mut().find(|p| p.id == id) {
+        let automation = existing.automation.clone(); *existing = pattern; existing.automation = automation;
+    } else { bank.patterns.push(pattern); }
+    bank.next_id = bank.patterns.iter().map(|p| p.id).max().unwrap_or(0).saturating_add(1);
+}
+
+#[cfg(test)]
+mod gm6_recording_tests {
+    use super::*;
+
+    #[test]
+    fn groove_arm_capture_pattern_variations_and_fx() {
+        let sched = Arc::new(CajaSchedulerShared::default());
+        let gm = GrooveModel::new(sched);
+        gm.start_recording(0, 0, 8 * lanzadera_core::TICKS_PER_BAR, 0, GroovePatternBank::default());
+        assert_eq!(gm.recording_target(), Some((0, 0)));
+        gm.set_recording_tick(4 * lanzadera_core::TICKS_PER_BAR);
+        gm.select_pattern(2); // `Pattern 3`, Caja slot 2 but `PatternId` != slot index
+        gm.record_fx(AutomationTarget::GrooveFxPitch, 0.75, 4 * lanzadera_core::TICKS_PER_BAR);
+        let rec = gm.stop_recording().unwrap();
+        assert_eq!(rec.clip.origin, PatternOrigin::Recorded);
+        assert_eq!(rec.clip.length_ticks, 8 * lanzadera_core::TICKS_PER_BAR);
+        assert!(rec.clip.blocks.len() >= 2, "Pattern 1 + Pattern 3 blocks: {:?}", rec.clip.blocks);
+        assert!(rec.clip.blocks.iter().any(|b| b.start_tick == 4 * lanzadera_core::TICKS_PER_BAR));
+        assert!(rec.clip.events.iter().any(|e| matches!(e, GrooveEvent::PatternBoundary { at_tick, .. } if *at_tick == 4 * lanzadera_core::TICKS_PER_BAR)));
+        assert!(rec.clip.automation.iter().any(|l| l.target == AutomationTarget::GrooveFxPitch && l.points[0].value == 0.75));
+        assert!(rec.bank.patterns.iter().any(|p| p.name == "Pattern 3"));
+        let selected = rec.clip.blocks.iter().map(|b| b.pattern_id).collect::<Vec<_>>();
+        assert!(selected.windows(2).any(|w| w[0] != w[1]), "pattern variation recorded: {selected:?}");
+        assert!(!rec.bank.patterns.iter().any(|p| p.id == 2 && p.name == "Pattern 3"), "PatternId is not Caja slot index");
+    }
+
+    #[test]
+    fn recording_reuses_global_pattern_ids() {
+        let sched = Arc::new(CajaSchedulerShared::default());
+        let gm = GrooveModel::new(sched);
+        gm.start_recording(0, 0, 4 * lanzadera_core::TICKS_PER_BAR, 0, GroovePatternBank::default());
+        let first = gm.stop_recording().unwrap();
+        let count = first.bank.patterns.len();
+        // A second take on the same project must share the bank, not duplicate it.
+        gm.start_recording(0, 1, 4 * lanzadera_core::TICKS_PER_BAR, 0, first.bank.clone());
+        let second = gm.stop_recording().unwrap();
+        assert_eq!(second.bank.patterns.len(), count, "no pattern duplication across takes");
+        let ids = |c: &PatternSequenceClip| c.blocks.iter().map(|b| b.pattern_id).collect::<Vec<_>>();
+        assert_eq!(ids(&first.clip), ids(&second.clip), "same global PatternId per Caja slot");
     }
 }

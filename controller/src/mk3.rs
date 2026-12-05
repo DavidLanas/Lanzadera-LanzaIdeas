@@ -250,7 +250,7 @@ impl Mk3Bridge {
             CC_FIXED_VEL if press => self.fixed_vel = !self.fixed_vel,
             CC_LEFT if press => { if self.shift { emit(ControlCmd::MarkerPrev); } else { self.scene_bank = self.scene_bank.saturating_sub(1); emit(ControlCmd::SelectScene { delta: -1 }); } }
             CC_RIGHT if press => { if self.shift { emit(ControlCmd::MarkerNext); } else { self.scene_bank = (self.scene_bank + 1).min(1); emit(ControlCmd::SelectScene { delta: 1 }); } }
-            CC_MASCHINE if press => emit(ControlCmd::ToggleArranger),
+            CC_MASCHINE if press => emit(ControlCmd::ToggleGrooveMachine),
             CC_FOLLOW if press => { if self.shift { emit(ControlCmd::ToggleLoop); } },
             _ => {}
         }

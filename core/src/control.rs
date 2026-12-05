@@ -95,6 +95,8 @@ pub enum ControlCmd {
     // ── M8 Arranger / controladores (additive; mouse + MIDI) ──
     /// Alternar Launcher ↔ Arranger. `app_mode` vive en UI; `shared.view_mode` refleja.
     ToggleArranger,
+    /// MK3 `CC_MASCHINE`: mostrar/ocultar `GrooveMachine`, sin tocar `app_mode`/`view_mode`.
+    ToggleGrooveMachine,
     ToggleLoop,
     MarkerPrev,
     MarkerNext,
@@ -207,6 +209,7 @@ impl ControlCmd {
             ControlCmd::CajaBpm { delta } => (OP_CAJA_BPM, 0, 0, pack_delta(delta), false, false),
             ControlCmd::FillToggle => (OP_FILL, 0, 0, 0, false, false),
             ControlCmd::GrooveToggle => (OP_GROOVE, 0, 0, 0, false, false),
+            ControlCmd::ToggleGrooveMachine => (OP_GROOVE, 1, 0, 0, false, false),
             ControlCmd::SetSend { track, send, value } => (OP_SET_SEND, track, send, pack_unit(value), track == TRACK_CURSOR, false),
             ControlCmd::LiveNoteOn { track, note, vel } => (OP_LIVE_ON, track, 0,
                 (note as u32 & 0x7F) | ((vel as u32 & 0x7F) << 7), track == TRACK_CURSOR, false),
@@ -297,7 +300,7 @@ impl ControlCmd {
             OP_CAJA_STEP => ControlCmd::CajaStep { piece: a, step: v.min(255) as u8 },
             OP_CAJA_BPM => ControlCmd::CajaBpm { delta: unpack_delta(v) },
             OP_FILL => ControlCmd::FillToggle,
-            OP_GROOVE => ControlCmd::GrooveToggle,
+            OP_GROOVE => match a { 1 => ControlCmd::ToggleGrooveMachine, _ => ControlCmd::GrooveToggle },
             OP_SET_SEND => ControlCmd::SetSend { track, send: b, value: unpack_unit(v) },
             OP_LIVE_ON => ControlCmd::LiveNoteOn { track, note: (v & 0x7F) as u8, vel: ((v >> 7) & 0x7F) as u8 },
             OP_LIVE_OFF => ControlCmd::LiveNoteOff { track, note: (v & 0x7F) as u8 },

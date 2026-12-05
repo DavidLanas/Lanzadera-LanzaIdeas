@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 David Lanas
-use egui::{vec2, Align2, Color32, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
+use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
 use super::theme_tokens as theme;
 use super::session_snapshot::*;
 
@@ -32,6 +32,8 @@ pub struct ClipGridActions {
     /// Puntero sobre la cabecera de pista: el Inspector debe seguir al hover.
     pub hover_track: Option<usize>,
     pub toggle_arm: Option<usize>,
+    /// Groove Machine especial: armar la fila `Groove`, sin `TrackKind::Groove`.
+    pub toggle_arm_groove: bool,
     pub toggle_mute: Option<usize>,
     pub toggle_solo: Option<usize>,
     pub stop_track: Option<usize>,
@@ -49,8 +51,6 @@ pub struct ClipGridActions {
     pub select_groove: bool,
     /// Mover/copiar clip: (src_track, src_scene, dst_track, dst_scene, copy)
     pub move_clip: Option<(usize, usize, usize, usize, bool)>,
-    /// Exportar Groove Machine como MIDI a una escena del clip launch.
-    pub export_groove_to_scene: Option<usize>,
 }
 
 pub fn render_session_matrix(ui: &mut Ui, s: &SessionSnapshot, a: &mut ClipGridActions) {
@@ -93,9 +93,9 @@ pub fn render_session_matrix(ui: &mut Ui, s: &SessionSnapshot, a: &mut ClipGridA
                 }
 
                 if let Some(g) = &s.groove {
-                    groove_track_header(ui, &g.name, header_w, cell_h, a);
+                    groove_track_header(ui, &g.name, header_w, cell_h, g.armed, a);
                     for si in 0..n_scenes {
-                        groove_cell(ui, g.clips.get(si).and_then(|c| c.as_ref()), si, cell_w, cell_h, a);
+                        groove_cell(ui, g.clips.get(si).and_then(|c| c.as_ref()), si, n_tracks - 1, cell_w, cell_h, a);
                     }
                     ui.end_row();
                 }
@@ -181,7 +181,10 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
             bot_lbl, FontId::proportional(13.0), theme::TEXT_COLOR);
 
         let tip = if top_hover { tip_top } else if bot_hover { tip_bot } else { "" };
-        if !tip.is_empty() { resp.clone().on_hover_text(tip); }
+        if !tip.is_empty() {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), tip.to_string()));
+            resp.clone().on_hover_text(tip);
+        }
         if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let action = if pos.y < mid { top_action } else { bot_action };
@@ -231,8 +234,8 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
         ui.painter().rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(63, 212, 90, 18));
     }
     resp.context_menu(|ui| {
-        if ui.button("🗑 Eliminar escena").clicked() { a.remove_scene = Some(si); ui.close_menu(); }
-        if ui.button("+ Añadir escena").clicked() { a.add_scene = true; ui.close_menu(); }
+        let del = ui.button("🗑 Eliminar escena"); if del.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Eliminar esta escena".to_string())); } if del.clicked() { a.remove_scene = Some(si); ui.close_menu(); }
+        let add = ui.button("+ Añadir escena"); if add.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Añadir una nueva escena".to_string())); } if add.clicked() { a.add_scene = true; ui.close_menu(); }
     });
 }
 
@@ -294,6 +297,14 @@ fn track_header(ui: &mut Ui, t: &TrackSnapshot, track_idx: usize, w: f32, h: f32
         // Al recorrer pistas con el ratón, el Inspector ya muestra los
         // parámetros de esa pista; no hace falta hacer click primero.
         a.hover_track = Some(track_idx);
+        if let Some(pos) = ui.ctx().pointer_hover_pos() {
+            let tip = if arm.contains(pos) { "Armar pista para grabar" }
+                else if mute.contains(pos) { "Silenciar pista (Mute)" }
+                else if solo.contains(pos) { "Solo: escuchar solo esta pista" }
+                else if stop.contains(pos) { "Detener clips de esta pista" }
+                else { "Pista: clic para seleccionar (doble clic renombra)" };
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), tip.to_string()));
+        }
     }
     if resp.clicked() {
         // Cualquier clic izquierdo en la cabecera enfoca la pista (también si
@@ -308,7 +319,7 @@ fn track_header(ui: &mut Ui, t: &TrackSnapshot, track_idx: usize, w: f32, h: f32
     }
 }
 
-fn groove_track_header(ui: &mut Ui, name: &str, w: f32, h: f32, a: &mut ClipGridActions) {
+fn groove_track_header(ui: &mut Ui, name: &str, w: f32, h: f32, armed: bool, a: &mut ClipGridActions) {
     let (outer, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let p = ui.painter();
     let accent = Color32::from_rgb(240, 170, 60);
@@ -335,28 +346,59 @@ fn groove_track_header(ui: &mut Ui, name: &str, w: f32, h: f32, a: &mut ClipGrid
         ui.painter().rect_stroke(outer.shrink(0.5), 2.0,
             Stroke::new(1.2, crate::theme::T.accent_gold));
     }
-    if resp.clicked() { a.select_groove = true; }
+    // ARM button, same recording logic as normal tracks; no layout redesign.
+    let arm = Rect::from_min_size(Pos2::new(outer.left() + 10.0, outer.bottom() - 22.0), Vec2::new(22.0, 18.0));
+    p.rect_filled(arm, 3.0, if armed { Color32::from_rgb(232, 92, 92) } else { Color32::from_rgb(52, 56, 66) });
+    p.rect_stroke(arm, 3.0, Stroke::new(1.0, theme::GRID_LINE));
+    p.text(arm.center(), Align2::CENTER_CENTER, "●", FontId::proportional(10.0), theme::TEXT_COLOR);
+    if resp.clicked() {
+        a.select_groove = true;
+        if let Some(pos) = resp.interact_pointer_pos() {
+            if arm.contains(pos) { a.toggle_arm_groove = true; }
+        }
+    }
 }
 
-fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, w: f32, h: f32, a: &mut ClipGridActions) {
+fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, track_idx: usize, w: f32, h: f32, a: &mut ClipGridActions) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let bg = if c.is_some() { Color32::from_rgb(58, 46, 28) } else { Color32::from_rgb(24, 26, 31) };
+    let state = c.map(|x| x.state).unwrap_or(ClipStateView::Empty);
+    // Groove slots keep their amber identity but follow the same Clip Launch
+    // states: el clip grabado se ve sonando/grabando igual que en una pista normal.
+    let bg = match state {
+        ClipStateView::Playing => Color32::from_rgb(52, 84, 54),
+        ClipStateView::Triggered | ClipStateView::RecQueued => Color32::from_rgb(92, 68, 32),
+        ClipStateView::Recording | ClipStateView::Overdubbing => Color32::from_rgb(102, 44, 38),
+        _ if c.is_some() => Color32::from_rgb(58, 46, 28),
+        _ => Color32::from_rgb(24, 26, 31),
+    };
     ui.painter().rect_filled(rect, 4.0, theme::CLIP_BORDER);
     ui.painter().rect_filled(rect.shrink(1.0), 4.0, bg);
-    let label = c.map(|x| x.name.as_str()).unwrap_or("Exportar MIDI");
+    let label = c.map(|x| x.name.as_str()).unwrap_or("—");
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label,
         FontId::proportional(theme::FONT_SMALL), theme::TEXT_COLOR);
+    if let Some(x) = c {
+        // Longitud real del `PatternSequenceClip` (patrones + FX), no el `loop_bars` heredado.
+        let bars = x.loop_bars.max(1);
+        ui.painter().text(
+            pos2(rect.max.x - 4.0, rect.max.y - 3.0),
+            Align2::RIGHT_BOTTOM,
+            format!("{bars}c"),
+            FontId::proportional(8.0),
+            theme::BADGE_TEXT,
+        );
+    }
     if resp.hovered() {
         ui.painter().rect_filled(rect.shrink(0.5), 4.0, Color32::from_rgba_unmultiplied(240, 170, 60, 28));
     }
-    resp.context_menu(|ui| {
-        if ui.button("Exportar Groove a esta escena").clicked() {
-            a.export_groove_to_scene = Some(si);
-            ui.close_menu();
+    // Groove slots use exactly Clip Launch; no `Exportar MIDI` / no export-on-double-click.
+    if resp.clicked() {
+        a.select_clip = Some((track_idx, si));
+        if c.is_none() {
+            // Same armed `Groove` + empty slot logic as normal tracks; `view` starts `Record`.
+            a.create_and_record_clip = Some((track_idx, si));
+        } else {
+            a.toggle_clip = Some((track_idx, si));
         }
-    });
-    if resp.double_clicked() {
-        a.export_groove_to_scene = Some(si);
     }
 }
 

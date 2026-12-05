@@ -18,6 +18,11 @@
 //! El cálculo de posición de teclas negras sigue el estándar de piano físico.
 
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Rect, Rounding, Sense, Stroke};
+use lanzadera_core::groove::{
+    GrooveCell, GrooveNote, GroovePatternBank, PatternSequenceClip, GROOVE_MAX_BARS,
+    GROOVE_STEPS_PER_BAR, GROOVE_TICKS_PER_STEP,
+};
+use lanzadera_core::track::is_groove_track;
 use lanzadera_core::{control::ControlCmd, MidiNote, TICKS_PER_BAR};
 use lanzadera_engine::shared::SessionShared;
 use crate::theme::T;
@@ -30,6 +35,7 @@ const KEY_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", 
 const KEY_W: f32 = 48.0;
 const VISIBLE_ROWS: u8 = 24;
 const LABEL_ZOOM_THRESHOLD: f32 = 0.18;
+
 
 fn is_black(k: u8) -> bool { matches!(k % 12, 1|3|6|8|10) }
 fn key_name(k: u8) -> String { format!("{}{}", KEY_NAMES[(k%12) as usize], (k as i32/12)-1) }
@@ -95,6 +101,7 @@ pub struct PianoRoll {
     audition_note: Option<(usize, u8)>, // (track, note)
     time_drag: Option<(f32, f32)>,
     time_selection: Option<(u32, u32)>,
+    groove_drag: Option<(u64, usize, usize, i32, bool)>, // (pattern_id, pad, step, start_vel, was_on)
 }
 
 impl Default for PianoRoll {
@@ -106,7 +113,7 @@ impl Default for PianoRoll {
             focus_notes_on_open: false, note_clipboard: Vec::new(),
             window_pos: None, window_size: None, audition: false, note_color: NoteColorMode::Clip, note_lane: NoteLane::Velocity,
             quant_amount: 1.0, quant_end_amount: 0.0, humanize_amt: 0.25, humanize_vel: 0.0, quick_chance: 1.0, quick_occurrence: 0, quick_channel: 0, pending_loop_bars: None,
-            audition_note: None, time_drag: None, time_selection: None }
+            audition_note: None, time_drag: None, time_selection: None, groove_drag: None }
     }
 }
 
@@ -127,6 +134,15 @@ impl PianoRoll {
         let clip = shared.state.lock().unwrap().tracks.get(t)
             .and_then(|tr| tr.clips.get(s)).cloned().flatten();
         let Some(clip) = clip else { self.open = false; return };
+
+        // Groove clip (`PatternSequenceClip`): mismo piano roll, notas generadas
+        // desde el banco global con color por patrón y edición sobre patrones
+        // compartidos. No toca `midi_notes`. Solo pista `Groove`.
+        let is_groove = shared.state.lock().unwrap_or_else(|e| e.into_inner()).tracks.get(t).map(is_groove_track).unwrap_or(false);
+        if is_groove && clip.groove_sequence.is_some() {
+            self.show_groove(ctx, shared, &clip, t, s);
+            return;
+        }
 
         let mut notes = clip.midi_notes.clone();
         let loop_ticks = clip.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32;
@@ -228,6 +244,222 @@ impl PianoRoll {
             });
             shared.sync_midi(t, s);
         }
+    }
+
+    /// Piano roll para clips Groove (`PatternSequenceClip`). Reutiliza esta
+    /// ventana; no crea editor nuevo. Notas generadas desde el banco global
+    /// con color por patrón; editar togglea celdas del patrón compartido.
+    fn show_groove(&mut self, ctx: &egui::Context, shared: &SessionShared, clip: &lanzadera_core::Clip, t: usize, s: usize) {
+        let (seq, bank) = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let seq = clip.groove_sequence.clone().unwrap_or_default();
+            (seq, st.groove_pattern_bank.clone())
+        };
+        let notes = seq.to_groove_notes(&bank, 36);
+        let mut open = self.open;
+        let mut win = egui::Window::new("Piano Roll · Groove clip")
+            .open(&mut open).resizable(true).collapsible(false)
+            .default_size(self.window_size.unwrap_or(egui::vec2(1000.0, 380.0)))
+            .min_size(egui::vec2(560.0, 240.0));
+        if let Some(pos) = self.window_pos { win = win.default_pos(pos); }
+        let resp = win.show(ctx, |ui| self.show_groove_body(ui, shared, t, s, &seq, &bank, &notes));
+        if let Some(r) = &resp { self.window_pos = Some(r.response.rect.left_top()); self.window_size = Some(r.response.rect.size()); }
+        self.open = open;
+    }
+
+    fn show_groove_body(
+        &mut self, ui: &mut egui::Ui, shared: &SessionShared, t: usize, s: usize,
+        seq: &PatternSequenceClip, bank: &GroovePatternBank, notes: &[GrooveNote],
+    ) {
+        const PADS: usize = 25;
+        const ROW_H: f32 = 14.0;
+        const STEP_W: f32 = 15.0;
+        const KEY_W: f32 = 64.0;
+        const RULER_H: f32 = 22.0;
+        const BLOCKS_H: f32 = 26.0;
+        let step_ticks = GROOVE_TICKS_PER_STEP as u32;
+        let clip_len = seq.length_ticks_total().min(u32::MAX as u64) as u32;
+        let total_steps = (clip_len / step_ticks).max(1) as usize;
+        let bar_ticks = (TICKS_PER_BAR as u32).max(step_ticks);
+
+        // ── Toolbar ───────────────────────────────────────────────────
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(format!("{} · Groove · mini-arrange", seq.name)).strong().color(T.accent_gold));
+            ui.separator();
+            ui.label(egui::RichText::new("Clic vacío = añadir paso · clic nota = quitar · patrón compartido (editar afecta a todos los clips)").small().color(T.text_dim));
+            ui.separator();
+            // Banco de patrones: color + nombre + uso.
+            let mut used: Vec<u64> = notes.iter().map(|n| n.pattern_id).collect();
+            used.extend(seq.blocks.iter().map(|b| b.pattern_id));
+            used.sort_unstable(); used.dedup();
+            for id in &used {
+                if let Some(p) = bank.pattern(*id) {
+                    let c = Color32::from_rgb(p.color[0], p.color[1], p.color[2]);
+                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, c);
+                    ui.label(egui::RichText::new(&p.name).small());
+                }
+            }
+            ui.separator();
+            if ui.small_button("Hacer único (clip)").on_hover_text("Clona los patrones usados y re-enlaza solo este clip").clicked() {
+                make_unique_clip(shared, t, s);
+            }
+            if ui.small_button("Hacer único (bloques)").on_hover_text("Clona el patrón de cada bloque y re-enlaza").clicked() {
+                make_unique_blocks(shared, t, s);
+            }
+            ui.separator();
+            if ui.small_button("Cuantizar compás").on_hover_text("Ajusta inicio/largo de bloques al compás (mantiene la fluidez musical)").clicked() {
+                quantize_groove_blocks_to_bar(shared, t, s);
+            }
+            if ui.small_button("Cuantizar pasos").on_hover_text("Re-escribe el patrón usado alineando sus pasos a la rejilla").clicked() {
+                quantize_groove_patterns_steps(shared, t, s);
+            }
+        });
+        ui.separator();
+
+        let w = total_steps as f32 * STEP_W;
+        let h = PADS as f32 * ROW_H;
+        let blocks_h = BLOCKS_H + RULER_H;
+
+        egui::ScrollArea::horizontal().id_source(("groove_roll_scroll", t, s)).show(ui, |ui| {
+            ui.vertical(|ui| {
+                // ── Fila de bloques de patrón ─────────────────────────
+                let (blocks_rect, _) = ui.allocate_exact_size(vec2(KEY_W + w, blocks_h), Sense::hover());
+                let grid_left = blocks_rect.left() + KEY_W;
+                let grid_top = blocks_rect.top();
+                // regla de compases
+                for bar in 0..=(clip_len / bar_ticks) {
+                    let x = grid_left + (bar * bar_ticks) as f32 / step_ticks as f32 * STEP_W;
+                    let p = ui.painter();
+                    p.line_segment([pos2(x, grid_top + BLOCKS_H), pos2(x, grid_top + blocks_h)], Stroke::new(1.0, T.strip_border));
+                    p.text(pos2(x + 2.0, grid_top + BLOCKS_H), Align2::LEFT_TOP, format!("{}", bar + 1), FontId::proportional(9.0), T.text_dim);
+                }
+                for (bi, b) in seq.blocks.iter().enumerate() {
+                    let span = b.length_ticks_total().min(u32::MAX as u64) as u32;
+                    let x0 = grid_left + b.start_tick as f32 / step_ticks as f32 * STEP_W;
+                    let x1 = x0 + span as f32 / step_ticks as f32 * STEP_W;
+                    let rect = Rect::from_min_max(pos2(x0, grid_top), pos2(x1.max(x0 + 1.0), grid_top + BLOCKS_H));
+                    let name = bank.pattern(b.pattern_id).map(|p| p.name.clone()).unwrap_or_else(|| format!("#{}", b.pattern_id));
+                    let color = bank.pattern(b.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(T.accent_gold);
+                    let p = ui.painter();
+                    p.rect_filled(rect, 3.0, color.gamma_multiply(if b.muted { 0.18 } else { 0.42 }));
+                    p.rect_stroke(rect, 3.0, Stroke::new(1.0, color));
+                    let label = if b.repeats > 1 { format!("{name} ×{}", b.repeats) } else { name };
+                    p.text(rect.left_top() + vec2(3.0, 2.0), Align2::LEFT_TOP, label, FontId::proportional(10.0), T.text_bright);
+                    p.text(rect.left_top() + vec2(3.0, 13.0), Align2::LEFT_TOP, format!("bloque {}", bi + 1), FontId::proportional(8.0), T.text_dim);
+                    // repeticiones internas
+                    if let Some(pat) = bank.pattern(b.pattern_id) {
+                        let pat_steps = pat.steps().max(1);
+                        let total = (span / step_ticks).max(1) as usize;
+                        let reps = total.div_ceil(pat_steps);
+                        for r in 1..reps {
+                            let xr = x0 + (r * pat_steps) as f32 * STEP_W;
+                            if xr < x1 { ui.painter().line_segment([pos2(xr, rect.top()), pos2(xr, rect.bottom())], Stroke::new(1.0, color.gamma_multiply(0.6))); }
+                        }
+                    }
+                }
+
+                // ── Grid ──────────────────────────────────────────────
+                let (grid, resp) = ui.allocate_exact_size(vec2(KEY_W + w, h), Sense::click_and_drag());
+                let left = grid.left() + KEY_W;
+                let top = grid.top();
+                let painter = ui.painter().clone();
+                // columnas
+                for stp in 0..=total_steps {
+                    let x = left + stp as f32 * STEP_W;
+                    let bar = (stp % GROOVE_STEPS_PER_BAR) == 0;
+                    let big = ((stp * step_ticks as usize) % bar_ticks as usize) == 0;
+                    let col = if big { T.strip_border } else { T.strip_border };
+                    painter.line_segment([pos2(x, top), pos2(x, top + h)], Stroke::new(if bar { 1.2 } else { 0.5 }, col));
+                }
+                // filas + etiquetas pad
+                for pad in 0..PADS {
+                    let y = top + pad as f32 * ROW_H;
+                    painter.line_segment([pos2(left, y), pos2(left + w, y)], Stroke::new(0.5, T.strip_border));
+                    painter.rect_filled(Rect::from_min_size(pos2(grid.left(), y), vec2(KEY_W - 2.0, ROW_H)), 0.0, if pad % 2 == 0 { T.bg } else { T.panel });
+                    painter.text(pos2(grid.left() + 4.0, y + ROW_H * 0.5), Align2::LEFT_CENTER, pad_name(pad), FontId::proportional(9.0), T.text_dim);
+                }
+                painter.line_segment([pos2(left, top + h), pos2(left + w, top + h)], Stroke::new(1.0, T.strip_border));
+                // límites de bloque
+                for b in &seq.blocks {
+                    let x = left + b.start_tick as f32 / step_ticks as f32 * STEP_W;
+                    painter.line_segment([pos2(x, top), pos2(x, top + h)], Stroke::new(1.2, T.accent_gold.gamma_multiply(0.5)));
+                }
+                // notas coloreadas por patrón (ghost = más tenue)
+                for n in notes {
+                    let pad = n.pad as usize;
+                    if pad >= PADS { continue; }
+                    let x = left + n.midi.tick_start as f32 / step_ticks as f32 * STEP_W;
+                    let rect = Rect::from_min_size(pos2(x + 1.0, top + pad as f32 * ROW_H + 1.0), vec2(STEP_W - 2.0, ROW_H - 2.0));
+                    let color = bank.pattern(n.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(T.accent_gold);
+                    let v = 0.45 + 0.55 * (n.midi.vel as f32 / 127.0);
+                    let is_ghost = n.midi.vel <= 40; // heurística visual (vel baja)
+                    let alpha = if is_ghost { 90u8 } else { 255u8 };
+                    let col = Color32::from_rgba_unmultiplied((color.r() as f32 * v) as u8, (color.g() as f32 * v) as u8, (color.b() as f32 * v) as u8, alpha);
+                    painter.rect_filled(rect, 2.0, col);
+                    painter.rect_stroke(rect, 2.0, Stroke::new(0.5, Color32::from_rgba_unmultiplied(0,0,0,70)));
+                    if is_ghost {
+                        painter.text(rect.center(), Align2::CENTER_CENTER, "g", FontId::proportional(8.0), T.text_dim);
+                    }
+                }
+
+                // ── Edición (misma lógica que celdas Groove): click ciclo, secundario ghost, arrastre vertical = vel ──
+                let resolve_cell = |pos: egui::Pos2| -> Option<(u64, usize, usize, bool, u8)> {
+                    let gx = pos.x - left; let gy = pos.y - top;
+                    if gx < 0.0 || gy < 0.0 || gx >= w || gy >= h { return None; }
+                    let pad = ((gy / ROW_H) as usize).min(PADS - 1);
+                    let abs_step = (gx / STEP_W) as u64;
+                    let tick = abs_step * step_ticks as u64;
+                    // hit en nota renderizada
+                    if let Some(n) = notes.iter().find(|n| {
+                        let nx = left + n.midi.tick_start as f32 / step_ticks as f32 * STEP_W;
+                        let ny = top + n.pad as f32 * ROW_H;
+                        pos.x >= nx && pos.x < nx + STEP_W && pos.y >= ny && pos.y < ny + ROW_H
+                    }) {
+                        let cur = bank.pattern(n.pattern_id).map(|p| p.cell_at(n.pad as usize, n.step as usize)).unwrap_or_default();
+                        return Some((n.pattern_id, n.pad as usize, n.step as usize, cur.on(), cur.vel));
+                    }
+                    // celda vacía -> mapear a bloque/patrón
+                    let bi = block_at(seq, tick)?;
+                    let b = &seq.blocks[bi];
+                    if b.muted { return None; }
+                    let pat = bank.pattern(b.pattern_id)?;
+                    let pat_len = pat.length_ticks().max(1);
+                    let repeat = (tick.saturating_sub(b.start_tick)) / pat_len;
+                    let base = b.start_tick + repeat * pat_len;
+                    let step = (((tick.saturating_sub(base)) / GROOVE_TICKS_PER_STEP) % pat.steps() as u64) as usize;
+                    let cur = pat.cell_at(pad, step);
+                    Some((b.pattern_id, pad, step, cur.on(), cur.vel))
+                };
+
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    if let Some((pid, pad, step, on, vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                        self.groove_drag = Some((pid, pad, step, vel as i32, on));
+                    }
+                }
+                if resp.dragged_by(egui::PointerButton::Primary) {
+                    if let (Some(d), Some(pos), Some(o)) = (self.groove_drag, resp.interact_pointer_pos(), ui.input(|i| i.pointer.press_origin())) {
+                        if d.4 { // was_on
+                            set_groove_cell_vel(shared, d.0, d.1, d.2, d.3 + ((o.y - pos.y) * 1.3) as i32);
+                        }
+                    }
+                }
+                if resp.drag_stopped() { self.groove_drag = None; }
+                if resp.clicked_by(egui::PointerButton::Primary) {
+                    if let Some((pid, pad, step, _on, _vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                        cycle_groove_cell(shared, pid, pad, step);
+                    }
+                }
+                if resp.secondary_clicked() {
+                    if let Some((pid, pad, step, _on, _vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                        toggle_groove_ghost(shared, pid, pad, step);
+                    }
+                }
+                if resp.hovered() {
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Groove piano roll: clic ciclo (golpe/suave/ghost/vacío) · clic derecho ghost · arrastrar vertical velocidad".to_string()));
+                }
+            });
+        });
     }
 
     /// M4 piano roll acoplado para `ClipSourceKind::Midi` de arranger. No relanza clip.
@@ -345,19 +577,21 @@ impl PianoRoll {
                     format!("{} · P{} · S{}", clip.name, t+1, s+1))
                     .strong().color(T.accent_gold));
                 ui.separator();
-                if ui.small_button("Copiar").on_hover_text("Copiar notas (Ctrl+C)").clicked() { *toolbar_action = Some(PianoToolbarAction::Copy); }
-                if ui.small_button("Pegar").on_hover_text("Pegar notas (Ctrl+V)").clicked() { *toolbar_action = Some(PianoToolbarAction::Paste); }
-                if ui.small_button("Duplicar").on_hover_text("Duplicar selección (Ctrl+D)").clicked() { *toolbar_action = Some(PianoToolbarAction::Duplicate); }
-                if ui.small_button("Cortar").on_hover_text("Cortar notas (Ctrl+X)").clicked() { *toolbar_action = Some(PianoToolbarAction::Cut); }
+                let b = ui.small_button("Copiar").on_hover_text("Copiar notas (Ctrl+C)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Copiar notas seleccionadas (Ctrl+C)".to_string())); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Copy); }
+                let b = ui.small_button("Pegar").on_hover_text("Pegar notas (Ctrl+V)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Pegar notas (Ctrl+V)".to_string())); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Paste); }
+                let b = ui.small_button("Duplicar").on_hover_text("Duplicar selección (Ctrl+D)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Duplicar selección (Ctrl+D)".to_string())); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Duplicate); }
+                let b = ui.small_button("Cortar").on_hover_text("Cortar notas (Ctrl+X)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Cortar notas (Ctrl+X)".to_string())); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Cut); }
                 ui.separator();
-                for (m, lbl, tip) in [(RollMode::Draw, "✏ D", "Dibujar (D)"),
-                                       (RollMode::Select, "⬚ S", "Seleccionar (S)"),
-                                       (RollMode::Cut, "✂ C", "Cortar (C)"),
-                                       (RollMode::Knife, "🔪 K", "Cuchillo/Dividir (K)")] {
+                for (m, lbl, tip) in [(RollMode::Draw, "✏ D", "Dibujar notas (D)"),
+                                       (RollMode::Select, "⬚ S", "Seleccionar notas (S)"),
+                                       (RollMode::Cut, "✂ C", "Cortar notas (C)"),
+                                       (RollMode::Knife, "🔪 K", "Cuchillo/Dividir notas (K)")] {
                     let active = self.mode == m;
-                    if ui.add(egui::Button::new(egui::RichText::new(lbl).size(11.0)).small()
+                    let r = ui.add(egui::Button::new(egui::RichText::new(lbl).size(11.0)).small()
                         .fill(if active { T.accent.gamma_multiply(0.45) } else { T.panel_raised }))
-                        .on_hover_text(tip).clicked() { self.mode = m; }
+                        .on_hover_text(tip);
+                    if r.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), tip.to_string())); }
+                    if r.clicked() { self.mode = m; }
                 }
                 ui.separator();
                 ui.label(egui::RichText::new("Grid").size(10.0).color(T.text_dim));
@@ -366,7 +600,9 @@ impl PianoRoll {
                     .show_ui(ui, |ui| { for (q, n) in QUANTS { ui.selectable_value(&mut self.quant, q, n); } });
                 ui.add(egui::DragValue::new(&mut self.quant_amount).range(0.0..=1.0).speed(0.01).prefix("Q start ")).on_hover_text("Cantidad de cuantización (inicio)");
                 ui.add(egui::DragValue::new(&mut self.quant_end_amount).range(0.0..=1.0).speed(0.01).prefix("Q end ")).on_hover_text("Cantidad de cuantización (final)");
-                if ui.small_button("Cuantizar").clicked() {
+                let qbtn = ui.small_button("Cuantizar").on_hover_text("Cuantizar notas al grid seleccionado");
+                if qbtn.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Cuantizar notas al grid (inicio/final)".to_string())); }
+                if qbtn.clicked() {
                     let q = self.quant.max(1) as f32;
                     let amt_s = self.quant_amount.clamp(0.0, 1.0);
                     let amt_e = self.quant_end_amount.clamp(0.0, 1.0);
@@ -1069,4 +1305,158 @@ mod tests {
         assert_eq!(n.vel, 90);
         assert!((n.pan + 0.8).abs() < 0.0001);
     }
+}
+
+
+// ── Groove clip piano-roll helpers ───────────────────────────────────────
+fn pad_name(pad: usize) -> String { format!("Pad {}", pad + 1) }
+
+fn block_at(seq: &PatternSequenceClip, tick: u64) -> Option<usize> {
+    seq.blocks.iter().position(|b| tick >= b.start_tick && tick < b.start_tick.saturating_add(b.length_ticks_total()))
+}
+
+
+/// Ciclo como Groove grid: vacío -> golpe(100) -> suave(60) -> ghost(35) -> vacío.
+fn cycle_groove_cell(shared: &SessionShared, pattern_id: u64, pad: usize, step: usize) {
+    if pad >= 25 { return; }
+    let (cur, slot) = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cur = st.groove_pattern_bank.pattern(pattern_id).map(|p| p.cell_at(pad, step)).unwrap_or_default();
+        let slot = st.groove_pattern_bank.caja_slots.iter().position(|&id| id == pattern_id);
+        (cur, slot)
+    };
+    let new_cell = if !cur.on() {
+        GrooveCell { vel: 100, ghost: false }
+    } else if !cur.ghost && cur.vel > 80 {
+        GrooveCell { vel: 60, ghost: false }
+    } else if !cur.ghost {
+        GrooveCell { vel: 35, ghost: true }
+    } else {
+        GrooveCell { vel: 0, ghost: false }
+    };
+    shared.edit(|st| {
+        if let Some(p) = st.groove_pattern_bank.pattern_mut(pattern_id) { p.set_cell(pad, step, new_cell); }
+    });
+    if let Some(slot) = slot {
+        shared.groove.edit_caja_cell(slot, pad, step, new_cell.vel, new_cell.ghost);
+    }
+}
+
+fn toggle_groove_ghost(shared: &SessionShared, pattern_id: u64, pad: usize, step: usize) {
+    if pad >= 25 { return; }
+    let (cur, slot) = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cur = st.groove_pattern_bank.pattern(pattern_id).map(|p| p.cell_at(pad, step)).unwrap_or_default();
+        let slot = st.groove_pattern_bank.caja_slots.iter().position(|&id| id == pattern_id);
+        (cur, slot)
+    };
+    let new_cell = if cur.on() {
+        GrooveCell { vel: cur.vel.max(1), ghost: !cur.ghost }
+    } else {
+        GrooveCell { vel: 35, ghost: true }
+    };
+    shared.edit(|st| {
+        if let Some(p) = st.groove_pattern_bank.pattern_mut(pattern_id) { p.set_cell(pad, step, new_cell); }
+    });
+    if let Some(slot) = slot {
+        shared.groove.edit_caja_cell(slot, pad, step, new_cell.vel, new_cell.ghost);
+    }
+}
+
+fn set_groove_cell_vel(shared: &SessionShared, pattern_id: u64, pad: usize, step: usize, vel: i32) {
+    if pad >= 25 { return; }
+    let (cur, slot) = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cur = st.groove_pattern_bank.pattern(pattern_id).map(|p| p.cell_at(pad, step)).unwrap_or_default();
+        let slot = st.groove_pattern_bank.caja_slots.iter().position(|&id| id == pattern_id);
+        (cur, slot)
+    };
+    if !cur.on() { return; }
+    let new_cell = GrooveCell { vel: (vel.clamp(1, 127)) as u8, ghost: cur.ghost };
+    shared.edit(|st| {
+        if let Some(p) = st.groove_pattern_bank.pattern_mut(pattern_id) { p.set_cell(pad, step, new_cell); }
+    });
+    if let Some(slot) = slot {
+        shared.groove.edit_caja_cell(slot, pad, step, new_cell.vel, new_cell.ghost);
+    }
+}
+
+/// `Hacer único` a nivel de clip: clona cada patrón usado y re-enlaza este clip.
+fn make_unique_clip(shared: &SessionShared, t: usize, s: usize) {
+    shared.edit(|st| {
+        let mut bank = std::mem::take(&mut st.groove_pattern_bank);
+        let mut ids: Vec<u64> = Vec::new();
+        if let Some(seq) = st.tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref()).and_then(|c| c.groove_sequence.as_ref()) {
+            ids = seq.blocks.iter().map(|b| b.pattern_id).collect();
+        }
+        ids.sort_unstable(); ids.dedup();
+        let mut remap: Vec<(u64, u64)> = Vec::new();
+        for id in ids {
+            if let Some(new_id) = bank_duplicate(&mut bank, id) { remap.push((id, new_id)); }
+        }
+        if let Some(seq) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()).and_then(|c| c.groove_sequence.as_mut()) {
+            for b in &mut seq.blocks { if let Some((_, n)) = remap.iter().find(|(o, _)| *o == b.pattern_id) { b.pattern_id = *n; } }
+        }
+        st.groove_pattern_bank = bank;
+    });
+}
+
+/// `Hacer único` a nivel de bloque para todos los bloques del clip.
+fn make_unique_blocks(shared: &SessionShared, t: usize, s: usize) {
+    shared.edit(|st| {
+        let mut bank = std::mem::take(&mut st.groove_pattern_bank);
+        if let Some(seq) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()).and_then(|c| c.groove_sequence.as_mut()) {
+            for bi in 0..seq.blocks.len() {
+                let id = seq.blocks[bi].pattern_id;
+                if let Some(new_id) = bank_duplicate(&mut bank, id) { seq.blocks[bi].pattern_id = new_id; }
+            }
+        }
+        st.groove_pattern_bank = bank;
+    });
+}
+
+fn bank_duplicate(bank: &mut GroovePatternBank, id: u64) -> Option<u64> {
+    let mut p = bank.pattern(id)?.clone();
+    let new_id = bank.next_id.max(1); bank.next_id = new_id.saturating_add(1);
+    p.id = new_id; p.name = format!("{} unique", p.name);
+    bank.patterns.push(p); Some(new_id)
+}
+
+/// Cuantiza inicio y longitud de bloques del clip de Groove al compás.
+fn quantize_groove_blocks_to_bar(shared: &SessionShared, t: usize, s: usize) {
+    let bar = TICKS_PER_BAR as u64;
+    shared.edit(|st| {
+        if let Some(seq) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()).and_then(|c| c.groove_sequence.as_mut()) {
+            for b in &mut seq.blocks {
+                b.start_tick = (b.start_tick / bar) * bar;
+                let len = b.length_ticks_total().max(bar);
+                let qlen = ((len + bar - 1) / bar) * bar;
+                b.length_ticks = qlen;
+                b.repeats = 1;
+            }
+            // Reordenar por inicio y evitar solapes simples.
+            seq.blocks.sort_by_key(|b| b.start_tick);
+            let mut cursor = 0u64;
+            for b in &mut seq.blocks {
+                if b.start_tick < cursor { b.start_tick = cursor; }
+                cursor = b.start_tick.saturating_add(b.length_ticks_total());
+            }
+        }
+    });
+}
+
+/// "Cuantizar pasos": asegura que los patrones usados tengan barras enteras.
+fn quantize_groove_patterns_steps(shared: &SessionShared, t: usize, s: usize) {
+    shared.edit(|st| {
+        let mut ids: Vec<u64> = Vec::new();
+        if let Some(seq) = st.tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref()).and_then(|c| c.groove_sequence.as_ref()) {
+            ids = seq.blocks.iter().map(|b| b.pattern_id).collect();
+        }
+        ids.sort_unstable(); ids.dedup();
+        for id in ids {
+            if let Some(p) = st.groove_pattern_bank.pattern_mut(id) {
+                p.bars = p.bars.clamp(1, GROOVE_MAX_BARS);
+            }
+        }
+    });
 }

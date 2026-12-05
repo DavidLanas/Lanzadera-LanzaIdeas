@@ -29,53 +29,79 @@ pub static KILL_TRACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// Flag de stop global (⏹ Todo). La UI lo pone; el RT lo consume al
 /// detectar la transición playing→stop. Pausa (⏸) NO lo pone, así que
 /// el reloj no se resetea y al volver a Play retoma donde quedó.
-pub static STOP_ALL_REQ: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+pub static STOP_ALL_REQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+use crate::caja_drums::{default_kit_state, CajaEngine, CajaLoader, CajaScheduler, CajaStore};
 use crate::clip_engine::{ClipEngine, ClipEvent};
 use crate::eq::{EqBank, EqParams};
 use crate::midi::{MidiMsg, MidiOut, MidiVoice};
 use crate::rec::RecNote;
 use crate::shared::{SampleData, SessionShared};
 use crate::synth::Synth;
-use crate::caja_drums::{CajaEngine, CajaLoader, CajaScheduler, CajaStore, default_kit_state};
 use caja_core::kit::{PadCfg, PadLive, ALL_LOCK, NUM_PADS};
 
 #[derive(Clone, Copy, Default)]
 struct GmBiquad {
-    b0: f32, b1: f32, b2: f32, a1: f32, a2: f32,
-    z1: f32, z2: f32,
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
 }
 impl GmBiquad {
-    #[inline] fn reset(&mut self) { self.z1 = 0.0; self.z2 = 0.0; }
-    #[inline] fn set_lpf(&mut self, sr: f32, freq: f32, q: f32) {
+    #[inline]
+    fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+    #[inline]
+    fn set_lpf(&mut self, sr: f32, freq: f32, q: f32) {
         let f = freq.clamp(20.0, sr * 0.45);
         let w0 = 2.0 * std::f32::consts::PI * f / sr.max(1.0);
-        let c = w0.cos(); let s = w0.sin();
+        let c = w0.cos();
+        let s = w0.sin();
         let alpha = s / (2.0 * q.max(0.1));
-        let b0 = (1.0 - c) * 0.5; let b1 = 1.0 - c; let b2 = (1.0 - c) * 0.5;
-        let a0 = 1.0 + alpha; let a1 = -2.0 * c; let a2 = 1.0 - alpha;
-        self.b0 = b0 / a0; self.b1 = b1 / a0; self.b2 = b2 / a0;
-        self.a1 = a1 / a0; self.a2 = a2 / a0;
+        let b0 = (1.0 - c) * 0.5;
+        let b1 = 1.0 - c;
+        let b2 = (1.0 - c) * 0.5;
+        let a0 = 1.0 + alpha;
+        let a1 = -2.0 * c;
+        let a2 = 1.0 - alpha;
+        self.b0 = b0 / a0;
+        self.b1 = b1 / a0;
+        self.b2 = b2 / a0;
+        self.a1 = a1 / a0;
+        self.a2 = a2 / a0;
     }
-    #[inline] fn set_hpf(&mut self, sr: f32, freq: f32, q: f32) {
+    #[inline]
+    fn set_hpf(&mut self, sr: f32, freq: f32, q: f32) {
         let f = freq.clamp(20.0, sr * 0.45);
         let w0 = 2.0 * std::f32::consts::PI * f / sr.max(1.0);
-        let c = w0.cos(); let s = w0.sin();
+        let c = w0.cos();
+        let s = w0.sin();
         let alpha = s / (2.0 * q.max(0.1));
-        let b0 = (1.0 + c) * 0.5; let b1 = -(1.0 + c); let b2 = (1.0 + c) * 0.5;
-        let a0 = 1.0 + alpha; let a1 = -2.0 * c; let a2 = 1.0 - alpha;
-        self.b0 = b0 / a0; self.b1 = b1 / a0; self.b2 = b2 / a0;
-        self.a1 = a1 / a0; self.a2 = a2 / a0;
+        let b0 = (1.0 + c) * 0.5;
+        let b1 = -(1.0 + c);
+        let b2 = (1.0 + c) * 0.5;
+        let a0 = 1.0 + alpha;
+        let a1 = -2.0 * c;
+        let a2 = 1.0 - alpha;
+        self.b0 = b0 / a0;
+        self.b1 = b1 / a0;
+        self.b2 = b2 / a0;
+        self.a1 = a1 / a0;
+        self.a2 = a2 / a0;
     }
-    #[inline] fn process(&mut self, x: f32) -> f32 {
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
         let y = self.b0 * x + self.z1;
         self.z1 = self.b1 * x - self.a1 * y + self.z2;
         self.z2 = self.b2 * x - self.a2 * y;
         y
     }
 }
-
 
 /// Tamaño máximo de bloque que procesamos de una vez (los callbacks mayores
 /// se trocean). Los plugins se activan con este max_frames_count.
@@ -88,9 +114,9 @@ use crate::clap_host::{self, Processor};
 #[cfg(feature = "vst3")]
 use crate::vst3_slot;
 #[cfg(feature = "clap")]
-use clack_host::prelude::*;
-#[cfg(feature = "clap")]
 use clack_host::events::io::EventBuffer;
+#[cfg(feature = "clap")]
+use clack_host::prelude::*;
 
 pub struct AudioHandle {
     /// Mantiene vivo el stream; con la feature clap el Drop lo suelta
@@ -116,12 +142,18 @@ pub struct AudioHandle {
     /// Plugins VST3 vivos (pista, plugin compartido con el hilo de audio).
     /// Esta copia del Arc se suelta la ULTIMA (Drop), en el hilo principal.
     #[cfg(feature = "vst3")]
-    vst3_handles: Vec<(usize, std::sync::Arc<std::sync::Mutex<vst3_host::plugin::Plugin>>)>,
+    vst3_handles: Vec<(
+        usize,
+        std::sync::Arc<std::sync::Mutex<vst3_host::plugin::Plugin>>,
+    )>,
     #[cfg(feature = "vst3")]
     vst3_gui: crate::vst3_slot::Vst3Gui,
     /// FX VST3 vivos (se sueltan en el hilo de teardown junto a los demás).
     #[cfg(feature = "vst3")]
-    fx_vst3_handles: Vec<(usize, std::sync::Arc<std::sync::Mutex<vst3_host::plugin::Plugin>>)>,
+    fx_vst3_handles: Vec<(
+        usize,
+        std::sync::Arc<std::sync::Mutex<vst3_host::plugin::Plugin>>,
+    )>,
     /// (pista, ranura 0=instrumento 1=Note FX 2=FX, ruta) de cada plugin cargado: sirve para
     /// saber a qué plugin pertenece el estado que se captura.
     loaded: Vec<(usize, u8, usize, String)>,
@@ -156,18 +188,24 @@ impl AudioHandle {
         {
             for (t, h) in self.vst3_handles.iter() {
                 if let Ok(pl) = h.lock() {
-                    if let Ok(b) = pl.save_state() { got.push((*t, 0, 0, lanzadera_core::b64::encode(&b))); }
+                    if let Ok(b) = pl.save_state() {
+                        got.push((*t, 0, 0, lanzadera_core::b64::encode(&b)));
+                    }
                 }
             }
             for (id, h) in self.fx_vst3_handles.iter() {
                 if let Some((t, kind, i)) = crate::clap_gui::gui_id_slot(*id) {
                     if let Ok(pl) = h.lock() {
-                        if let Ok(b) = pl.save_state() { got.push((t, kind, i, lanzadera_core::b64::encode(&b))); }
+                        if let Ok(b) = pl.save_state() {
+                            got.push((t, kind, i, lanzadera_core::b64::encode(&b)));
+                        }
                     }
                 }
             }
         }
-        if got.is_empty() { return; }
+        if got.is_empty() {
+            return;
+        }
         let loaded = self.loaded.clone();
         shared.edit(|st| {
             for (t, kind, i, b) in got {
@@ -183,16 +221,32 @@ impl AudioHandle {
                         _ => tr.fx_chain.get(i).map(|sl| sl.path.clone()),
                     }
                 };
-                if !loaded.iter().any(|(lt, lk, li, lp)| *lt == t && *lk == kind && *li == i && Some(lp) == cur.as_ref()) { continue; }
+                if !loaded.iter().any(|(lt, lk, li, lp)| {
+                    *lt == t && *lk == kind && *li == i && Some(lp) == cur.as_ref()
+                }) {
+                    continue;
+                }
                 if t == crate::clap_gui::MASTER_BUS {
-                    if let Some(sl) = st.master_fx_chain.get_mut(i) { sl.state = Some(b); }
+                    if let Some(sl) = st.master_fx_chain.get_mut(i) {
+                        sl.state = Some(b);
+                    }
                 } else if t == crate::clap_gui::GROOVE_BUS {
-                    if let Some(sl) = st.groove_fx_chain.get_mut(i) { sl.state = Some(b); }
+                    if let Some(sl) = st.groove_fx_chain.get_mut(i) {
+                        sl.state = Some(b);
+                    }
                 } else if let Some(tr) = st.tracks.get_mut(t) {
                     match kind {
                         0 => tr.plugin_state = Some(b),
-                        1 => { if let Some(sl) = tr.note_fx_chain.get_mut(i) { sl.state = Some(b); } }
-                        _ => { if let Some(sl) = tr.fx_chain.get_mut(i) { sl.state = Some(b); } }
+                        1 => {
+                            if let Some(sl) = tr.note_fx_chain.get_mut(i) {
+                                sl.state = Some(b);
+                            }
+                        }
+                        _ => {
+                            if let Some(sl) = tr.fx_chain.get_mut(i) {
+                                sl.state = Some(b);
+                            }
+                        }
                     }
                 }
             }
@@ -234,10 +288,15 @@ impl AudioHandle {
         #[cfg(feature = "vst3")]
         for id in self.vst3_gui.poll(&self.fx_vst3_handles) {
             crate::clap_gui::set_open(id, false);
-            println!("[gui] FX pista {}: el usuario cerro la ventana VST3", crate::clap_gui::gui_id_track(id) + 1);
+            println!(
+                "[gui] FX pista {}: el usuario cerro la ventana VST3",
+                crate::clap_gui::gui_id_track(id) + 1
+            );
         }
 
-        let Some(t) = crate::clap_gui::take_request() else { return };
+        let Some(t) = crate::clap_gui::take_request() else {
+            return;
+        };
         let title = if t == crate::clap_gui::MASTER_BUS {
             "Lanzadera · Master FX".to_string()
         } else if t == crate::clap_gui::GROOVE_BUS {
@@ -251,7 +310,15 @@ impl AudioHandle {
             match self.vst3_gui.toggle(t, plugin) {
                 Ok(open) => {
                     crate::clap_gui::set_open(t, open);
-                    println!("[gui] pista {}: {}", t + 1, if open { "abierta (VST3)" } else { "cerrada (VST3)" });
+                    println!(
+                        "[gui] pista {}: {}",
+                        t + 1,
+                        if open {
+                            "abierta (VST3)"
+                        } else {
+                            "cerrada (VST3)"
+                        }
+                    );
                 }
                 Err(e) => crate::clap_gui::notify(format!("[gui] pista {}: {}", t + 1, e)),
             }
@@ -264,7 +331,15 @@ impl AudioHandle {
             match self.vst3_gui.toggle(t, plugin) {
                 Ok(open) => {
                     crate::clap_gui::set_open(t, open);
-                    println!("[gui] FX pista {}: {}", pista + 1, if open { "abierta (VST3)" } else { "cerrada (VST3)" });
+                    println!(
+                        "[gui] FX pista {}: {}",
+                        pista + 1,
+                        if open {
+                            "abierta (VST3)"
+                        } else {
+                            "cerrada (VST3)"
+                        }
+                    );
                 }
                 Err(e) => crate::clap_gui::notify(format!("[gui] FX pista {}: {}", pista + 1, e)),
             }
@@ -275,7 +350,11 @@ impl AudioHandle {
             match crate::clap_gui::toggle(inst, t, &title, &mut self.clap_embed) {
                 Ok(()) => {
                     let (_, open) = crate::clap_gui::state(t);
-                    println!("[gui] pista {}: {}", t + 1, if open { "abierta" } else { "cerrada" });
+                    println!(
+                        "[gui] pista {}: {}",
+                        t + 1,
+                        if open { "abierta" } else { "cerrada" }
+                    );
                 }
                 Err(e) => crate::clap_gui::notify(format!("[gui] pista {}: {}", t + 1, e)),
             }
@@ -283,7 +362,11 @@ impl AudioHandle {
         }
         if let Some((_, inst)) = self.fx_instances.iter_mut().find(|(i, _)| *i == t) {
             let pista = crate::clap_gui::gui_id_track(t);
-            let kind = if t >= crate::clap_gui::fx_gui_id(0, 0) { "FX" } else { "Note FX" };
+            let kind = if t >= crate::clap_gui::fx_gui_id(0, 0) {
+                "FX"
+            } else {
+                "Note FX"
+            };
             let ftitle = if kind == "FX" && pista == crate::clap_gui::MASTER_BUS {
                 "Lanzadera · Master FX".to_string()
             } else if kind == "FX" && pista == crate::clap_gui::GROOVE_BUS {
@@ -294,13 +377,23 @@ impl AudioHandle {
             match crate::clap_gui::toggle(inst, t, &ftitle, &mut self.clap_embed) {
                 Ok(()) => {
                     let (_, open) = crate::clap_gui::state(t);
-                    println!("[gui] {} {}: {}", kind, bus_label(pista), if open { "abierta" } else { "cerrada" });
+                    println!(
+                        "[gui] {} {}: {}",
+                        kind,
+                        bus_label(pista),
+                        if open { "abierta" } else { "cerrada" }
+                    );
                 }
-                Err(e) => crate::clap_gui::notify(format!("[gui] {} {}: {}", kind, bus_label(pista), e)),
+                Err(e) => {
+                    crate::clap_gui::notify(format!("[gui] {} {}: {}", kind, bus_label(pista), e))
+                }
             }
             return;
         }
-        crate::clap_gui::notify(format!("[gui] {} no tiene plugin cargado", bus_label(crate::clap_gui::gui_id_track(t))));
+        crate::clap_gui::notify(format!(
+            "[gui] {} no tiene plugin cargado",
+            bus_label(crate::clap_gui::gui_id_track(t))
+        ));
     }
 }
 
@@ -311,11 +404,17 @@ impl Drop for AudioHandle {
         //    plugin debe destruirse mientras la instancia sigue viva.
         crate::clap_gui::close_all(&mut self.instances, &mut self.clap_embed);
         crate::clap_gui::close_all(&mut self.fx_instances, &mut self.clap_embed);
-        for t in 0..crate::clap_gui::MAX_PLUGIN_SLOTS { crate::clap_services::clear_track(t); }
+        for t in 0..crate::clap_gui::MAX_PLUGIN_SLOTS {
+            crate::clap_services::clear_track(t);
+        }
         #[cfg(feature = "vst3")]
         {
-            for (t, _) in self.vst3_handles.iter() { crate::clap_gui::set_open(*t, false); }
-            for (id, _) in self.fx_vst3_handles.iter() { crate::clap_gui::set_open(*id, false); }
+            for (t, _) in self.vst3_handles.iter() {
+                crate::clap_gui::set_open(*t, false);
+            }
+            for (id, _) in self.fx_vst3_handles.iter() {
+                crate::clap_gui::set_open(*id, false);
+            }
         }
         // 1) Soltar el stream dropea el Renderer, que devuelve los procesadores.
         self.stream.take();
@@ -332,8 +431,8 @@ impl Drop for AudioHandle {
             std::thread::Builder::new()
                 .name("vst3-teardown".into())
                 .spawn(move || {
-                    gui.close_all();  // editores primero (la vista antes que el plugin)
-                    drop(handles);    // luego los plugins (teardown wine)
+                    gui.close_all(); // editores primero (la vista antes que el plugin)
+                    drop(handles); // luego los plugins (teardown wine)
                     drop(fx_handles); // y los FX
                 })
                 .ok();
@@ -343,7 +442,9 @@ impl Drop for AudioHandle {
             while let Ok(p) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
                 if let Some((_, inst)) = self.instances.iter_mut().find(|(_, i)| p.matches(i)) {
                     inst.deactivate(p);
-                } else if let Some((_, inst)) = self.fx_instances.iter_mut().find(|(_, i)| p.matches(i)) {
+                } else if let Some((_, inst)) =
+                    self.fx_instances.iter_mut().find(|(_, i)| p.matches(i))
+                {
                     inst.deactivate(p);
                 }
             }
@@ -351,7 +452,10 @@ impl Drop for AudioHandle {
     }
 }
 
-struct TrackVoice { audio: Option<Arc<SampleData>>, midi: Option<MidiVoice> }
+struct TrackVoice {
+    audio: Option<Arc<SampleData>>,
+    midi: Option<MidiVoice>,
+}
 
 /// Nota en vivo pendiente de cerrar en la grabación.
 /// `sustain_held` marca el note-off ocurrido con el pedal pisado: la duración
@@ -369,7 +473,11 @@ struct RecPendingNote {
 fn recorded_duration(overdub: bool, loop_ticks: u32, start: u32, now: u32) -> u32 {
     if overdub {
         let lt = loop_ticks.max(1);
-        if now >= start { now - start } else { lt.saturating_sub(start) + now }
+        if now >= start {
+            now - start
+        } else {
+            lt.saturating_sub(start) + now
+        }
     } else {
         now.saturating_sub(start)
     }
@@ -501,9 +609,13 @@ enum FxInst {
 /// Nombre legible de una pista o de un bus con cadena FX propia.
 #[inline]
 fn bus_label(t: usize) -> String {
-    if t == crate::clap_gui::MASTER_BUS { "Master".into() }
-    else if t == crate::clap_gui::GROOVE_BUS { "Groove".into() }
-    else { format!("pista {}", t + 1) }
+    if t == crate::clap_gui::MASTER_BUS {
+        "Master".into()
+    } else if t == crate::clap_gui::GROOVE_BUS {
+        "Groove".into()
+    } else {
+        format!("pista {}", t + 1)
+    }
 }
 
 #[cfg(feature = "clap")]
@@ -511,15 +623,21 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         if let Some(tx) = &self.retire {
             for slot in self.plugins.iter_mut() {
-                if let Some(p) = slot.take() { let _ = tx.send(p.into_stopped()); }
+                if let Some(p) = slot.take() {
+                    let _ = tx.send(p.into_stopped());
+                }
             }
             for chain in self.note_fx.iter_mut() {
-                for p in chain.drain(..) { let _ = tx.send(p.into_stopped()); }
+                for p in chain.drain(..) {
+                    let _ = tx.send(p.into_stopped());
+                }
             }
             for chain in self.fx_chains.iter_mut() {
                 for fx in chain.drain(..) {
                     match fx {
-                        FxInst::Clap { proc, .. } => { let _ = tx.send(proc.into_stopped()); }
+                        FxInst::Clap { proc, .. } => {
+                            let _ = tx.send(proc.into_stopped());
+                        }
                         #[cfg(feature = "vst3")]
                         FxInst::Vst3 { .. } => {}
                     }
@@ -535,11 +653,21 @@ impl Renderer {
     fn route_tracks(&mut self, audio: &SessionAudio, n: usize, frames: usize) {
         for t in 0..n {
             let ta = &audio.tracks[t];
-            if ta.kind == TrackKind::Master || ta.kind == TrackKind::Return { continue; }
-            let Some(out_id) = ta.output else { continue; };
-            let Some(target) = (0..n).find(|&i| audio.tracks[i].id == out_id) else { continue; };
-            if target == t { continue; }
-            if audio.tracks[target].kind != TrackKind::Group { continue; }
+            if ta.kind == TrackKind::Master || ta.kind == TrackKind::Return {
+                continue;
+            }
+            let Some(out_id) = ta.output else {
+                continue;
+            };
+            let Some(target) = (0..n).find(|&i| audio.tracks[i].id == out_id) else {
+                continue;
+            };
+            if target == t {
+                continue;
+            }
+            if audio.tracks[target].kind != TrackKind::Group {
+                continue;
+            }
             for f in 0..frames {
                 let sl = self.bufs[t][0][f];
                 let sr = self.bufs[t][1][f];
@@ -556,24 +684,40 @@ impl Renderer {
             match &mut self.fx_chains[t][ci] {
                 #[cfg(feature = "vst3")]
                 FxInst::Vst3 { slot, .. } => {
-                    if !vst3_slot::process(slot, &[], frames, &self.bufs[t][0][..frames], &self.bufs[t][1][..frames]) {
+                    if !vst3_slot::process(
+                        slot,
+                        &[],
+                        frames,
+                        &self.bufs[t][0][..frames],
+                        &self.bufs[t][1][..frames],
+                    ) {
                         continue;
                     }
-                    if slot.buffers.outputs.is_empty() { continue; }
+                    if slot.buffers.outputs.is_empty() {
+                        continue;
+                    }
                     let out_bus = &slot.buffers.outputs[0];
                     let ch_count = out_bus.channels.len().min(2);
-                    if ch_count == 0 { continue; }
+                    if ch_count == 0 {
+                        continue;
+                    }
                     let buf = &mut self.bufs[t];
                     for f in 0..frames {
                         let l = out_bus.channels[0][f];
-                        let r = if ch_count >= 2 { out_bus.channels[1][f] } else { l };
+                        let r = if ch_count >= 2 {
+                            out_bus.channels[1][f]
+                        } else {
+                            l
+                        };
                         buf[0][f] = l;
                         buf[1][f] = r;
                     }
                 }
                 #[cfg(feature = "clap")]
                 FxInst::Clap { proc, .. } => {
-                    let Ok(started) = proc.ensure_processing_started() else { continue };
+                    let Ok(started) = proc.ensure_processing_started() else {
+                        continue;
+                    };
                     let ok = {
                         let [il, ir] = &mut *self.fxin;
                         il[..frames].copy_from_slice(&self.bufs[t][0][..frames]);
@@ -583,27 +727,37 @@ impl Renderer {
                         pr[..frames].fill(0.0);
                         let in_bufs = self.fx_ports.with_input_buffers([AudioPortBuffer {
                             latency: 0,
-                            channels: AudioPortBufferType::f32_input_only([
-                                InputChannel::variable(&mut il[..frames]),
-                                InputChannel::variable(&mut ir[..frames]),
-                            ].into_iter()),
+                            channels: AudioPortBufferType::f32_input_only(
+                                [
+                                    InputChannel::variable(&mut il[..frames]),
+                                    InputChannel::variable(&mut ir[..frames]),
+                                ]
+                                .into_iter(),
+                            ),
                         }]);
                         let mut audio_out = self.out_ports.with_output_buffers([AudioPortBuffer {
                             latency: 0,
                             channels: AudioPortBufferType::f32_output_only(
-                                [&mut pl[..frames], &mut pr[..frames]].into_iter()
+                                [&mut pl[..frames], &mut pr[..frames]].into_iter(),
                             ),
                         }]);
                         self.nfx_in.clear();
                         let input_events = self.nfx_in.as_input();
                         let mut output_events = OutputEvents::void();
-                        started.process(
-                            &in_bufs, &mut audio_out,
-                            &input_events, &mut output_events,
-                            Some(self.steady), None,
-                        ).is_ok()
+                        started
+                            .process(
+                                &in_bufs,
+                                &mut audio_out,
+                                &input_events,
+                                &mut output_events,
+                                Some(self.steady),
+                                None,
+                            )
+                            .is_ok()
                     };
-                    if !ok { continue; } // si el efecto falla, ese slot no altera la señal
+                    if !ok {
+                        continue;
+                    } // si el efecto falla, ese slot no altera la señal
                     let buf = &mut self.bufs[t];
                     for f in 0..frames {
                         buf[0][f] = self.pbuf[0][f];
@@ -619,23 +773,78 @@ impl Renderer {
     #[inline]
     fn has_plugin(&self, t: usize) -> bool {
         #[cfg(feature = "clap")]
-        if self.plugins[t].is_some() { return true; }
+        if self.plugins[t].is_some() {
+            return true;
+        }
         #[cfg(feature = "vst3")]
-        if self.vst3_plugins[t].is_some() { return true; }
+        if self.vst3_plugins[t].is_some() {
+            return true;
+        }
         #[cfg(not(any(feature = "clap", feature = "vst3")))]
         let _ = t;
         false
     }
 
-    fn push_note_expr(&mut self, t: usize, frame: u32, note: u8, ch: u8, gain: f32, pan: f32, pitch_cents: f32, timbre: f32, pressure: f32) {
+    fn push_note_expr(
+        &mut self,
+        t: usize,
+        frame: u32,
+        note: u8,
+        ch: u8,
+        gain: f32,
+        pan: f32,
+        pitch_cents: f32,
+        timbre: f32,
+        pressure: f32,
+    ) {
         #[cfg(feature = "clap")]
         {
             use crate::plugin_events::NoteExprKind;
-            if (gain - 1.0).abs() > 0.0001 { self.pev[t].note_expr(frame, note, ch, NoteExprKind::Volume, (gain.max(0.0001) as f64).ln() * 20.0 / std::f64::consts::LN_10); }
-            if pan.abs() > 0.0001 { self.pev[t].note_expr(frame, note, ch, NoteExprKind::Pan, ((pan.clamp(-1.0, 1.0) as f64) + 1.0) * 0.5); }
-            if pitch_cents.abs() > 0.01 { self.pev[t].note_expr(frame, note, ch, NoteExprKind::Tuning, (pitch_cents as f64) / 100.0); }
-            if timbre.abs() > 0.0001 { self.pev[t].note_expr(frame, note, ch, NoteExprKind::Brightness, ((timbre.clamp(-1.0, 1.0) as f64) + 1.0) * 0.5); }
-            if pressure.abs() > 0.0001 { self.pev[t].note_expr(frame, note, ch, NoteExprKind::Pressure, pressure.clamp(0.0, 1.0) as f64); }
+            if (gain - 1.0).abs() > 0.0001 {
+                self.pev[t].note_expr(
+                    frame,
+                    note,
+                    ch,
+                    NoteExprKind::Volume,
+                    (gain.max(0.0001) as f64).ln() * 20.0 / std::f64::consts::LN_10,
+                );
+            }
+            if pan.abs() > 0.0001 {
+                self.pev[t].note_expr(
+                    frame,
+                    note,
+                    ch,
+                    NoteExprKind::Pan,
+                    ((pan.clamp(-1.0, 1.0) as f64) + 1.0) * 0.5,
+                );
+            }
+            if pitch_cents.abs() > 0.01 {
+                self.pev[t].note_expr(
+                    frame,
+                    note,
+                    ch,
+                    NoteExprKind::Tuning,
+                    (pitch_cents as f64) / 100.0,
+                );
+            }
+            if timbre.abs() > 0.0001 {
+                self.pev[t].note_expr(
+                    frame,
+                    note,
+                    ch,
+                    NoteExprKind::Brightness,
+                    ((timbre.clamp(-1.0, 1.0) as f64) + 1.0) * 0.5,
+                );
+            }
+            if pressure.abs() > 0.0001 {
+                self.pev[t].note_expr(
+                    frame,
+                    note,
+                    ch,
+                    NoteExprKind::Pressure,
+                    pressure.clamp(0.0, 1.0) as f64,
+                );
+            }
         }
         #[cfg(not(feature = "clap"))]
         let _ = (t, frame, note, ch, gain, pan, pitch_cents, timbre, pressure);
@@ -644,8 +853,8 @@ impl Renderer {
     /// Nota hacia el plugin (evento time-stamped) o hacia el sinte interno.
     fn note(&mut self, t: usize, frame: u32, msg: MidiMsg) {
         let _ = frame; // solo se usa con la feature clap
-        // Toda nota (clip, teclado en vivo, grabación) dispara también las
-        // envolventes ADSR de la pista, con independencia del plugin usado.
+                       // Toda nota (clip, teclado en vivo, grabación) dispara también las
+                       // envolventes ADSR de la pista, con independencia del plugin usado.
         match msg {
             MidiMsg::On { note, vel, .. } => self.mod_rt.note_on(t, note, vel),
             MidiMsg::Off { note, .. } => self.mod_rt.note_off(t, note),
@@ -658,9 +867,28 @@ impl Renderer {
             // Cola neutral: aqui ya no hay tipos de clack. El tope de eventos
             // lo aplica PluginEvents internamente.
             match msg {
-                MidiMsg::On { note, vel, ch, gain, pan, pitch_cents, timbre, pressure } => {
+                MidiMsg::On {
+                    note,
+                    vel,
+                    ch,
+                    gain,
+                    pan,
+                    pitch_cents,
+                    timbre,
+                    pressure,
+                } => {
                     self.pev[t].note_on(frame, note, vel, ch);
-                    self.push_note_expr(t, frame, note, ch, gain, pan, pitch_cents, timbre, pressure);
+                    self.push_note_expr(
+                        t,
+                        frame,
+                        note,
+                        ch,
+                        gain,
+                        pan,
+                        pitch_cents,
+                        timbre,
+                        pressure,
+                    );
                 }
                 MidiMsg::Off { note, vel, ch } => self.pev[t].note_off(frame, note, vel, ch),
             }
@@ -675,32 +903,52 @@ impl Renderer {
     /// el tick crece sin envolver para que el músico decida la duración.
     fn rec_tick(&self, audio: &SessionAudio, t: usize) -> u32 {
         if !audio.overdub {
-            let abs = self.engine.global_ticks().saturating_sub(self.rec_origin_ticks);
+            let abs = self
+                .engine
+                .global_ticks()
+                .saturating_sub(self.rec_origin_ticks);
             return abs.min(u32::MAX as u64) as u32;
         }
         let lt = audio.rec_loop_ticks.max(1) as u64;
         if let Some(a) = self.engine.active(t) {
             return a.playhead % lt as u32;
         }
-        let abs = self.engine.global_ticks().saturating_sub(self.rec_origin_ticks);
+        let abs = self
+            .engine
+            .global_ticks()
+            .saturating_sub(self.rec_origin_ticks);
         (abs % lt) as u32
     }
 
     /// Cierra una nota pendiente y la publica en el anillo de grabación.
     fn flush_rec_note(&mut self, shared: &SessionShared, audio: &SessionAudio, slot: usize) {
-        let Some(p) = self.rec_pending[slot].take() else { return };
-        let (t, sc) = self.rec_clip.unwrap_or((audio.rec_track as usize, audio.rec_scene as usize));
+        let Some(p) = self.rec_pending[slot].take() else {
+            return;
+        };
+        let (t, sc) = self
+            .rec_clip
+            .unwrap_or((audio.rec_track as usize, audio.rec_scene as usize));
         let now = self.rec_tick(audio, t);
         let dur = recorded_duration(audio.overdub, audio.rec_loop_ticks, p.tick, now).max(1);
         let _ = shared.rec_rx.push(RecNote {
-            track: t as u8, scene: sc as u8, note: p.note, vel: p.vel,
-            tick: p.tick, dur,
+            track: t as u8,
+            scene: sc as u8,
+            note: p.note,
+            vel: p.vel,
+            tick: p.tick,
+            dur,
         });
     }
 
     /// Cierra la primera nota pendiente que coincide con `note`.
     fn flush_rec_note_by_pitch(&mut self, shared: &SessionShared, audio: &SessionAudio, note: u8) {
-        let Some(slot) = self.rec_pending.iter().position(|s| matches!(s, Some(p) if p.note == note)) else { return };
+        let Some(slot) = self
+            .rec_pending
+            .iter()
+            .position(|s| matches!(s, Some(p) if p.note == note))
+        else {
+            return;
+        };
         self.flush_rec_note(shared, audio, slot);
     }
 
@@ -708,16 +956,26 @@ impl Renderer {
     fn flush_sustained_rec_notes(&mut self, shared: &SessionShared, audio: &SessionAudio) {
         for slot in 0..self.rec_pending.len() {
             let held = matches!(self.rec_pending[slot], Some(p) if p.sustain_held);
-            if held { self.flush_rec_note(shared, audio, slot); }
+            if held {
+                self.flush_rec_note(shared, audio, slot);
+            }
         }
     }
 
     /// Escribe los valores efectivos (base + offset) en los plugins. No toca
     /// el estado persistente: mañana el bloque vuelve a calcular desde la base.
-    fn apply_mod_params(&mut self, audio: &lanzadera_core::audio_state::SessionAudio, acc: &crate::modulation_rt::ModParamAccum) {
+    fn apply_mod_params(
+        &mut self,
+        audio: &lanzadera_core::audio_state::SessionAudio,
+        acc: &crate::modulation_rt::ModParamAccum,
+    ) {
         use crate::modulation_rt::ModRuntime;
         for e in acc.entries.iter().take(acc.count) {
-            let Some(base) = ModRuntime::param_base(audio, e.track, e.dev_kind, e.slot_uid, e.native_id) else { continue };
+            let Some(base) =
+                ModRuntime::param_base(audio, e.track, e.dev_kind, e.slot_uid, e.native_id)
+            else {
+                continue;
+            };
             let effective = (base + e.offset).clamp(0.0, 1.0);
             #[cfg(feature = "vst3")]
             {
@@ -729,7 +987,8 @@ impl Renderer {
                     for inst in &mut self.fx_chains[e.track] {
                         if let FxInst::Vst3 { slot, uid } = inst {
                             if *uid == e.slot_uid {
-                                let _ = vst3_slot::set_param_normalized(slot, e.native_id, effective);
+                                let _ =
+                                    vst3_slot::set_param_normalized(slot, e.native_id, effective);
                             }
                         }
                     }
@@ -741,7 +1000,11 @@ impl Renderer {
                     crate::clap_params::param_plain_by_id(e.track, e.native_id, effective)
                 } else {
                     crate::clap_params::param_plain_by_id_chain(
-                        e.track, e.dev_kind, e.slot as usize, e.native_id, effective,
+                        e.track,
+                        e.dev_kind,
+                        e.slot as usize,
+                        e.native_id,
+                        effective,
                     )
                 };
                 if let Some((id, plain)) = translated {
@@ -754,8 +1017,8 @@ impl Renderer {
     }
 
     fn render(&mut self, out: &mut [f32], shared: &SessionShared) {
-        let audio = *shared.audio.latest();
-        
+        let audio_base = *shared.audio.latest();
+
         // Leer el snapshot POD publicado por GrooveKit, sin locks.
         self.caja_kit_live = shared.kit.mix_snapshot();
 
@@ -783,24 +1046,49 @@ impl Renderer {
         let rate = std::array::from_fn(|i| eng[i].rate);
         self.caja_engine.set_mixer(&mute, &solo, &pan, &gain, &rate);
 
-        let n = audio.track_count as usize;
+        let n = audio_base.track_count as usize;
         let frames = (out.len() / self.channels.max(1)).min(MAX_BLOCK);
         let channels = self.channels;
+
+        // GM5: snapshot con automation ANTES de modulación/Caja; `Arc` no se crea en RT.
+        let rt_arc = shared.arrangement_rt.load_full();
+        let rt_default = crate::arrange_engine::ArrangementRt::default();
+        let rt = rt_arc.as_deref().unwrap_or(&rt_default);
+        let audio_owned = crate::arrange_engine::apply_arranger_automation_with_params(
+            audio_base, rt, self.engine.position_ticks(), Some(&shared.param_rx),
+        );
+        let audio = &audio_owned;
 
         // Modulación: evalúa fuentes y calcula destinos de mezcla/Groove.
         // Todo desde el snapshot POD; ni un lock ni una asignación en RT.
         let global_ticks = self.engine.global_ticks() as u32;
-        shared.transport_ticks.store(self.engine.global_ticks(), std::sync::atomic::Ordering::Relaxed);
+        // Seek (Arranger → motor): consume `SessionShared::seek_req` (0 = none,
+        // si no tick+1) y salta el transporte en el hilo de audio. Se aplica antes
+        // de leer los ticks del bloque para que el playhead quede alineado.
+        let seek_tick = shared.seek_req.load(std::sync::atomic::Ordering::Relaxed);
+        if seek_tick > 0 {
+            self.engine.seek_ticks(seek_tick - 1);
+            shared.seek_req.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        shared.transport_ticks.store(
+            self.engine.global_ticks(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.mod_rt.eval_block_with_cc(
-            &audio, frames, self.sample_rate as f32, global_ticks,
+            audio,
+            frames,
+            self.sample_rate as f32,
+            global_ticks,
             Some(&shared.midi_cc_bank),
         );
-        let mod_mix = self.mod_rt.mix(&audio);
+        let mod_mix = self.mod_rt.mix(audio);
         // Feedback lock-free para que la GUI pinte el valor efectivo (base +
         // modulación) junto al valor base de los controles.
         shared.rt.set_mod_groove_master(mod_mix.groove_master);
         for t in 0..n {
-            shared.rt.set_mod_mix(t, mod_mix.volume[t], mod_mix.pan[t], mod_mix.sends[t][0]);
+            shared
+                .rt
+                .set_mod_mix(t, mod_mix.volume[t], mod_mix.pan[t], mod_mix.sends[t][0]);
             let srcs = audio.mod_snapshot.patches[t].source_count as usize;
             for i in 0..srcs {
                 shared.rt.set_mod_source(t, i, self.mod_rt.value(t, i));
@@ -808,7 +1096,8 @@ impl Renderer {
         }
 
         // Caja: recoge parámetros del kit una vez por bloque.
-        self.caja_engine.begin_block(&self.caja_kit, &self.caja_host);
+        self.caja_engine
+            .begin_block(&self.caja_kit, &self.caja_host);
 
         for t in 0..n {
             let ta = &audio.tracks[t];
@@ -819,16 +1108,24 @@ impl Renderer {
             self.gains[t] = (ang.cos() * vol, ang.sin() * vol, audible);
             self.eq.bands[t].update(EqParams {
                 sr: self.sample_rate as f32,
-                low: ta.eq_low, mid: ta.eq_mid, high: ta.eq_high,
-                mid_f: ta.eq_mid_f, mid_q: ta.eq_mid_q,
-                hpf_on: ta.hpf_on, lpf_on: ta.lpf_on, hpf_hz: ta.hpf_hz, lpf_hz: ta.lpf_hz,
+                low: ta.eq_low,
+                mid: ta.eq_mid,
+                high: ta.eq_high,
+                mid_f: ta.eq_mid_f,
+                mid_q: ta.eq_mid_q,
+                hpf_on: ta.hpf_on,
+                lpf_on: ta.lpf_on,
+                hpf_hz: ta.hpf_hz,
+                lpf_hz: ta.lpf_hz,
             });
             let buf = &mut self.bufs[t];
             buf[0][..frames].fill(0.0);
             buf[1][..frames].fill(0.0);
         }
         #[cfg(feature = "clap")]
-        for t in 0..n { self.pev[t].clear(); }
+        for t in 0..n {
+            self.pev[t].clear();
+        }
 
         // ── Cambios de parámetros por ID nativo (remote controls / Fase M) ──
         // La cola ParamMsg viene de UI/control; se drena una vez por bloque en
@@ -837,13 +1134,17 @@ impl Renderer {
         let mut pending_params: [Option<crate::param_queue::ParamMsg>; 64] = [None; 64];
         let mut pending_n = 0usize;
         while pending_n < pending_params.len() {
-            let Some(msg) = shared.param_rx.pop() else { break };
+            let Some(msg) = shared.param_rx.pop() else {
+                break;
+            };
             pending_params[pending_n] = Some(msg);
             pending_n += 1;
         }
         for msg in pending_params.iter().take(pending_n).flatten() {
             let t = msg.track as usize;
-            if t >= n { continue; }
+            if t >= n {
+                continue;
+            }
             let norm = f32::from_bits(msg.value_bits).clamp(0.0, 1.0);
             let dev = msg.dev_kind;
             #[cfg(feature = "vst3")]
@@ -868,7 +1169,11 @@ impl Renderer {
                     crate::clap_params::param_plain_by_id(t, msg.param_id, norm)
                 } else {
                     crate::clap_params::param_plain_by_id_chain(
-                        t, dev, msg.slot as usize, msg.param_id, norm,
+                        t,
+                        dev,
+                        msg.slot as usize,
+                        msg.param_id,
+                        norm,
                     )
                 };
                 if let Some((id, plain)) = translated {
@@ -895,16 +1200,23 @@ impl Renderer {
                     if let Some(mv) = &mut self.voices[t].midi {
                         self.midi_out.clear();
                         mv.all_off(&mut self.midi_out);
-                        for i in 0..self.midi_out.len { let m = self.midi_out.msgs[i]; self.note(t, 0, m); }
+                        for i in 0..self.midi_out.len {
+                            let m = self.midi_out.msgs[i];
+                            self.note(t, 0, m);
+                        }
                     }
-                } else { self.synth.all_off(t as u8); }
+                } else {
+                    self.synth.all_off(t as u8);
+                }
                 // Reset también sin STOP_ALL: sustain no puede dejar notas pegadas en Arranger.
                 self.synth.all_off(t as u8);
                 self.mod_rt.all_off(t);
                 self.sustain_down[t] = false;
                 self.sustained[t] = [false; 128];
                 #[cfg(feature = "clap")]
-                if self.has_plugin(t) { self.pev[t].midi3(0, 0xB0, 123, 0); }
+                if self.has_plugin(t) {
+                    self.pev[t].midi3(0, 0xB0, 123, 0);
+                }
             }
             // Pausa (⏸) NO resetea el reloj: al volver a Play retoma en el
             // mismo compás, alineado al ciclo de Groove. Solo el stop global
@@ -923,10 +1235,12 @@ impl Renderer {
         self.was_playing = audio.playing;
 
         // Ciclo de Groove (para alinear grabación y lanzamientos al mismo fraseo).
-        let groove_loop = if shared.caja_sched.enabled.load(std::sync::atomic::Ordering::Relaxed) {
-            shared.caja_sched.schedule.try_lock()
-                .map(|sch| sch.loop_ticks)
-                .unwrap_or(self.engine.groove_loop_ticks)
+        let groove_loop = if shared
+            .caja_sched
+            .enabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            shared.caja_sched.schedule.load_full().loop_ticks
         } else {
             0
         };
@@ -935,21 +1249,34 @@ impl Renderer {
         // Una grabación NUEVA pedida sin haber parado la anterior (pulsar otra ranura vacía de
         // una pista armada mientras se graba): este bloque se ve «parado», lo que cierra la toma
         // actual y reinicia la puerta de captura. El bloque siguiente ya espera la frontera.
-        let forced_stop = audio.recording && self.rec_clip.is_some() && audio.rec_seq != self.rec_seq_seen;
+        let forced_stop =
+            audio.recording && self.rec_clip.is_some() && audio.rec_seq != self.rec_seq_seen;
         let audio_stopped;
         let audio: &SessionAudio = if forced_stop {
             self.rec_seq_seen = audio.rec_seq;
-            audio_stopped = SessionAudio { recording: false, ..audio };
+            audio_stopped = SessionAudio {
+                recording: false,
+                ..*audio
+            };
             &audio_stopped
         } else {
-            &audio
+            audio
         };
-        if audio.recording && self.rec_clip.is_none() { self.rec_seq_seen = audio.rec_seq; }
+        if audio.recording && self.rec_clip.is_none() {
+            self.rec_seq_seen = audio.rec_seq;
+        }
 
         // Puerta de captura: quantize del clip alineado al ciclo de la batería.
         let mut rec_q = audio.rec_q_ticks;
         if rec_q > 0 && groove_loop > 0 {
-            let gcd = |mut x: u64, mut y: u64| { while y != 0 { let t = y; y = x % y; x = t; } x.max(1) };
+            let gcd = |mut x: u64, mut y: u64| {
+                while y != 0 {
+                    let t = y;
+                    y = x % y;
+                    x = t;
+                }
+                x.max(1)
+            };
             let q = rec_q as u64;
             let period = gcd(audio.rec_loop_ticks.max(1) as u64, groove_loop as u64);
             rec_q = (q / gcd(q, period) * period) as u32;
@@ -976,8 +1303,13 @@ impl Renderer {
                     shared.rt.set_clip_state(rt_t, rt_s, ClipState::Recording);
                 }
             } else {
-                let displaced = (rt_t, rt_s) != (audio.rec_track as usize, audio.rec_scene as usize);
-                let st = if displaced || !self.rec_on { ClipState::Empty } else { ClipState::Playing };
+                let displaced =
+                    (rt_t, rt_s) != (audio.rec_track as usize, audio.rec_scene as usize);
+                let st = if displaced || !self.rec_on {
+                    ClipState::Empty
+                } else {
+                    ClipState::Playing
+                };
                 shared.rt.set_clip_state(rt_t, rt_s, st);
             }
         }
@@ -990,9 +1322,18 @@ impl Renderer {
                 let now = self.rec_tick(audio, ft);
                 self.rec_clip = Some((ft, fs));
                 for slot in 0..self.rec_pending.len() {
-                    if self.rec_pending[slot].is_some() { self.flush_rec_note(shared, audio, slot); }
+                    if self.rec_pending[slot].is_some() {
+                        self.flush_rec_note(shared, audio, slot);
+                    }
                 }
-                let _ = shared.rec_rx.push(RecNote { track: ft as u8, scene: fs as u8, note: 0, vel: 0, tick: now, dur: 0 });
+                let _ = shared.rec_rx.push(RecNote {
+                    track: ft as u8,
+                    scene: fs as u8,
+                    note: 0,
+                    vel: 0,
+                    tick: now,
+                    dur: 0,
+                });
                 self.rec_free_midi = None;
             }
         }
@@ -1001,31 +1342,52 @@ impl Renderer {
         }
 
         if self.rec_on && !rec_live && !was_free_midi {
-            let (t, sc) = self.rec_clip.unwrap_or((audio.rec_track as usize, audio.rec_scene as usize));
+            let (t, sc) = self
+                .rec_clip
+                .unwrap_or((audio.rec_track as usize, audio.rec_scene as usize));
             let now = self.rec_tick(audio, t);
             for slot in 0..self.rec_pending.len() {
-                if self.rec_pending[slot].is_some() { self.flush_rec_note(shared, audio, slot); }
+                if self.rec_pending[slot].is_some() {
+                    self.flush_rec_note(shared, audio, slot);
+                }
             }
             if !audio.overdub {
-                let _ = shared.rec_rx.push(RecNote { track: t as u8, scene: sc as u8, note: 0, vel: 0, tick: now, dur: 0 });
+                let _ = shared.rec_rx.push(RecNote {
+                    track: t as u8,
+                    scene: sc as u8,
+                    note: 0,
+                    vel: 0,
+                    tick: now,
+                    dur: 0,
+                });
             }
         }
         let old_rec_on = self.rec_on;
         self.rec_on = rec_live;
-        if !audio.recording { self.rec_clip = None; }
+        if !audio.recording {
+            self.rec_clip = None;
+        }
         let rec_live_midi = rec_live;
 
         // Fijar origen de ticks al armar la grabación. La parada del clip anterior
         // solo ocurre cuando la puerta de captura se abre realmente.
         if armed_now {
             let now = self.engine.global_ticks();
-            self.rec_origin_ticks = if rec_q > 0 { (now / rec_q as u64) * rec_q as u64 } else { now };
+            self.rec_origin_ticks = if rec_q > 0 {
+                (now / rec_q as u64) * rec_q as u64
+            } else {
+                now
+            };
         }
         let mut force_stop_track: Option<usize> = None;
         if rec_live && !old_rec_on {
             force_stop_track = Some(audio.rec_track as usize);
             let now = self.engine.global_ticks();
-            self.rec_origin_ticks = if rec_q > 0 { (now / rec_q as u64) * rec_q as u64 } else { now };
+            self.rec_origin_ticks = if rec_q > 0 {
+                (now / rec_q as u64) * rec_q as u64
+            } else {
+                now
+            };
         }
 
         // Borrados pedidos por la UI: matar el clip activo de esa pista de
@@ -1043,22 +1405,19 @@ impl Renderer {
         }
 
         self.events.clear();
-        // ── Arranger M3 scheduling + M5 automatización read ──
-        let rt_arc = shared.arrangement_rt.load_full()
-            .unwrap_or_else(|| std::sync::Arc::new(crate::arrange_engine::ArrangementRt::default()));
+        // ── Arranger M3 scheduling + GM5 automatización read ──
         self.arrange.process_block(
-            audio,
-            &rt_arc,
+            &audio_base,
+            rt,
             self.engine.position_ticks(),
             frames as u32,
             self.engine.samples_per_tick(),
             &mut self.events,
         );
-        let audio_owned = crate::arrange_engine::apply_arranger_automation_with_params(*audio, &rt_arc, self.engine.position_ticks(), Some(&shared.param_rx));
-        let audio = &audio_owned; // snapshot con automatización aplicada (Copy; sin locks)
-        self.arrange_rt_arc = Some(rt_arc);
+        self.arrange_rt_arc = rt_arc.clone();
         for f in 0..frames {
-            self.engine.process(audio, &shared.trig_rx, &mut self.events, 1);
+            self.engine
+                .process(audio, &shared.trig_rx, &mut self.events, 1);
             if f == 0 {
                 for i in 0..kill_n {
                     self.engine.stop_track_immediate(kill[i], &mut self.events);
@@ -1067,7 +1426,9 @@ impl Renderer {
                     self.sustain_down[kt] = false;
                     self.sustained[kt] = [false; 128];
                     #[cfg(feature = "clap")]
-                    if self.has_plugin(kt) { self.pev[kt].midi3(0, 0xB0, 123, 0); }
+                    if self.has_plugin(kt) {
+                        self.pev[kt].midi3(0, 0xB0, 123, 0);
+                    }
                 }
             }
             if let Some(t) = force_stop_track.take() {
@@ -1082,43 +1443,98 @@ impl Renderer {
                 let ev = self.events[ei];
                 ei += 1;
                 match ev {
-                    ClipEvent::NoteOn { track, note, vel, channel, offset, gain, pan, pitch_cents, timbre, pressure } => {
+                    ClipEvent::NoteOn {
+                        track,
+                        note,
+                        vel,
+                        channel,
+                        offset,
+                        gain,
+                        pan,
+                        pitch_cents,
+                        timbre,
+                        pressure,
+                    } => {
                         let t = track as usize;
                         if t < n {
-                            self.note(t, offset, crate::midi::MidiMsg::On { note, vel, ch: channel, gain, pan, pitch_cents, timbre, pressure });
+                            self.note(
+                                t,
+                                offset,
+                                crate::midi::MidiMsg::On {
+                                    note,
+                                    vel,
+                                    ch: channel,
+                                    gain,
+                                    pan,
+                                    pitch_cents,
+                                    timbre,
+                                    pressure,
+                                },
+                            );
                         }
                     }
-                    ClipEvent::NoteOff { track, note, channel, offset, release_vel } => {
+                    ClipEvent::NoteOff {
+                        track,
+                        note,
+                        channel,
+                        offset,
+                        release_vel,
+                    } => {
                         let t = track as usize;
-                        if t < n { self.note(t, offset, crate::midi::MidiMsg::Off { note, vel: release_vel, ch: channel }); }
+                        if t < n {
+                            self.note(
+                                t,
+                                offset,
+                                crate::midi::MidiMsg::Off {
+                                    note,
+                                    vel: release_vel,
+                                    ch: channel,
+                                },
+                            );
+                        }
                     }
                     ClipEvent::StateChange { .. } => {}
                 }
-                if let ClipEvent::StateChange { track, scene, new_state } = ev {
+                if let ClipEvent::StateChange {
+                    track,
+                    scene,
+                    new_state,
+                } = ev
+                {
                     let t = track as usize;
                     shared.rt.set_clip_state(t, scene as usize, new_state);
                     // M3 captura real-time launcher → arranger. Sin locks/alloc en callback.
-                    if shared.arranger_capture.load(std::sync::atomic::Ordering::Relaxed) {
+                    if shared
+                        .arranger_capture
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    {
                         let kind = match new_state {
                             ClipState::Playing => Some(crate::capture::CAPTURE_START),
-                            ClipState::Stopping | ClipState::Empty => Some(crate::capture::CAPTURE_STOP),
+                            ClipState::Stopping | ClipState::Empty => {
+                                Some(crate::capture::CAPTURE_STOP)
+                            }
                             _ => None,
                         };
                         if let Some(kind) = kind {
                             let _ = shared.capture_rx.push(crate::capture::CaptureEvent {
-                                track, scene, at_tick: self.engine.global_ticks(), kind,
+                                track,
+                                scene,
+                                at_tick: self.engine.global_ticks(),
+                                kind,
                             });
                         }
                     }
                     match new_state {
                         ClipState::Playing => {
                             self.voices[t].audio = shared.samples.load(t, scene as usize);
-                            self.voices[t].midi = shared.notes.load(t, scene as usize).map(|data| {
-                                let a = self.engine.active(t);
-                                let (lt, ph) = a.map(|a| (a.loop_ticks, a.playhead)).unwrap_or((1920, 0));
-                                let seed = audio.clip_meta(t, scene as usize).seed;
-                                MidiVoice::new_with_seed(data, lt, ph, seed)
-                            });
+                            self.voices[t].midi =
+                                shared.notes.load(t, scene as usize).map(|data| {
+                                    let a = self.engine.active(t);
+                                    let (lt, ph) =
+                                        a.map(|a| (a.loop_ticks, a.playhead)).unwrap_or((1920, 0));
+                                    let seed = audio.clip_meta(t, scene as usize).seed;
+                                    MidiVoice::new_with_seed(data, lt, ph, seed)
+                                });
                         }
                         ClipState::Empty => {
                             self.mod_rt.all_off(t);
@@ -1131,7 +1547,9 @@ impl Renderer {
                                         self.note(t, f as u32, m);
                                     }
                                 }
-                            } else { self.synth.all_off(t as u8); }
+                            } else {
+                                self.synth.all_off(t as u8);
+                            }
                             self.voices[t].audio = None;
                             self.voices[t].midi = None;
                         }
@@ -1144,54 +1562,103 @@ impl Renderer {
 
             // Notas del clip activo (playhead del motor).
             for t in 0..n {
-                if audio.tracks[t].source_mode == 1 { continue; } // arranger ownership
-                let Some(a) = self.engine.active(t) else { continue };
-                let Some(mv) = &mut self.voices[t].midi else { continue };
+                if audio.tracks[t].source_mode == 1 {
+                    continue;
+                } // arranger ownership
+                let Some(a) = self.engine.active(t) else {
+                    continue;
+                };
+                let Some(mv) = &mut self.voices[t].midi else {
+                    continue;
+                };
                 self.midi_out.clear();
                 mv.advance(a.playhead, a.loop_ticks, &mut self.midi_out);
-                for i in 0..self.midi_out.len { let m = self.midi_out.msgs[i]; self.note(t, f as u32, m); }
+                for i in 0..self.midi_out.len {
+                    let m = self.midi_out.msgs[i];
+                    self.note(t, f as u32, m);
+                }
             }
 
             // Notas en vivo del teclado: suenan aunque el transporte esté parado.
             if n > 0 {
                 for _ in 0..32 {
-                    let Some(raw) = shared.live_rx.pop() else { break };
-                    let Some(cmd) = ControlCmd::decode(raw) else { continue };
+                    let Some(raw) = shared.live_rx.pop() else {
+                        break;
+                    };
+                    let Some(cmd) = ControlCmd::decode(raw) else {
+                        continue;
+                    };
                     match cmd {
                         ControlCmd::LiveNoteOn { track, note, vel } => {
                             let t = track as usize;
-                            if t >= n { continue; } // sin pista armada: silencio
-                            // Si la nota estaba retenida por el pedal, se re-ataca limpia.
+                            if t >= n {
+                                continue;
+                            } // sin pista armada: silencio
+                              // Si la nota estaba retenida por el pedal, se re-ataca limpia.
                             self.sustained[t][(note & 0x7F) as usize] = false;
-                            self.note(t, f as u32, MidiMsg::On { note, vel, ch: 0, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0 });
+                            self.note(
+                                t,
+                                f as u32,
+                                MidiMsg::On {
+                                    note,
+                                    vel,
+                                    ch: 0,
+                                    gain: 1.0,
+                                    pan: 0.0,
+                                    pitch_cents: 0.0,
+                                    timbre: 0.0,
+                                    pressure: 0.0,
+                                },
+                            );
                             if rec_live_midi && t == audio.rec_track as usize {
                                 // Un re-ataque cierra la nota anterior aunque el pedal
                                 // estuviera abajo: si no, se perdería en el anillo.
                                 self.flush_rec_note_by_pitch(shared, audio, note);
                                 let tick = self.rec_tick(audio, t);
-                                if let Some(slot) = self.rec_pending.iter_mut().find(|s| s.is_none()) {
-                                    *slot = Some(RecPendingNote { note, vel, tick, sustain_held: false });
+                                if let Some(slot) =
+                                    self.rec_pending.iter_mut().find(|s| s.is_none())
+                                {
+                                    *slot = Some(RecPendingNote {
+                                        note,
+                                        vel,
+                                        tick,
+                                        sustain_held: false,
+                                    });
                                 }
                             }
                         }
                         ControlCmd::LiveNoteOff { track, note } => {
                             let t = track as usize;
-                            if t >= n { continue; } // sin pista armada: silencio
-                            // Sinte interno con el pedal pisado: el note-off queda
-                            // retenido hasta soltarlo. Los plugins reciben el CC 64 y
-                            // aplican su propio sustain, así que ahí el off va directo.
+                            if t >= n {
+                                continue;
+                            } // sin pista armada: silencio
+                              // Sinte interno con el pedal pisado: el note-off queda
+                              // retenido hasta soltarlo. Los plugins reciben el CC 64 y
+                              // aplican su propio sustain, así que ahí el off va directo.
                             if self.sustain_down[t] && !self.has_plugin(t) {
                                 self.sustained[t][(note & 0x7F) as usize] = true;
                             } else {
-                                self.note(t, f as u32, MidiMsg::Off { note, vel: 64, ch: 0 });
+                                self.note(
+                                    t,
+                                    f as u32,
+                                    MidiMsg::Off {
+                                        note,
+                                        vel: 64,
+                                        ch: 0,
+                                    },
+                                );
                             }
                             if rec_live_midi && t == audio.rec_track as usize {
                                 if self.sustain_down[t] {
                                     // El off real (y la duración grabada) ocurre al soltar el pedal.
-                                    if let Some(p) = self.rec_pending.iter_mut()
+                                    if let Some(p) = self
+                                        .rec_pending
+                                        .iter_mut()
                                         .find(|s| matches!(s, Some(p) if p.note == note))
                                     {
-                                        if let Some(p) = p.as_mut() { p.sustain_held = true; }
+                                        if let Some(p) = p.as_mut() {
+                                            p.sustain_held = true;
+                                        }
                                     }
                                 } else {
                                     self.flush_rec_note_by_pitch(shared, audio, note);
@@ -1200,7 +1667,9 @@ impl Renderer {
                         }
                         ControlCmd::LiveSustain { track, value } => {
                             let t = track as usize;
-                            if t >= n { continue; }
+                            if t >= n {
+                                continue;
+                            }
                             let down = value >= 64;
                             let was_down = self.sustain_down[t];
                             // El estado del pedal se sigue también con plugin: la
@@ -1215,7 +1684,15 @@ impl Renderer {
                                 for nn in 0..128usize {
                                     if self.sustained[t][nn] {
                                         self.sustained[t][nn] = false;
-                                        self.note(t, f as u32, MidiMsg::Off { note: nn as u8, vel: 64, ch: 0 });
+                                        self.note(
+                                            t,
+                                            f as u32,
+                                            MidiMsg::Off {
+                                                note: nn as u8,
+                                                vel: 64,
+                                                ch: 0,
+                                            },
+                                        );
                                     }
                                 }
                             }
@@ -1227,18 +1704,26 @@ impl Renderer {
                         }
                         ControlCmd::LivePitchBend { track, value } => {
                             let t = track as usize;
-                            if t >= n { continue; }
+                            if t >= n {
+                                continue;
+                            }
                             if self.has_plugin(t) {
                                 #[cfg(feature = "clap")]
-                                self.pev[t].midi3(f as u32, 0xE0,
-                                    (value & 0x7F) as u8, ((value >> 7) & 0x7F) as u8);
+                                self.pev[t].midi3(
+                                    f as u32,
+                                    0xE0,
+                                    (value & 0x7F) as u8,
+                                    ((value >> 7) & 0x7F) as u8,
+                                );
                             } else {
                                 self.synth.pitch_bend(t as u8, value);
                             }
                         }
                         ControlCmd::LiveModWheel { track, value } => {
                             let t = track as usize;
-                            if t >= n { continue; }
+                            if t >= n {
+                                continue;
+                            }
                             if self.has_plugin(t) {
                                 #[cfg(feature = "clap")]
                                 self.pev[t].midi3(f as u32, 0xB0, 1, value);
@@ -1254,12 +1739,20 @@ impl Renderer {
                             }
                         }
                         ControlCmd::LivePadOff { .. } => {} // Caja usa muestras one-shot
-                        ControlCmd::SetPluginParam { track, param_idx, value } => {
+                        ControlCmd::SetPluginParam {
+                            track,
+                            param_idx,
+                            value,
+                        } => {
                             #[cfg(feature = "clap")]
                             {
                                 let t = (track as usize).min(n.saturating_sub(1));
                                 if self.has_plugin(t) {
-                                    if let Some((id, plain)) = crate::clap_params::param_plain(t, param_idx as usize, value) {
+                                    if let Some((id, plain)) = crate::clap_params::param_plain(
+                                        t,
+                                        param_idx as usize,
+                                        value,
+                                    ) {
                                         // La cola guarda (id, plain). El Pckn neutro y el
                                         // ParamValueEvent se construyen al traducir, en
                                         // plugin_events::flush_clap.
@@ -1285,7 +1778,13 @@ impl Renderer {
                 // Arranger mode: clips de arranger toman ownership; launcher se silencia.
                 if audio.tracks[t].source_mode == 1 {
                     if let Some(info) = self.arrange_rt_arc.as_ref().and_then(|rt| {
-                        crate::arrange_engine::ArrangeEngine::active_audio(rt, t, self.engine.position_ticks(), spt, self.sample_rate as f64)
+                        crate::arrange_engine::ArrangeEngine::active_audio(
+                            rt,
+                            t,
+                            self.engine.position_ticks(),
+                            spt,
+                            self.sample_rate as f64,
+                        )
                     }) {
                         if let Some(sd) = shared.arrange_samples.load(info.source_id) {
                             let ch = sd.channels.max(1) as usize;
@@ -1294,42 +1793,56 @@ impl Renderer {
                                 let loop_len = info.loop_frames.max(1.0).min(df as f64).max(1.0);
                                 let p = info.start_frame as f64 + info.phase_frames;
                                 let i0 = (p as usize).min(df - 1);
-                                let i1 = if info.reverse { i0.saturating_sub(1) } else { (i0 + 1) % df };
+                                let i1 = if info.reverse {
+                                    i0.saturating_sub(1)
+                                } else {
+                                    (i0 + 1) % df
+                                };
                                 let fr = (p - i0 as f64) as f32;
                                 let gain = info.gain * info.fade;
                                 if ch == 1 {
-                                    let a = sd.data[i0]; let b = sd.data[i1];
+                                    let a = sd.data[i0];
+                                    let b = sd.data[i1];
                                     let smp = a + (b - a) * fr;
-                                    l += smp * gain; r += smp * gain;
+                                    l += smp * gain;
+                                    r += smp * gain;
                                 } else {
-                                    let a = sd.data[i0 * ch]; let b = sd.data[i1 * ch];
-                                    let c = sd.data[i0 * ch + 1]; let d = sd.data[i1 * ch + 1];
-                                    l += (a + (b - a) * fr) * gain; r += (c + (d - c) * fr) * gain;
+                                    let a = sd.data[i0 * ch];
+                                    let b = sd.data[i1 * ch];
+                                    let c = sd.data[i0 * ch + 1];
+                                    let d = sd.data[i1 * ch + 1];
+                                    l += (a + (b - a) * fr) * gain;
+                                    r += (c + (d - c) * fr) * gain;
                                 }
                             }
                         }
                     }
                 } else if let Some(sd) = &self.voices[t].audio {
-                    if let (Some(a), Some(pos)) = (self.engine.active(t), self.engine.phase_frames(t)) {
+                    if let (Some(a), Some(pos)) =
+                        (self.engine.active(t), self.engine.phase_frames(t))
+                    {
                         let ch = sd.channels.max(1) as usize;
                         let df = sd.data.len() / ch;
                         if df > 0 {
                             let loop_frames = (a.loop_ticks as f64 * spt).max(1.0);
-                        // Loop parcial: empieza en loop_start_sec y envuelve al llegar al final
-                        // del archivo. Asi el clip puede loopear menos de lo que dura el WAV.
-                        let start_f = ((a.loop_start_sec as f64 * sd.sample_rate as f64) as usize)
-                            .min(df.saturating_sub(1));
-                        let eff = loop_frames.min((df - start_f) as f64).max(1.0);
-                        let p = start_f as f64 + (pos % eff);
-                        let i0 = (p as usize).min(df - 1);
+                            // Loop parcial: empieza en loop_start_sec y envuelve al llegar al final
+                            // del archivo. Asi el clip puede loopear menos de lo que dura el WAV.
+                            let start_f = ((a.loop_start_sec as f64 * sd.sample_rate as f64)
+                                as usize)
+                                .min(df.saturating_sub(1));
+                            let eff = loop_frames.min((df - start_f) as f64).max(1.0);
+                            let p = start_f as f64 + (pos % eff);
+                            let i0 = (p as usize).min(df - 1);
                             let i1 = (i0 + 1) % df;
                             let fr = (p - i0 as f64) as f32;
                             if ch == 1 {
                                 let s = sd.data[i0] + (sd.data[i1] - sd.data[i0]) * fr;
-                                l += s; r += s;
+                                l += s;
+                                r += s;
                             } else {
                                 l += sd.data[i0 * ch] + (sd.data[i1 * ch] - sd.data[i0 * ch]) * fr;
-                                r += sd.data[i0 * ch + 1] + (sd.data[i1 * ch + 1] - sd.data[i0 * ch + 1]) * fr;
+                                r += sd.data[i0 * ch + 1]
+                                    + (sd.data[i1 * ch + 1] - sd.data[i0 * ch + 1]) * fr;
                             }
                         }
                     }
@@ -1347,44 +1860,62 @@ impl Renderer {
         // mismo bloque: latencia añadida = 0. Buffers fijos, sin alloc ni locks.
         #[cfg(feature = "clap")]
         for t in 0..n {
-            if self.note_fx[t].is_empty() || !self.has_plugin(t) { continue; }
-            for ci in 0..self.note_fx[t].len() {
-            let Some(proc) = self.note_fx[t].get_mut(ci) else { continue };
-            let Ok(started) = proc.ensure_processing_started() else { continue };
-            self.nfx_src.clear();
-            self.nfx_keep.clear();
-            for e in self.pev[t].as_slice() {
-                if e.kind == crate::plugin_events::EvKind::Param { self.nfx_keep.push_ev(*e); }
-                else { self.nfx_src.push_ev(*e); }
+            if self.note_fx[t].is_empty() || !self.has_plugin(t) {
+                continue;
             }
-            crate::plugin_events::flush_clap(&self.nfx_src, &mut self.nfx_in);
-            self.nfx_out.clear();
-            let ok = {
-                // Un plugin de notas no tiene audio, pero process() deduce el número
-                // de frames de los buffers: se le da el mismo puerto de salida de
-                // trabajo que a los instrumentos y se descarta.
-                let [pl, pr] = &mut *self.pbuf;
-                pl[..frames].fill(0.0);
-                pr[..frames].fill(0.0);
-                let mut audio_out = self.out_ports.with_output_buffers([AudioPortBuffer {
-                    latency: 0,
-                    channels: AudioPortBufferType::f32_output_only(
-                        [&mut pl[..frames], &mut pr[..frames]].into_iter()
-                    ),
-                }]);
-                let input_events = self.nfx_in.as_input();
-                let mut output_events = self.nfx_out.as_output();
-                started.process(
-                    &InputAudioBuffers::empty(), &mut audio_out,
-                    &input_events, &mut output_events,
-                    Some(self.steady), None,
-                ).is_ok()
-            };
-            if !ok { continue; } // si el plugin falla, las notas pasan sin transformar
-            self.pev[t].clear();
-            for e in self.nfx_keep.as_slice() { self.pev[t].push_ev(*e); }
-            crate::plugin_events::read_clap(&self.nfx_out, &mut self.pev[t]);
-            self.pev[t].sort_by_frame();
+            for ci in 0..self.note_fx[t].len() {
+                let Some(proc) = self.note_fx[t].get_mut(ci) else {
+                    continue;
+                };
+                let Ok(started) = proc.ensure_processing_started() else {
+                    continue;
+                };
+                self.nfx_src.clear();
+                self.nfx_keep.clear();
+                for e in self.pev[t].as_slice() {
+                    if e.kind == crate::plugin_events::EvKind::Param {
+                        self.nfx_keep.push_ev(*e);
+                    } else {
+                        self.nfx_src.push_ev(*e);
+                    }
+                }
+                crate::plugin_events::flush_clap(&self.nfx_src, &mut self.nfx_in);
+                self.nfx_out.clear();
+                let ok = {
+                    // Un plugin de notas no tiene audio, pero process() deduce el número
+                    // de frames de los buffers: se le da el mismo puerto de salida de
+                    // trabajo que a los instrumentos y se descarta.
+                    let [pl, pr] = &mut *self.pbuf;
+                    pl[..frames].fill(0.0);
+                    pr[..frames].fill(0.0);
+                    let mut audio_out = self.out_ports.with_output_buffers([AudioPortBuffer {
+                        latency: 0,
+                        channels: AudioPortBufferType::f32_output_only(
+                            [&mut pl[..frames], &mut pr[..frames]].into_iter(),
+                        ),
+                    }]);
+                    let input_events = self.nfx_in.as_input();
+                    let mut output_events = self.nfx_out.as_output();
+                    started
+                        .process(
+                            &InputAudioBuffers::empty(),
+                            &mut audio_out,
+                            &input_events,
+                            &mut output_events,
+                            Some(self.steady),
+                            None,
+                        )
+                        .is_ok()
+                };
+                if !ok {
+                    continue;
+                } // si el plugin falla, las notas pasan sin transformar
+                self.pev[t].clear();
+                for e in self.nfx_keep.as_slice() {
+                    self.pev[t].push_ev(*e);
+                }
+                crate::plugin_events::read_clap(&self.nfx_out, &mut self.pev[t]);
+                self.pev[t].sort_by_frame();
             } // cadena Note FX
         }
 
@@ -1394,26 +1925,38 @@ impl Renderer {
         // generan desde MIDI y su salida se suma a la pista.
         #[cfg(feature = "vst3")]
         for t in 0..n {
-            let Some(slot) = self.vst3_plugins[t].as_mut() else { continue; };
+            let Some(slot) = self.vst3_plugins[t].as_mut() else {
+                continue;
+            };
             let is_fx = !slot.is_instrument;
             let (in_l, in_r): (&[f32], &[f32]) = if is_fx {
                 (&self.bufs[t][0][..frames], &self.bufs[t][1][..frames])
             } else {
                 (&[], &[])
             };
-            if !vst3_slot::process(slot, self.pev[t].as_slice(), frames, in_l, in_r) { continue; }
+            if !vst3_slot::process(slot, self.pev[t].as_slice(), frames, in_l, in_r) {
+                continue;
+            }
 
             if !slot.buffers.outputs.is_empty() {
                 let out_bus = &slot.buffers.outputs[0];
                 let buf = &mut self.bufs[t];
                 if is_fx {
-                    for f in 0..frames { buf[0][f] = 0.0; buf[1][f] = 0.0; }
+                    for f in 0..frames {
+                        buf[0][f] = 0.0;
+                        buf[1][f] = 0.0;
+                    }
                 }
                 let ch_count = out_bus.channels.len().min(2);
                 for f in 0..frames {
-                    if ch_count >= 1 { buf[0][f] += out_bus.channels[0][f]; }
-                    if ch_count >= 2 { buf[1][f] += out_bus.channels[1][f]; }
-                    else             { buf[1][f] += out_bus.channels[0][f]; }
+                    if ch_count >= 1 {
+                        buf[0][f] += out_bus.channels[0][f];
+                    }
+                    if ch_count >= 2 {
+                        buf[1][f] += out_bus.channels[1][f];
+                    } else {
+                        buf[1][f] += out_bus.channels[0][f];
+                    }
                 }
             }
         }
@@ -1421,9 +1964,15 @@ impl Renderer {
         // ── Plugins CLAP: un process() por pista y bloque ──
         #[cfg(feature = "clap")]
         for t in 0..n {
-            if self.plugins[t].is_none() { continue; }
-            let Some(proc) = self.plugins[t].as_mut() else { continue };
-            let Ok(started) = proc.ensure_processing_started() else { continue };
+            if self.plugins[t].is_none() {
+                continue;
+            }
+            let Some(proc) = self.plugins[t].as_mut() else {
+                continue;
+            };
+            let Ok(started) = proc.ensure_processing_started() else {
+                continue;
+            };
             {
                 let [pl, pr] = &mut *self.pbuf;
                 pl[..frames].fill(0.0);
@@ -1431,7 +1980,7 @@ impl Renderer {
                 let mut audio_out = self.out_ports.with_output_buffers([AudioPortBuffer {
                     latency: 0,
                     channels: AudioPortBufferType::f32_output_only(
-                        [&mut pl[..frames], &mut pr[..frames]].into_iter()
+                        [&mut pl[..frames], &mut pr[..frames]].into_iter(),
                     ),
                 }]);
                 // Traduccion cola neutral -> CLAP. Sin alloc: EventBuffer ya
@@ -1440,9 +1989,12 @@ impl Renderer {
                 let input_events = self.ev[t].as_input();
                 let mut output_events = OutputEvents::void();
                 let _ = started.process(
-                    &InputAudioBuffers::empty(), &mut audio_out,
-                    &input_events, &mut output_events,
-                    Some(self.steady), None,
+                    &InputAudioBuffers::empty(),
+                    &mut audio_out,
+                    &input_events,
+                    &mut output_events,
+                    Some(self.steady),
+                    None,
                 );
             }
             let buf = &mut self.bufs[t];
@@ -1454,11 +2006,15 @@ impl Renderer {
         // ── FX de audio por pista (insert después del instrumento y de los clips de
         // audio): la mezcla de la pista entra al plugin y su salida la sustituye.
         // Sirve igual para pistas MIDI (salida del instrumento) y de audio.
-        for t in 0..n { self.process_inserts(t, frames); }
+        for t in 0..n {
+            self.process_inserts(t, frames);
+        }
         // M7 routing: pistas con salida a `TrackKind::Group` suman en el bus de grupo; no duplican a master.
         self.route_tracks(&audio, n, frames);
         #[cfg(feature = "clap")]
-        { self.steady = self.steady.wrapping_add(frames as u64); }
+        {
+            self.steady = self.steady.wrapping_add(frames as u64);
+        }
 
         // ── Motor de drums de Caja: render por segmentos entre golpes ──
         {
@@ -1476,13 +2032,36 @@ impl Renderer {
             // scene barrier y effective_quantize_ticks alinean los
             // lanzamientos al downbeat real de la batería.
             let gt_now = self.engine.global_ticks();
-            if gt_now < self.last_global_ticks { self.caja_scheduler.reset(); }
+            if gt_now < self.last_global_ticks {
+                self.caja_scheduler.reset();
+            }
             self.last_global_ticks = gt_now;
             let glt = self.caja_scheduler.groove_loop_ticks();
             self.engine.set_groove_loop_ticks(glt);
 
-            let sched_trigs = self.caja_scheduler.process(frames, audio.playing, audio.tempo as f64, song_beats);
-            
+            // GM4: ranura Groove activa selecciona su `Schedule` sin Mutex/Arc::new.
+            let groove_slot = self.engine.active_groove_slot(audio);
+            // Groove clip: el calendario por ranura se reproduce contra la
+            // fase local del propio clip, no contra el reloj global. Así los
+            // bloques de patrón (`PatternBlock`) caen donde se grabaron y el
+            // cambio Pattern 1 -> Pattern 2 suena dentro del loop del clip,
+            // se lance a principio o a mitad de canción.
+            let sched_beats = match groove_slot.and_then(|(t, _)| self.engine.active_playhead(t)) {
+                Some((pos_ticks, loop_ticks)) => {
+                    let start = pos_ticks - frames as f64 / spt;
+                    let start = if loop_ticks > 0 {
+                        start.rem_euclid(loop_ticks as f64)
+                    } else {
+                        start.max(0.0)
+                    };
+                    start * 4.0 / TICKS_PER_BAR as f64
+                }
+                None => song_beats,
+            };
+            let sched_trigs = self.caja_scheduler.process_with_slot(
+                frames, audio.playing, audio.tempo as f64, sched_beats, groove_slot,
+            );
+
             // Fusionar triggers manuales (pads físicos) + automáticos (scheduler)
             for i in 0..64 {
                 let (at, pad, vel) = sched_trigs[i];
@@ -1491,11 +2070,10 @@ impl Renderer {
                     self.caja_trig_count += 1;
                 }
             }
-            
+
             // Posición musical en beats: la necesita el re-dado automático
             // (rate = cada N compases) dentro de CajaEngine::trigger.
-            let song_beats =
-                self.engine.global_ticks() as f64 * 4.0 / TICKS_PER_BAR as f64;
+            let song_beats = self.engine.global_ticks() as f64 * 4.0 / TICKS_PER_BAR as f64;
 
             // Desestructurar el buffer para tener dos préstamos mutables
             // independientes (L y R) sin conflicto con el borrow checker.
@@ -1508,16 +2086,19 @@ impl Renderer {
             for &(at, pad, vel) in trigs.iter() {
                 let at = (at as usize).min(frames);
                 if at > pos {
-                    self.caja_engine.render(&mut cb_l[pos..at], &mut cb_r[pos..at]);
+                    self.caja_engine
+                        .render(&mut cb_l[pos..at], &mut cb_r[pos..at]);
                     pos = at;
                 }
                 let kit = &self.caja_kit;
                 let store = &self.caja_store;
                 // CajaEngine aplica la mezcla publicada mediante set_mixer().
-                self.caja_engine.trigger(pad as usize, vel, kit, store, song_beats);
+                self.caja_engine
+                    .trigger(pad as usize, vel, kit, store, song_beats);
             }
             if pos < frames {
-                self.caja_engine.render(&mut cb_l[pos..frames], &mut cb_r[pos..frames]);
+                self.caja_engine
+                    .render(&mut cb_l[pos..frames], &mut cb_r[pos..frames]);
             }
             self.caja_trig_count = 0;
 
@@ -1536,7 +2117,11 @@ impl Renderer {
                 1.0 + (fx_pitch - 0.5) * 2.0 // hasta 2x
             };
             // Tape stop feel: slew env toward target; when going down hard, ramp to stop.
-            let tape_slew = if pitch_target < self.groove_fx_tape_env { 0.0025 } else { 0.02 };
+            let tape_slew = if pitch_target < self.groove_fx_tape_env {
+                0.0025
+            } else {
+                0.02
+            };
             // Apply varispeed/tape by resampling in-place via scratch copy.
             if (pitch_target - 1.0).abs() > 0.001 || (self.groove_fx_tape_env - 1.0).abs() > 0.001 {
                 // copy to temp fixed stack arrays? MAX_BLOCK is 4096; two [f32;4096] on stack is ok.
@@ -1555,9 +2140,12 @@ impl Renderer {
                     cb_l[i] = tmp_l[s0] + (tmp_l[s1] - tmp_l[s0]) * frac;
                     cb_r[i] = tmp_r[s0] + (tmp_r[s1] - tmp_r[s0]) * frac;
                     posf += rate;
-                    if posf >= frames as f32 { 
+                    if posf >= frames as f32 {
                         // reached end: fill rest with tail/fade
-                        for j in i+1..frames { cb_l[j] = 0.0; cb_r[j] = 0.0; }
+                        for j in i + 1..frames {
+                            cb_l[j] = 0.0;
+                            cb_r[j] = 0.0;
+                        }
                         break;
                     }
                 }
@@ -1594,7 +2182,13 @@ impl Renderer {
             if fx_perform > 0.001 {
                 let bpm = audio.tempo.max(1.0) as f32;
                 // choose division by amount: low=1/8, mid=1/16, high=1/32
-                let div = if fx_perform < 0.34 { 0.5 } else if fx_perform < 0.67 { 0.25 } else { 0.125 }; // beats
+                let div = if fx_perform < 0.34 {
+                    0.5
+                } else if fx_perform < 0.67 {
+                    0.25
+                } else {
+                    0.125
+                }; // beats
                 let delay_samples = ((60.0 / bpm) * div * sr) as usize;
                 let delay_samples = delay_samples.clamp(1, 131071);
                 let send = fx_perform.clamp(0.0, 1.0) * 0.65;
@@ -1615,9 +2209,21 @@ impl Renderer {
             } else {
                 // decay feedback tails
                 let mut any = false;
-                for s in self.groove_fx_delay_l.iter_mut() { *s *= 0.95; if s.abs() > 1e-5 { any = true; } }
-                for s in self.groove_fx_delay_r.iter_mut() { *s *= 0.95; if s.abs() > 1e-5 { any = true; } }
-                if !any { self.groove_fx_delay_w = 0; }
+                for s in self.groove_fx_delay_l.iter_mut() {
+                    *s *= 0.95;
+                    if s.abs() > 1e-5 {
+                        any = true;
+                    }
+                }
+                for s in self.groove_fx_delay_r.iter_mut() {
+                    *s *= 0.95;
+                    if s.abs() > 1e-5 {
+                        any = true;
+                    }
+                }
+                if !any {
+                    self.groove_fx_delay_w = 0;
+                }
             }
 
             // Soft clip suave post-FX para evitar clipping al mover PITCH/MOD/PERFORM.
@@ -1664,11 +2270,14 @@ impl Renderer {
             let mut send_r = 0.0f32;
             for t in 0..n {
                 let (gl, gr, audible) = self.gains[t];
-                if !audible { continue; }
+                if !audible {
+                    continue;
+                }
                 // Mono: suma L+R (potencia constante) en ambos lados, para una entrada mono
                 // que llegó a un solo canal.
                 let (in_l, in_r) = if audio.tracks[t].mono {
-                    let m = (self.bufs[t][0][f] + self.bufs[t][1][f]) * std::f32::consts::FRAC_1_SQRT_2;
+                    let m =
+                        (self.bufs[t][0][f] + self.bufs[t][1][f]) * std::f32::consts::FRAC_1_SQRT_2;
                     (m, m)
                 } else {
                     (self.bufs[t][0][f], self.bufs[t][1][f])
@@ -1687,7 +2296,9 @@ impl Renderer {
                     send_r += r * gr * sa;
                 }
                 let pk = l.abs().max(r.abs()) * gl.max(gr);
-                if pk > self.peaks[t] { self.peaks[t] = pk; }
+                if pk > self.peaks[t] {
+                    self.peaks[t] = pk;
+                }
             }
             // El Groove tiene su propio master; el master general se aplica después a todo.
             let gl = self.caja_buf[0][f] * mod_mix.groove_master;
@@ -1695,16 +2306,21 @@ impl Renderer {
             ml += gl;
             mr += gr;
             let gp = gl.abs().max(gr.abs());
-            if gp > self.groove_peak { self.groove_peak = gp; }
+            if gp > self.groove_peak {
+                self.groove_peak = gp;
+            }
 
             // Metrónomo: configurable (siempre / solo count-in de rec / off) y subdivisión.
             let rec_count_in = audio.recording
                 && (0..audio.track_count as usize).any(|ti| {
-                    self.engine.active(ti).map(|a| a.scene == audio.rec_scene && a.state == ClipState::RecQueued).unwrap_or(false)
+                    self.engine
+                        .active(ti)
+                        .map(|a| a.scene == audio.rec_scene && a.state == ClipState::RecQueued)
+                        .unwrap_or(false)
                 });
             let metro_active = match audio.metronome_mode {
-                1 => rec_count_in, // Solo count-in de grabación
-                2 => false,        // Off
+                1 => rec_count_in,                     // Solo count-in de grabación
+                2 => false,                            // Off
                 _ => audio.metronome && audio.playing, // Siempre (cuando está on y sonando)
             };
             if metro_active && ticks_per_sample > 0.0 {
@@ -1715,14 +2331,28 @@ impl Renderer {
                     3 => beat_ticks / 8.0, // 1/32
                     1 => beat_ticks / 2.0, // 1/8
                     _ => beat_ticks,       // 1/4
-                }.max(1.0);
+                }
+                .max(1.0);
                 let prev_step = (prev / subdiv_ticks).floor();
                 let cur_step = (tick_f / subdiv_ticks).floor();
                 if cur_step > prev_step {
-                    let is_bar = ((cur_step as f64 * subdiv_ticks) % (beat_ticks * 4.0)).abs() < 1.0;
+                    let is_bar =
+                        ((cur_step as f64 * subdiv_ticks) % (beat_ticks * 4.0)).abs() < 1.0;
                     let is_beat = ((cur_step as f64 * subdiv_ticks) % beat_ticks).abs() < 1.0;
-                    self.metro_env = if is_bar { 0.32 } else if is_beat { 0.20 } else { 0.11 };
-                    self.metro_freq = if is_bar { 2200.0 } else if is_beat { 1400.0 } else { 900.0 };
+                    self.metro_env = if is_bar {
+                        0.32
+                    } else if is_beat {
+                        0.20
+                    } else {
+                        0.11
+                    };
+                    self.metro_freq = if is_bar {
+                        2200.0
+                    } else if is_beat {
+                        1400.0
+                    } else {
+                        900.0
+                    };
                     self.metro_phase = 0.0;
                 }
             } else if ticks_per_sample > 0.0 {
@@ -1732,8 +2362,11 @@ impl Renderer {
                 let s = self.metro_phase.sin() * self.metro_env;
                 ml += s;
                 mr += s;
-                self.metro_phase += self.metro_freq * std::f32::consts::TAU / self.sample_rate as f32;
-                if self.metro_phase > std::f32::consts::TAU { self.metro_phase -= std::f32::consts::TAU; }
+                self.metro_phase +=
+                    self.metro_freq * std::f32::consts::TAU / self.sample_rate as f32;
+                if self.metro_phase > std::f32::consts::TAU {
+                    self.metro_phase -= std::f32::consts::TAU;
+                }
                 // ~8 ms de decay
                 self.metro_env *= 0.92;
             } else {
@@ -1744,20 +2377,27 @@ impl Renderer {
             self.fx_send_r[f] = send_r;
             // Se escribe premaster: el retorno se suma en el segundo pasaje.
             let base = f * channels;
-            if channels == 1 { out[base] = (ml + mr) * 0.5; }
-            else {
+            if channels == 1 {
+                out[base] = (ml + mr) * 0.5;
+            } else {
                 out[base] = ml;
                 out[base + 1] = mr;
-                for c in 2..channels { out[base + c] = 0.0; }
+                for c in 2..channels {
+                    out[base + c] = 0.0;
+                }
             }
         }
 
         // Retorno compartido: todos los sends del bloque alimentan un solo FX.
         self.fx_return.process(
-            &self.fx_send_l[..frames], &self.fx_send_r[..frames],
-            &mut self.fx_wet_l[..frames], &mut self.fx_wet_r[..frames],
-            audio.fx_return_mode, audio.fx_return_level,
-            audio.fx_return_time, audio.fx_return_tone,
+            &self.fx_send_l[..frames],
+            &self.fx_send_r[..frames],
+            &mut self.fx_wet_l[..frames],
+            &mut self.fx_wet_r[..frames],
+            audio.fx_return_mode,
+            audio.fx_return_level,
+            audio.fx_return_time,
+            audio.fx_return_tone,
         );
         // Suma del retorno al premaster: así los inserts del bus Master
         // también procesan la señal húmeda.
@@ -1808,9 +2448,12 @@ impl Renderer {
             let l = l * audio.master_volume;
             let r = r * audio.master_volume;
             let mp = l.abs().max(r.abs());
-            if mp > self.peaks[MAX_TRACKS] { self.peaks[MAX_TRACKS] = mp; }
-            if channels == 1 { out[base] = (l + r) * 0.5; }
-            else {
+            if mp > self.peaks[MAX_TRACKS] {
+                self.peaks[MAX_TRACKS] = mp;
+            }
+            if channels == 1 {
+                out[base] = (l + r) * 0.5;
+            } else {
                 out[base] = l;
                 out[base + 1] = r;
             }
@@ -1822,7 +2465,9 @@ impl Renderer {
             if let Some(a) = self.engine.active(t) {
                 shared.rt.set_playhead(t, a.playhead);
                 shared.rt.set_active_scene(t, a.scene);
-            } else { shared.rt.set_active_scene(t, 0xFF); }
+            } else {
+                shared.rt.set_active_scene(t, 0xFF);
+            }
         }
         shared.rt.set_peak(MAX_TRACKS, self.peaks[MAX_TRACKS]);
         self.peaks[MAX_TRACKS] = 0.0;
@@ -1862,11 +2507,17 @@ impl Renderer {
                 let mon_gain = 0.8f32;
                 for t in 0..n {
                     let ta = &audio.tracks[t];
-                    if !ta.arm { continue; }
+                    if !ta.arm {
+                        continue;
+                    }
                     let (gl, gr, audible) = self.gains[t];
-                    if !audible { continue; }
+                    if !audible {
+                        continue;
+                    }
                     // Si su clip ya suena, se oye el clip (no el instrumento en vivo).
-                    if self.engine.active(t).is_some() { continue; }
+                    if self.engine.active(t).is_some() {
+                        continue;
+                    }
                     let ch_t = (ta.input_ch as usize).min(in_ch - 1);
                     let mut pk = 0.0f32;
                     for f in 0..frames {
@@ -1875,15 +2526,21 @@ impl Renderer {
                         let r = s * gr * audio.master_volume;
                         let base = f * out_ch;
                         if out_ch == 1 {
-                            if base < out.len() { out[base] += (l + r) * 0.5; }
+                            if base < out.len() {
+                                out[base] += (l + r) * 0.5;
+                            }
                         } else if base + 1 < out.len() {
                             out[base] += l;
                             out[base + 1] += r;
                         }
                         let a = s.abs() * gl.max(gr);
-                        if a > pk { pk = a; }
+                        if a > pk {
+                            pk = a;
+                        }
                     }
-                    if pk > self.peaks[t] { self.peaks[t] = pk; }
+                    if pk > self.peaks[t] {
+                        self.peaks[t] = pk;
+                    }
                 }
                 // El pico del input ya se contabiliza por pista en el monitoreo.
             }
@@ -1900,14 +2557,19 @@ impl Renderer {
             println!("[record] inicio: pista {} escena {}", rt + 1, rs + 1);
         } else if !self.rec_on && self.was_recording {
             // La toma se cierra en el clip donde EMPEZÓ, aunque el cursor se haya movido.
-            let (rt, rs) = self.rec_audio_slot.take()
+            let (rt, rs) = self
+                .rec_audio_slot
+                .take()
                 .unwrap_or((audio.rec_track as usize, audio.rec_scene as usize));
             if let Some(clip) = self.record_engine.stop_recording(rt, rs) {
                 let denom = (clip.sample_rate as usize * clip.channels as usize).max(1);
                 let secs = clip.samples.len() / denom;
                 println!(
                     "[record] fin: pista {} escena {} - {} muestras ({} s)",
-                    rt + 1, rs + 1, clip.samples.len(), secs
+                    rt + 1,
+                    rs + 1,
+                    clip.samples.len(),
+                    secs
                 );
                 // RT: SOLO deposita el clip ya asignado en el slot global.
                 // NO hay I/O ni alloc aquí: el loader escribe el WAV fuera.
@@ -1924,10 +2586,18 @@ impl Renderer {
             // Se graba SOLO el canal de entrada de la pista que graba (clip mono).
             let in_ch = self.audio_in_ch as usize;
             if in_ch > 0 && self.audio_in_scratch.len() >= frames * in_ch {
-                let rt = self.rec_clip.map(|(t, _)| t).unwrap_or(audio.rec_track as usize);
-                let ch_t = (audio.tracks[rt.min(n.saturating_sub(1))].input_ch as usize).min(in_ch - 1);
-                if self.rec_mono.len() != frames { self.rec_mono.resize(frames, 0.0); }
-                for f in 0..frames { self.rec_mono[f] = self.audio_in_scratch[f * in_ch + ch_t]; }
+                let rt = self
+                    .rec_clip
+                    .map(|(t, _)| t)
+                    .unwrap_or(audio.rec_track as usize);
+                let ch_t =
+                    (audio.tracks[rt.min(n.saturating_sub(1))].input_ch as usize).min(in_ch - 1);
+                if self.rec_mono.len() != frames {
+                    self.rec_mono.resize(frames, 0.0);
+                }
+                for f in 0..frames {
+                    self.rec_mono[f] = self.audio_in_scratch[f * in_ch + ch_t];
+                }
                 self.record_engine.write(&self.rec_mono[..frames]);
             }
         }
@@ -1939,33 +2609,51 @@ impl Renderer {
     /// Captura la salida final a un WAV estéreo 16-bit mientras el usuario
     /// mantiene pulsado REC global. Abre/cierra el archivo al vuelo; el
     /// BufWriter evita golpear el disco en cada muestra.
-    fn service_master_rec(&mut self, shared: &SessionShared, out: &[f32], frames: usize, channels: usize) {
+    fn service_master_rec(
+        &mut self,
+        shared: &SessionShared,
+        out: &[f32],
+        frames: usize,
+        channels: usize,
+    ) {
         use std::sync::atomic::Ordering as O;
 
         if shared.master_rec_stop.swap(false, O::Relaxed) {
             if let Some(w) = self.master_rec.take() {
                 let done = shared.master_rec_frames.load(O::Relaxed);
                 let secs = done as f64 / self.sample_rate.max(1) as f64;
-                let path = shared.master_rec_path.lock()
-                    .map(|p| p.clone()).unwrap_or_default();
+                let path = shared
+                    .master_rec_path
+                    .lock()
+                    .map(|p| p.clone())
+                    .unwrap_or_default();
                 let msg = match w.finalize() {
                     Ok(_) => format!("REC guardado · {} · {:.1}s", path, secs),
                     Err(e) => format!("REC: no se pudo cerrar el WAV: {e}"),
                 };
                 println!("[master-rec] {msg}");
-                if let Ok(mut i) = shared.master_rec_info.lock() { *i = msg; }
+                if let Ok(mut i) = shared.master_rec_info.lock() {
+                    *i = msg;
+                }
                 shared.master_rec_active.store(false, O::Relaxed);
             }
         }
 
         if shared.master_rec_start.swap(false, O::Relaxed) {
             // Si había una toma abierta (reinicio raro), ciérrala antes.
-            if let Some(w) = self.master_rec.take() { let _ = w.finalize(); }
-            let path = shared.master_rec_path.lock()
-                .map(|p| p.clone()).unwrap_or_default();
+            if let Some(w) = self.master_rec.take() {
+                let _ = w.finalize();
+            }
+            let path = shared
+                .master_rec_path
+                .lock()
+                .map(|p| p.clone())
+                .unwrap_or_default();
             if !path.is_empty() {
                 let file = std::path::Path::new(&path);
-                if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
                 let spec = hound::WavSpec {
                     channels: 2,
                     sample_rate: self.sample_rate,
@@ -1980,20 +2668,26 @@ impl Renderer {
                                 self.master_rec = Some(w);
                                 shared.master_rec_frames.store(0, O::Relaxed);
                                 shared.master_rec_active.store(true, O::Relaxed);
-                                if let Ok(mut i) = shared.master_rec_info.lock() { *i = "REC grabando…".into(); }
+                                if let Ok(mut i) = shared.master_rec_info.lock() {
+                                    *i = "REC grabando…".into();
+                                }
                                 println!("[master-rec] grabando en {path}");
                             }
                             Err(e) => {
                                 let msg = format!("REC: no se pudo crear el WAV: {e}");
                                 eprintln!("[master-rec] {msg}");
-                                if let Ok(mut i) = shared.master_rec_info.lock() { *i = msg; }
+                                if let Ok(mut i) = shared.master_rec_info.lock() {
+                                    *i = msg;
+                                }
                             }
                         }
                     }
                     Err(e) => {
                         let msg = format!("REC: no se pudo crear {}: {e}", path);
                         eprintln!("[master-rec] {msg}");
-                        if let Ok(mut i) = shared.master_rec_info.lock() { *i = msg; }
+                        if let Ok(mut i) = shared.master_rec_info.lock() {
+                            *i = msg;
+                        }
                     }
                 }
             }
@@ -2020,8 +2714,13 @@ pub fn start(shared: Arc<SessionShared>) -> Result<AudioHandle, String> {
     crate::clap_gui::install_alarm_handler();
     // Si se reinicia el audio durante una captura REC, el escritor anterior se
     // cierra al destruir el renderer y aquí se evita que la UI quede bloqueada.
-    if shared.master_rec_active.load(std::sync::atomic::Ordering::Relaxed) {
-        shared.master_rec_active.store(false, std::sync::atomic::Ordering::Relaxed);
+    if shared
+        .master_rec_active
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        shared
+            .master_rec_active
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut i) = shared.master_rec_info.lock() {
             *i = "REC interrumpido por reinicio de audio".into();
         }
@@ -2033,7 +2732,10 @@ pub fn start(shared: Arc<SessionShared>) -> Result<AudioHandle, String> {
     // Escape: LANZADERA_KEEP_WINEPREFIX=1 conserva la variable.
     if std::env::var_os("LANZADERA_KEEP_WINEPREFIX").is_none() {
         if let Some(v) = std::env::var_os("WINEPREFIX") {
-            println!("[lanzadera] quitando WINEPREFIX={:?} (yabridge auto-detecta por plugin)", v);
+            println!(
+                "[lanzadera] quitando WINEPREFIX={:?} (yabridge auto-detecta por plugin)",
+                v
+            );
             std::env::remove_var("WINEPREFIX");
         }
     }
@@ -2052,7 +2754,9 @@ pub fn start(shared: Arc<SessionShared>) -> Result<AudioHandle, String> {
 }
 
 fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioHandle, String> {
-    let device = host.default_output_device().ok_or("sin dispositivo de salida")?;
+    let device = host
+        .default_output_device()
+        .ok_or("sin dispositivo de salida")?;
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
     let channels = supported.channels() as usize;
     // Alinear la app a la tasa del grafo PipeWire (48000) para evitar remuestreo
@@ -2060,14 +2764,24 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     // Override manual: LANZADERA_RATE=48000 (o la tasa que quieras forzar).
     let sample_rate = {
         let default_rate = supported.sample_rate().0;
-        match std::env::var("LANZADERA_RATE").ok().and_then(|v| v.parse::<u32>().ok()) {
+        match std::env::var("LANZADERA_RATE")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
             Some(r) if (8000..=384000).contains(&r) => r,
             _ => {
-                let has48 = device.supported_output_configs().ok()
-                    .map(|mut it| it.any(|c| c.min_sample_rate().0 <= 48000 && 48000 <= c.max_sample_rate().0))
+                let has48 = device
+                    .supported_output_configs()
+                    .ok()
+                    .map(|mut it| {
+                        it.any(|c| c.min_sample_rate().0 <= 48000 && 48000 <= c.max_sample_rate().0)
+                    })
                     .unwrap_or(false);
                 if has48 && default_rate != 48000 {
-                    println!("[lanzadera] usando 48000 Hz (tasa del grafo) en vez de {} Hz", default_rate);
+                    println!(
+                        "[lanzadera] usando 48000 Hz (tasa del grafo) en vez de {} Hz",
+                        default_rate
+                    );
                     48000
                 } else {
                     default_rate
@@ -2077,7 +2791,8 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     };
     // El Default de ALSA suele ser grande y añade decenas de ms entre pulsar
     // una tecla y oírla. LANZADERA_BUFFER=256 (frames); 0 = Default del driver.
-    let want = std::env::var("LANZADERA_BUFFER").ok()
+    let want = std::env::var("LANZADERA_BUFFER")
+        .ok()
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(256);
     // En JACK/PipeWire el buffer lo fija el servidor (PIPEWIRE_LATENCY).
@@ -2097,7 +2812,11 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         }
     };
     if let cpal::BufferSize::Fixed(n) = buffer_size {
-        println!("[lanzadera] buffer: {} frames (~{:.1} ms)", n, n as f64 * 1000.0 / sample_rate as f64);
+        println!(
+            "[lanzadera] buffer: {} frames (~{:.1} ms)",
+            n,
+            n as f64 * 1000.0 / sample_rate as f64
+        );
     }
     if is_jack {
         println!("[lanzadera] JACK/PipeWire: quantum del servidor (PIPEWIRE_LATENCY)");
@@ -2125,12 +2844,20 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         let (tx, rx) = std::sync::mpsc::channel();
         let plugs: Vec<(usize, String, Option<String>, Option<String>)> = {
             let st = shared.state.lock().unwrap();
-            st.tracks.iter().enumerate()
-                .filter_map(|(i, tr)| tr.plugin_path.clone().map(|p| (i, p, tr.plugin_id.clone(), tr.plugin_state.clone())))
+            st.tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, tr)| {
+                    tr.plugin_path
+                        .clone()
+                        .map(|p| (i, p, tr.plugin_id.clone(), tr.plugin_state.clone()))
+                })
                 .collect()
         };
         for (t, path, id, state) in plugs {
-            if path.ends_with(".vst3") { continue; } // lo carga el bloque VST3
+            if path.ends_with(".vst3") {
+                continue;
+            } // lo carga el bloque VST3
             match clap_host::load(&path, id.as_deref(), sample_rate, MAX_BLOCK as u32, t) {
                 Ok((mut inst, proc, name, params)) => {
                     println!(
@@ -2180,10 +2907,15 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     {
         let plugs: Vec<(usize, String, Option<String>)> = {
             let st = shared.state.lock().unwrap();
-            st.tracks.iter().enumerate()
-                .filter_map(|(i, tr)| tr.plugin_path.as_ref()
-                    .filter(|p| p.trim_end_matches('/').ends_with(".vst3"))
-                    .map(|p| (i, p.clone(), tr.plugin_state.clone())))
+            st.tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, tr)| {
+                    tr.plugin_path
+                        .as_ref()
+                        .filter(|p| p.trim_end_matches('/').ends_with(".vst3"))
+                        .map(|p| (i, p.clone(), tr.plugin_state.clone()))
+                })
                 .collect()
         };
         for (t, path, state) in plugs {
@@ -2194,17 +2926,29 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                         t + 1,
                         slot.name,
                         slot.params.len(),
-                        if slot.is_instrument { "instrumento" } else { "efecto" },
+                        if slot.is_instrument {
+                            "instrumento"
+                        } else {
+                            "efecto"
+                        },
                         slot.has_editor
                     );
                     // Tabla RT param_idx -> id (misma que CLAP). VST3 trabaja en
                     // 0..1 normalizado, asi que min=0 y max=1: plain == normalizado.
-                    let infos: Vec<clap_host::PluginParamInfo> = slot.params.iter()
+                    let infos: Vec<clap_host::PluginParamInfo> = slot
+                        .params
+                        .iter()
                         .map(|p| clap_host::PluginParamInfo {
-                            id: p.id, name: p.name.clone(), value: p.value, min: 0.0, max: 1.0,
-                        }).collect();
+                            id: p.id,
+                            name: p.name.clone(),
+                            value: p.value,
+                            min: 0.0,
+                            max: 1.0,
+                        })
+                        .collect();
                     crate::clap_params::set_track_params(t, &infos);
-                    let ui_params: Vec<(String, String, f32)> = slot.params
+                    let ui_params: Vec<(String, String, f32)> = slot
+                        .params
                         .iter()
                         .map(|p| (p.id.to_string(), p.name.clone(), p.value))
                         .collect();
@@ -2213,7 +2957,9 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                     crate::clap_gui::set_open(t, false);
                     vst3_handles.push((t, slot.plugin.clone()));
                     if let Some(bytes) = state.as_deref().and_then(lanzadera_core::b64::decode) {
-                        if let Ok(mut pl) = slot.plugin.lock() { let _ = pl.load_state(&bytes); }
+                        if let Ok(mut pl) = slot.plugin.lock() {
+                            let _ = pl.load_state(&bytes);
+                        }
                     }
                     loaded.push((t, 0, 0, path.clone()));
                     vst3_plugins[t] = Some(slot);
@@ -2234,34 +2980,65 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     #[cfg(feature = "clap")]
     let mut note_fx: [Vec<Processor>; MAX_TRACKS] = std::array::from_fn(|_| Vec::new());
     #[allow(unused_mut)]
-    let mut fx_chains: [Vec<FxInst>; crate::clap_gui::CHAIN_TRACKS] = std::array::from_fn(|_| Vec::new());
+    let mut fx_chains: [Vec<FxInst>; crate::clap_gui::CHAIN_TRACKS] =
+        std::array::from_fn(|_| Vec::new());
     #[cfg(feature = "clap")]
     let mut fx_instances: Vec<(usize, clap_host::Instance)> = Vec::new();
     #[cfg(feature = "vst3")]
-    let mut fx_vst3_handles: Vec<(usize, std::sync::Arc<Mutex<vst3_host::plugin::Plugin>>)> = Vec::new();
+    let mut fx_vst3_handles: Vec<(usize, std::sync::Arc<Mutex<vst3_host::plugin::Plugin>>)> =
+        Vec::new();
     {
         type Chain = Vec<lanzadera_core::track::PluginSlot>;
         let slots: Vec<(usize, Chain, Chain, bool)> = {
             let st = shared.state.lock().unwrap();
-            let mut slots: Vec<(usize, Chain, Chain, bool)> = st.tracks.iter().enumerate().take(MAX_TRACKS).map(|(i, tr)| (
-                i,
-                tr.note_fx_chain.clone(),
-                tr.fx_chain.clone(),
-                tr.plugin_path.is_some(),
-            )).collect();
-            slots.push((crate::clap_gui::MASTER_BUS, Vec::new(), st.master_fx_chain.clone(), false));
-            slots.push((crate::clap_gui::GROOVE_BUS, Vec::new(), st.groove_fx_chain.clone(), false));
+            let mut slots: Vec<(usize, Chain, Chain, bool)> = st
+                .tracks
+                .iter()
+                .enumerate()
+                .take(MAX_TRACKS)
+                .map(|(i, tr)| {
+                    (
+                        i,
+                        tr.note_fx_chain.clone(),
+                        tr.fx_chain.clone(),
+                        tr.plugin_path.is_some(),
+                    )
+                })
+                .collect();
+            slots.push((
+                crate::clap_gui::MASTER_BUS,
+                Vec::new(),
+                st.master_fx_chain.clone(),
+                false,
+            ));
+            slots.push((
+                crate::clap_gui::GROOVE_BUS,
+                Vec::new(),
+                st.groove_fx_chain.clone(),
+                false,
+            ));
             slots
         };
         for (t, nchain, fchain, has_instr) in slots {
-            if nchain.len() > crate::clap_gui::CHAIN_MAX || fchain.len() > crate::clap_gui::CHAIN_MAX {
-                crate::clap_gui::notify(format!("⚠ {}: máximo {} plugins por cadena; el resto se ignora", bus_label(t), crate::clap_gui::CHAIN_MAX));
+            if nchain.len() > crate::clap_gui::CHAIN_MAX
+                || fchain.len() > crate::clap_gui::CHAIN_MAX
+            {
+                crate::clap_gui::notify(format!(
+                    "⚠ {}: máximo {} plugins por cadena; el resto se ignora",
+                    bus_label(t),
+                    crate::clap_gui::CHAIN_MAX
+                ));
             }
             if !has_instr && nchain.iter().any(|sl| !sl.bypass) {
-                crate::clap_gui::notify(format!("⚠ Note FX pista {}: la pista no tiene instrumento plugin; no se aplica", t + 1));
+                crate::clap_gui::notify(format!(
+                    "⚠ Note FX pista {}: la pista no tiene instrumento plugin; no se aplica",
+                    t + 1
+                ));
             }
             for (_i, slot) in nchain.iter().enumerate().take(crate::clap_gui::CHAIN_MAX) {
-                if slot.bypass || !has_instr { continue; }
+                if slot.bypass || !has_instr {
+                    continue;
+                }
                 if slot.path.trim_end_matches('/').ends_with(".vst3") {
                     crate::clap_gui::notify(format!("⚠ Note FX pista {}: los Note FX VST3 aún no se procesan; usa la versión CLAP", t + 1));
                     continue;
@@ -2270,25 +3047,40 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                 {
                     let i = _i;
                     let gui_id = crate::clap_gui::nfx_gui_id(t, i);
-                    match clap_host::load(&slot.path, slot.id.as_deref(), sample_rate, MAX_BLOCK as u32, gui_id) {
+                    match clap_host::load(
+                        &slot.path,
+                        slot.id.as_deref(),
+                        sample_rate,
+                        MAX_BLOCK as u32,
+                        gui_id,
+                    ) {
                         Ok((mut inst, proc, name, _params)) => {
                             println!("[lanzadera] Note FX {} pista {}: {}", i + 1, t + 1, name);
                             crate::clap_gui::probe(&mut inst, gui_id);
-                            if let Some(bytes) = slot.state.as_deref().and_then(lanzadera_core::b64::decode) {
+                            if let Some(bytes) =
+                                slot.state.as_deref().and_then(lanzadera_core::b64::decode)
+                            {
                                 let _ = clap_host::load_state(&mut inst, &bytes);
                             }
                             loaded.push((t, 1, i, slot.path.clone()));
                             note_fx[t].push(proc);
                             fx_instances.push((gui_id, inst));
                         }
-                        Err(e) => crate::clap_gui::notify(format!("⚠ Note FX {} pista {}: {}", i + 1, t + 1, e)),
+                        Err(e) => crate::clap_gui::notify(format!(
+                            "⚠ Note FX {} pista {}: {}",
+                            i + 1,
+                            t + 1,
+                            e
+                        )),
                     }
                 }
                 #[cfg(not(feature = "clap"))]
                 let _ = _i;
             }
             for (i, slot) in fchain.iter().enumerate().take(crate::clap_gui::CHAIN_MAX) {
-                if slot.bypass { continue; }
+                if slot.bypass {
+                    continue;
+                }
                 #[cfg(feature = "clap")]
                 let gui_id = crate::clap_gui::fx_gui_id(t, i);
                 #[cfg(not(feature = "clap"))]
@@ -2298,41 +3090,83 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                     match vst3_slot::load(&slot.path, sample_rate, MAX_BLOCK as u32) {
                         Ok(vslot) => {
                             if vslot.is_instrument {
-                                crate::clap_gui::notify(format!("⚠ FX {}: «{}» es un instrumento, no un efecto", bus_label(t), vslot.name));
+                                crate::clap_gui::notify(format!(
+                                    "⚠ FX {}: «{}» es un instrumento, no un efecto",
+                                    bus_label(t),
+                                    vslot.name
+                                ));
                             } else {
-                                println!("[lanzadera] FX VST3 {} en {}: {}", i + 1, bus_label(t), vslot.name);
+                                println!(
+                                    "[lanzadera] FX VST3 {} en {}: {}",
+                                    i + 1,
+                                    bus_label(t),
+                                    vslot.name
+                                );
                                 #[cfg(feature = "clap")]
                                 {
                                     crate::clap_gui::set_avail(gui_id, vslot.has_editor);
                                     crate::clap_gui::set_open(gui_id, false);
                                 }
-                                if let Some(bytes) = slot.state.as_deref().and_then(lanzadera_core::b64::decode) {
-                                    if let Ok(mut pl) = vslot.plugin.lock() { let _ = pl.load_state(&bytes); }
+                                if let Some(bytes) =
+                                    slot.state.as_deref().and_then(lanzadera_core::b64::decode)
+                                {
+                                    if let Ok(mut pl) = vslot.plugin.lock() {
+                                        let _ = pl.load_state(&bytes);
+                                    }
                                 }
                                 loaded.push((t, 2, i, slot.path.clone()));
                                 #[cfg(feature = "clap")]
                                 fx_vst3_handles.push((gui_id, vslot.plugin.clone()));
                                 #[cfg(not(feature = "clap"))]
                                 let _ = gui_id;
-                                fx_chains[t].push(FxInst::Vst3 { slot: vslot, uid: slot.slot_uid });
+                                fx_chains[t].push(FxInst::Vst3 {
+                                    slot: vslot,
+                                    uid: slot.slot_uid,
+                                });
                             }
                         }
-                        Err(e) => crate::clap_gui::notify(format!("⚠ FX VST3 {} en {}: {}", i + 1, bus_label(t), e)),
+                        Err(e) => crate::clap_gui::notify(format!(
+                            "⚠ FX VST3 {} en {}: {}",
+                            i + 1,
+                            bus_label(t),
+                            e
+                        )),
                     }
                 } else {
                     #[cfg(feature = "clap")]
-                    match clap_host::load(&slot.path, slot.id.as_deref(), sample_rate, MAX_BLOCK as u32, gui_id) {
+                    match clap_host::load(
+                        &slot.path,
+                        slot.id.as_deref(),
+                        sample_rate,
+                        MAX_BLOCK as u32,
+                        gui_id,
+                    ) {
                         Ok((mut inst, proc, name, _params)) => {
-                            println!("[lanzadera] FX CLAP {} en {}: {}", i + 1, bus_label(t), name);
+                            println!(
+                                "[lanzadera] FX CLAP {} en {}: {}",
+                                i + 1,
+                                bus_label(t),
+                                name
+                            );
                             crate::clap_gui::probe(&mut inst, gui_id);
-                            if let Some(bytes) = slot.state.as_deref().and_then(lanzadera_core::b64::decode) {
+                            if let Some(bytes) =
+                                slot.state.as_deref().and_then(lanzadera_core::b64::decode)
+                            {
                                 let _ = clap_host::load_state(&mut inst, &bytes);
                             }
                             loaded.push((t, 2, i, slot.path.clone()));
-                            fx_chains[t].push(FxInst::Clap { proc, uid: slot.slot_uid });
+                            fx_chains[t].push(FxInst::Clap {
+                                proc,
+                                uid: slot.slot_uid,
+                            });
                             fx_instances.push((gui_id, inst));
                         }
-                        Err(e) => crate::clap_gui::notify(format!("⚠ FX CLAP {} en {}: {}", i + 1, bus_label(t), e)),
+                        Err(e) => crate::clap_gui::notify(format!(
+                            "⚠ FX CLAP {} en {}: {}",
+                            i + 1,
+                            bus_label(t),
+                            e
+                        )),
                     }
                 }
             }
@@ -2370,7 +3204,10 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         }
     };
     let (audio_in_stream, audio_in_cons, audio_in_ch) = audio_in;
-    shared.input_channels.store(audio_in_ch.min(255) as u8, std::sync::atomic::Ordering::Relaxed);
+    shared.input_channels.store(
+        audio_in_ch.min(255) as u8,
+        std::sync::atomic::Ordering::Relaxed,
+    );
 
     let mut renderer = Renderer {
         engine: ClipEngine::new(sample_rate as f64),
@@ -2378,7 +3215,10 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         arrange_rt_arc: None,
         synth: Synth::new(sample_rate as f32),
         eq: EqBank::new(),
-        voices: std::array::from_fn(|_| TrackVoice { audio: None, midi: None }),
+        voices: std::array::from_fn(|_| TrackVoice {
+            audio: None,
+            midi: None,
+        }),
         events: Vec::with_capacity(256),
         midi_out: MidiOut::new(),
         gains: [(0.0, 0.0, false); MAX_TRACKS],
@@ -2422,7 +3262,9 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         #[cfg(feature = "clap")]
         ev: std::array::from_fn(|_| EventBuffer::with_capacity(MAX_EVENTS)),
         #[cfg(feature = "clap")]
-        pev: Box::new(std::array::from_fn(|_| crate::plugin_events::PluginEvents::new())),
+        pev: Box::new(std::array::from_fn(|_| {
+            crate::plugin_events::PluginEvents::new()
+        })),
         #[cfg(feature = "clap")]
         pbuf: Box::new([[0.0; MAX_BLOCK]; 2]),
         #[cfg(feature = "clap")]
@@ -2464,24 +3306,28 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     let _ = &mut renderer;
 
     let cb_shared = shared.clone();
-    let stream = device.build_output_stream(
-        &cfg,
-        move |out: &mut [f32], _info| {
-            // Paso 1 CLAP: marca este hilo como el de audio para
-            // clap_host_thread_check. Idempotente y RT-safe: es un único
-            // store en un thread-local (sin locks, sin alloc, ~1 ns).
-            // Además hace que clap_services::wake() NO toque egui desde
-            // aquí: un request_callback en RT solo setea el flag y lo
-            // atiende el hilo principal en el siguiente poll().
-            #[cfg(feature = "clap")]
-            crate::clap_services::mark_audio_thread();
+    let stream = device
+        .build_output_stream(
+            &cfg,
+            move |out: &mut [f32], _info| {
+                // Paso 1 CLAP: marca este hilo como el de audio para
+                // clap_host_thread_check. Idempotente y RT-safe: es un único
+                // store en un thread-local (sin locks, sin alloc, ~1 ns).
+                // Además hace que clap_services::wake() NO toque egui desde
+                // aquí: un request_callback en RT solo setea el flag y lo
+                // atiende el hilo principal en el siguiente poll().
+                #[cfg(feature = "clap")]
+                crate::clap_services::mark_audio_thread();
 
-            let chunk = MAX_BLOCK * channels.max(1);
-            for piece in out.chunks_mut(chunk) { renderer.render(piece, &cb_shared); }
-        },
-        |e| eprintln!("[lanzadera] error de audio: {}", e),
-        None,
-    ).map_err(|e| e.to_string())?;
+                let chunk = MAX_BLOCK * channels.max(1);
+                for piece in out.chunks_mut(chunk) {
+                    renderer.render(piece, &cb_shared);
+                }
+            },
+            |e| eprintln!("[lanzadera] error de audio: {}", e),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
 
     Ok(AudioHandle {

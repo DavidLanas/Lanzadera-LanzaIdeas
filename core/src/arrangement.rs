@@ -330,6 +330,10 @@ pub enum AutomationTarget {
     Macro(u8),
     MasterVolume,
     GrooveMaster,
+    /// Groove/Caja FX global, recorded separately from pattern variations.
+    GrooveFxPitch,
+    GrooveFxFilter,
+    GrooveFxPerform,
     Tempo,
 }
 
@@ -343,6 +347,9 @@ impl AutomationTarget {
             AutomationTarget::Macro(i) => format!("Macro {}", i + 1),
             AutomationTarget::MasterVolume => "Master".into(),
             AutomationTarget::GrooveMaster => "Groove master".into(),
+            AutomationTarget::GrooveFxPitch => "Groove pitch".into(),
+            AutomationTarget::GrooveFxFilter => "Groove filter".into(),
+            AutomationTarget::GrooveFxPerform => "Groove perform".into(),
             AutomationTarget::Tempo => "Tempo".into(),
         }
     }
@@ -415,6 +422,12 @@ pub enum ClipSourceKind {
     },
     Composite {
         segments: Vec<SourceSegment>,
+    },
+    /// Groove Machine: mini-arrange `PatternSequenceClip` referencing `GroovePatternBank` by `PatternId`.
+    /// No notes are copied; patterns are shared until `make_unique`.
+    GroovePatternSequence {
+        sequence: crate::groove::PatternSequenceClip,
+        length_tick: u64,
     },
 }
 
@@ -957,18 +970,28 @@ mod tests {
     }
 }
 
-
 /// Evaluar una `AutomationLane` en `tick`. `Off` → `None`; `Read/Touch/Latch/Write` leen.
 pub fn automation_value(lane: &AutomationLane, tick: u64) -> Option<f32> {
-    if lane.mode == AutomationMode::Off { return None; }
-    if lane.points.is_empty() { return None; }
+    if lane.mode == AutomationMode::Off {
+        return None;
+    }
+    if lane.points.is_empty() {
+        return None;
+    }
     // Sorted por tick; usar slice order (migración normaliza). Buscar segmento.
     let pts = &lane.points;
-    if tick <= pts[0].tick { return Some(pts[0].value); }
-    if tick >= pts[pts.len()-1].tick { return Some(pts[pts.len()-1].value); }
+    if tick <= pts[0].tick {
+        return Some(pts[0].value);
+    }
+    if tick >= pts[pts.len() - 1].tick {
+        return Some(pts[pts.len() - 1].value);
+    }
     let mut i = 0;
-    while i + 1 < pts.len() && pts[i+1].tick <= tick { i += 1; }
-    let a = pts[i]; let b = pts[i+1];
+    while i + 1 < pts.len() && pts[i + 1].tick <= tick {
+        i += 1;
+    }
+    let a = pts[i];
+    let b = pts[i + 1];
     let span = (b.tick - a.tick).max(1) as f32;
     let t = ((tick - a.tick) as f32 / span).clamp(0.0, 1.0);
     let v = match a.curve {
@@ -984,4 +1007,6 @@ pub fn automation_value(lane: &AutomationLane, tick: u64) -> Option<f32> {
 }
 
 /// Puntos de una `Curve` en forma (no requiere UI).
-pub fn curve_is_ramp(c: Curve) -> bool { !matches!(c, Curve::Hold) }
+pub fn curve_is_ramp(c: Curve) -> bool {
+    !matches!(c, Curve::Hold)
+}

@@ -11,7 +11,7 @@
 //! (Fase 2); Trigger, Toggle y Legato ya están implementados.
 use lanzadera_core::audio_state::{ClipMeta, SessionAudio};
 use lanzadera_core::control::ControlCmd;
-use lanzadera_core::{ClipState, FollowAction, LaunchMode, Quantize, Spsc, MAX_SCENES, MAX_TRACKS, PPQ, TICKS_PER_BAR};
+use lanzadera_core::{ClipState, FollowAction, LaunchMode, Quantize, Spsc, MAX_SCENES, MAX_TRACKS, PPQ};
 
 #[derive(Clone, Copy, Debug)]
 pub enum ClipEvent {
@@ -142,6 +142,17 @@ impl ClipEngine {
 
     pub fn active(&self, t: usize) -> Option<ActiveClip> { self.active[t] }
 
+    /// Primera ranura Groove sonando, para selección Caja por ranura sin locks.
+    pub fn active_groove_slot(&self, audio: &SessionAudio) -> Option<(usize, usize)> {
+        for t in 0..audio.track_count as usize {
+            if let Some(a) = self.active[t] {
+                let scene = a.scene as usize;
+                if audio.clip_meta(t, scene).groove { return Some((t, scene)); }
+            }
+        }
+        None
+    }
+
     /// Detiene de inmediato el clip activo de una pista y emite el evento
     /// correspondiente.
     ///
@@ -178,6 +189,22 @@ impl ClipEngine {
         self.fractional = 0.0;
     }
 
+    /// Salta el transporte a `tick` (PPQ=480), alineando también la fase de los
+    /// clips del launcher que estén sonando. Sin locks ni reservas: lo llama el
+    /// hilo de audio al consumir `SessionShared::seek_req`.
+    pub fn seek_ticks(&mut self, tick: u64) {
+        self.global_ticks = tick;
+        self.fractional = 0.0;
+        self.restart_q = None;
+        for a in self.active.iter_mut().flatten() {
+            let loop_len = a.loop_ticks as u64;
+            if loop_len > 0 {
+                a.playhead = (self.global_ticks % loop_len) as u32;
+            }
+            a.just_started = false;
+        }
+    }
+
     /// Samples por tick al tempo actual (para el render de audio).
     pub fn samples_per_tick(&self) -> f64 { self.samples_per_tick }
 
@@ -185,6 +212,17 @@ impl ClipEngine {
     /// de tick acumulada). La usa el callback de audio por cada frame.
     pub fn phase_frames(&self, t: usize) -> Option<f64> {
         self.active[t].map(|a| a.playhead as f64 * self.samples_per_tick + self.fractional)
+    }
+
+    /// Playhead local del clip activo en ticks (al final del bloque procesado)
+    /// y longitud del loop. Permite que un calendario por ranura (Groove clip)
+    /// se reproduzca contra la fase del propio clip, no contra el reloj global.
+    /// Lock-free; sin asignación.
+    pub fn active_playhead(&self, t: usize) -> Option<(f64, u64)> {
+        self.active[t].map(|a| (
+            a.playhead as f64 + self.fractional / self.samples_per_tick.max(1.0),
+            a.loop_ticks as u64,
+        ))
     }
 
     /// Los ticks NO dependen del tempo (480 PPQ fijo); el tempo solo cambia
@@ -305,7 +343,7 @@ impl ClipEngine {
                     });
                 }
             }
-            self.pending[t] = Some(PendingTrigger { scene: s as u8, action: TrigAction::Launch, quantize_ticks: self.effective_quantize_ticks(meta.quantize, meta.loop_bars.max(1) as u64 * TICKS_PER_BAR), restart: false });
+            self.pending[t] = Some(PendingTrigger { scene: s as u8, action: TrigAction::Launch, quantize_ticks: self.effective_quantize_ticks(meta.quantize, meta.effective_loop_ticks()), restart: false });
             Self::emit(out, ClipEvent::StateChange { track: t as u8, scene: s as u8, new_state: ClipState::Triggered });
         }
     }
@@ -371,7 +409,7 @@ impl ClipEngine {
             }
         }
 
-        let loop_ticks = meta.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32;
+        let loop_ticks = meta.effective_loop_ticks().min(u32::MAX as u64) as u32;
         // Fase del playhead al arrancar:
         // - Legato: hereda la fase del clip anterior de la pista.
         // - Quantize Immediate: se engancha al reloj global (mismo grid que
@@ -474,7 +512,7 @@ impl ClipEngine {
                 // suena lo adopta al instante (antes quedaba con la longitud con
                 // que arrancó hasta el siguiente stop global).
                 if m.exists {
-                    let nl = m.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32;
+                    let nl = m.effective_loop_ticks().min(u32::MAX as u64) as u32;
                     if nl != a.loop_ticks {
                         a.loop_ticks = nl;
                         a.playhead %= nl;

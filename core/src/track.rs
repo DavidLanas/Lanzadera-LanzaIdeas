@@ -247,3 +247,9 @@ impl Track {
         self.remote_controls.sync_devices(has_instrument, &note_uids, &fx_uids);
     }
 }
+
+
+/// Groove Machine lives on a normal `Instrument` track named `Groove`; no `TrackKind::Groove`.
+pub fn is_groove_track(track: &Track) -> bool {
+    track.name.eq_ignore_ascii_case("Groove")
+}

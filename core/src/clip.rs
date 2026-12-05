@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 David Lanas
 //! Clip y su máquina de estados (Session View de Bitwig).
-use serde::{Deserialize, Serialize};
 use crate::{PPQ, TICKS_PER_BAR};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClipState {
     Empty,
-    Triggered,   // esperando al siguiente punto de quantize para arrancar
+    Triggered, // esperando al siguiente punto de quantize para arrancar
     Playing,
     Stopping,    // fade-out o wait-to-end antes de detenerse
     Recording,   // grabando audio o MIDI en slot vacío
@@ -16,18 +16,40 @@ pub enum ClipState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LaunchMode { Trigger, Toggle, Gate, Legato, Repeat }
+pub enum LaunchMode {
+    Trigger,
+    Toggle,
+    Gate,
+    Legato,
+    Repeat,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FollowAction { None, Next, Previous, First, Last, Stop, Random, Again, JumpTo(u8) }
+pub enum FollowAction {
+    None,
+    Next,
+    Previous,
+    First,
+    Last,
+    Stop,
+    Random,
+    Again,
+    JumpTo(u8),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Quantize {
     Immediate,
-    Eighth, Quarter, Half,
-    One, Two, Four, Eight, // en barras
+    Eighth,
+    Quarter,
+    Half,
+    One,
+    Two,
+    Four,
+    Eight, // en barras
     /// Subdivisiones finas: 1/16 y 1/32 de negra.
-    Sixteenth, ThirtySecond,
+    Sixteenth,
+    ThirtySecond,
 }
 
 impl Quantize {
@@ -53,10 +75,10 @@ pub struct Clip {
     pub state: ClipState,
     pub launch_mode: LaunchMode,
     pub follow_action: FollowAction,
-    pub follow_bars: u8,   // después de N barras → follow_action (0 = usar loop_count)
+    pub follow_bars: u8, // después de N barras → follow_action (0 = usar loop_count)
     pub quantize: Quantize,
-    pub loop_bars: u8,     // longitud del loop
-    pub loop_count: u8,    // veces a repetir (0 = infinito)
+    pub loop_bars: u8,  // longitud del loop
+    pub loop_count: u8, // veces a repetir (0 = infinito)
     pub name: String,
     pub color: [u8; 3],
     pub audio_path: Option<String>,
@@ -74,11 +96,38 @@ pub struct Clip {
     /// Semilla para randomness reproducible de notas/operadores.
     #[serde(default)]
     pub seed: u64,
+    /// Groove Machine only: slot contient `PatternSequenceClip`; other tracks ignore.
+    #[serde(default)]
+    pub groove_sequence: Option<crate::groove::PatternSequenceClip>,
 }
 
-fn default_probability() -> f32 { 1.0 }
-fn default_release_vel() -> u8 { 64 }
-fn default_gain() -> f32 { 1.0 }
+impl Clip {
+    /// Longitud efectiva del clip: `groove_sequence`, no `loop_bars`, si existe.
+    pub fn groove_loop_ticks(&self) -> u32 {
+        self.groove_sequence.as_ref()
+            .map(|g| g.length_ticks.max(1).min(u32::MAX as u64) as u32)
+            .unwrap_or(0)
+    }
+
+    /// Longitud efectiva para ClipLaunch/Arranger (compás MIDI/audio o Groove).
+    pub fn effective_loop_ticks(&self) -> u64 {
+        if let Some(g) = &self.groove_sequence {
+            g.length_ticks.max(1)
+        } else {
+            self.loop_bars.max(1) as u64 * TICKS_PER_BAR
+        }
+    }
+}
+
+fn default_probability() -> f32 {
+    1.0
+}
+fn default_release_vel() -> u8 {
+    64
+}
+fn default_gain() -> f32 {
+    1.0
+}
 
 impl Default for Clip {
     fn default() -> Self {
@@ -98,6 +147,7 @@ impl Default for Clip {
             loop_start_sec: 0.0,
             muted: false,
             seed: 0,
+            groove_sequence: None,
         }
     }
 }
@@ -175,7 +225,10 @@ mod follow_jump_tests {
 
     #[test]
     fn jump_to_serializa_y_vuelve() {
-        let c = Clip { follow_action: FollowAction::JumpTo(12), ..Default::default() };
+        let c = Clip {
+            follow_action: FollowAction::JumpTo(12),
+            ..Default::default()
+        };
         let j = serde_json::to_string(&c).unwrap();
         let back: Clip = serde_json::from_str(&j).unwrap();
         assert_eq!(back.follow_action, FollowAction::JumpTo(12));
@@ -185,7 +238,10 @@ mod follow_jump_tests {
     fn los_proyectos_antiguos_siguen_cargando() {
         // Los FollowAction sin dato se serializan por nombre: añadir JumpTo
         // no cambia ese formato.
-        let c = Clip { follow_action: FollowAction::Next, ..Default::default() };
+        let c = Clip {
+            follow_action: FollowAction::Next,
+            ..Default::default()
+        };
         let j = serde_json::to_string(&c).unwrap();
         assert!(j.contains("\"Next\""));
         let back: Clip = serde_json::from_str(&j).unwrap();

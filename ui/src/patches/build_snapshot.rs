@@ -16,6 +16,7 @@ pub fn build_snapshot(state: &SessionState) -> SessionSnapshot {
     let transport = snapshot_transport(state);
     let groove = Some(GrooveSnapshotRow {
         name: "Groove".to_string(),
+        armed: groove_idx.and_then(|i| state.tracks.get(i)).map(|t| t.arm).unwrap_or(false),
         clips: groove_idx
             .and_then(|i| state.tracks.get(i))
             .map(|t| (0..scene_count).map(|si| t.clips.get(si).and_then(|c| c.as_ref()).map(snapshot_clip)).collect())
