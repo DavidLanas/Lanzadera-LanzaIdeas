@@ -62,6 +62,8 @@ pub enum ArrangerTool {
     Blade,
     Eraser,
     Mute,
+    /// Selección de rango de tiempo (arrastre horizontal).
+    TimeSelect,
 }
 
 impl ArrangerTool {
@@ -72,6 +74,7 @@ impl ArrangerTool {
             ArrangerTool::Blade => "Cuchilla",
             ArrangerTool::Eraser => "Borrador",
             ArrangerTool::Mute => "Silenciar",
+            ArrangerTool::TimeSelect => "Tiempo",
         }
     }
 }

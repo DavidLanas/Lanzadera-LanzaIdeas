@@ -44,7 +44,7 @@ const STATUS_H: f32 = 22.0;
 const TRACK_W: f32 = 196.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArrangerDragKind { Move, ResizeLeft, ResizeRight, RubberBand }
+pub enum ArrangerDragKind { Move, ResizeLeft, ResizeRight, RubberBand, FadeIn, FadeOut, LoopHandle, SlipLeft, SlipRight, TrackBorder, TimeSelect }
 
 #[derive(Clone, Debug)]
 pub struct ArrangerDrag {
@@ -57,7 +57,16 @@ pub struct ArrangerDrag {
     pub orig_len: u64,
     pub orig_track_id: u64,
     pub orig_content_offset: u64,
+    pub orig_fade_in: u64,
+    pub orig_fade_out: u64,
+    pub orig_loop_count: u32,
     pub items: Vec<(u64, u64, u64)>, // (clip_id, orig_start, orig_track_id)
+}
+
+impl ArrangerDrag {
+    fn new(clip_id: u64, start_track: usize, orig_start: u64, orig_len: u64, orig_track_id: u64, orig_content_offset: u64) -> Self {
+        Self { kind: ArrangerDragKind::Move, clip_id, start_pos: egui::Pos2::ZERO, start_tick: orig_start, start_track, orig_start, orig_len, orig_track_id, orig_content_offset, orig_fade_in: 0, orig_fade_out: 0, orig_loop_count: 0, items: vec![(clip_id, orig_start, orig_track_id)] }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -65,12 +74,6 @@ pub struct ArrangerAutoDrag {
     pub track_id: u64,
     pub lane_index: usize,
     pub orig_tick: u64,
-}
-
-impl ArrangerDrag {
-    fn new(clip_id: u64, start_track: usize, orig_start: u64, orig_len: u64, orig_track_id: u64, orig_content_offset: u64) -> Self {
-        Self { kind: ArrangerDragKind::Move, clip_id, start_pos: egui::Pos2::ZERO, start_tick: orig_start, start_track, orig_start, orig_len, orig_track_id, orig_content_offset, items: vec![(clip_id, orig_start, orig_track_id)] }
-    }
 }
 
 struct ArrangerSnap {
@@ -196,7 +199,7 @@ fn add_track_end(shared: &SessionShared) {
 }
 
 fn tool_short_label(t: ArrangerTool) -> &'static str {
-    match t { ArrangerTool::Pointer => "V", ArrangerTool::Pencil => "P", ArrangerTool::Blade => "B", ArrangerTool::Eraser => "E", ArrangerTool::Mute => "M" }
+    match t { ArrangerTool::Pointer => "V", ArrangerTool::Pencil => "P", ArrangerTool::Blade => "B", ArrangerTool::Eraser => "E", ArrangerTool::Mute => "M", ArrangerTool::TimeSelect => "T" }
 }
 
 // ── render ──────────────────────────────────────────────────────────────────
@@ -240,7 +243,7 @@ pub fn render(ctx: &egui::Context, shared: &SessionShared, view: &mut SessionVie
 fn render_toolbar(ui: &mut egui::Ui, shared: &SessionShared, view: &mut SessionView, snap: &ArrangerSnap) {
     ui.horizontal(|ui| {
         for tool in [
-            ArrangerTool::Pointer, ArrangerTool::Pencil, ArrangerTool::Blade, ArrangerTool::Eraser, ArrangerTool::Mute,
+            ArrangerTool::Pointer, ArrangerTool::Pencil, ArrangerTool::Blade, ArrangerTool::Eraser, ArrangerTool::Mute, ArrangerTool::TimeSelect,
         ] {
             let label = tool_short_label(tool);
             let tip = match tool {
@@ -249,6 +252,7 @@ fn render_toolbar(ui: &mut egui::Ui, shared: &SessionShared, view: &mut SessionV
                 ArrangerTool::Blade => "Herramienta Cuchilla: cortar clip en el cursor (S)",
                 ArrangerTool::Eraser => "Herramienta Borrador: eliminar clip",
                 ArrangerTool::Mute => "Herramienta Mute: silenciar/activar clip",
+                ArrangerTool::TimeSelect => "Herramienta Selección de tiempo: arrastrar para seleccionar rango/loop",
             };
             let r = ui.button(label);
             if r.clicked() { set_view(shared, move |v| v.tool = tool); }
@@ -1028,6 +1032,23 @@ fn render_timeline(ctx: &egui::Context, shared: &SessionShared, view: &mut Sessi
                 paint_drag_preview(ui, &painter, snap, &layout, rect, view, zoom);
                 paint_band(&painter, view);
                 interact_canvas(ui, shared, view, &snap, &layout, rect, &resp, zoom);
+                // Vista previa de herramienta (cuchilla/selección de tiempo)
+                match snap.arrangement.view.tool {
+                    ArrangerTool::Blade => {
+                        if let Some(pos) = ui.ctx().pointer_hover_pos() {
+                            if rect.contains(pos) {
+                                let tick = snap.arrangement.snap_tick(((pos.x - rect.left()) / zoom).max(0.0) as u64);
+                                let x = rect.left() + tick as f32 * zoom;
+                                ui.painter().line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 120, 120, 180)));
+                                ui.painter().text(pos2(x + 4.0, rect.top() + 4.0), Align2::LEFT_TOP, "corte", FontId::proportional(9.0), Color32::from_rgba_unmultiplied(255, 120, 120, 180));
+                            }
+                        }
+                    }
+                    ArrangerTool::TimeSelect => {
+                        // banda ya visible via paint_band/arr_band
+                    }
+                    _ => {}
+                }
             });
             view.arr_h_scroll = scroll_out.state.offset.x;
             view.arr_v_scroll = scroll_out.state.offset.y;
@@ -1116,6 +1137,47 @@ fn paint_clips(painter: &egui::Painter, shared: &SessionShared, snap: &ArrangerS
             let col = if c.color == [70,70,70] { track_col } else { Color32::from_rgb(c.color[0], c.color[1], c.color[2]) };
             painter.rect_filled(r, 2.0, col.gamma_multiply(if c.muted { 0.18 } else { 0.35 }));
             painter.rect_stroke(r, 2.0, Stroke::new(1.0, col.gamma_multiply(if c.muted { 0.35 } else { 0.85 })));
+
+            // Fades (asas en esquinas superiores)
+            if c.fade_in.length_tick > 0 {
+                let fx = r.left() + (c.fade_in.length_tick as f32 * zoom).min(r.width());
+                painter.line_segment([pos2(r.left(), r.top()+1.0), pos2(fx.min(r.right()), r.bottom()-1.0)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255,255,255,120)));
+                painter.circle_filled(pos2(r.left()+4.0, r.top()+4.0), 3.0, Color32::from_rgba_unmultiplied(255,255,255,160));
+            }
+            if c.fade_out.length_tick > 0 {
+                let fx = r.right() - (c.fade_out.length_tick as f32 * zoom).min(r.width());
+                painter.line_segment([pos2(fx.max(r.left()), r.bottom()-1.0), pos2(r.right(), r.top()+1.0)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255,255,255,120)));
+                painter.circle_filled(pos2(r.right()-4.0, r.top()+4.0), 3.0, Color32::from_rgba_unmultiplied(255,255,255,160));
+            }
+            // Repeticiones de loop (línea punteada) / loop_count
+            let loop_len = c.loop_length_tick.max(c.length_tick).max(1);
+            if c.loop_count > 0 {
+                let mut rep = 1u32;
+                while rep <= c.loop_count {
+                    let x = r.left() + (loop_len as f32 * rep as f32 * zoom);
+                    if x >= r.right() { break; }
+                    let mut y = r.top();
+                    while y < r.bottom() {
+                        let y2 = (y + 3.0).min(r.bottom());
+                        painter.line_segment([pos2(x, y), pos2(x, y2)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255,255,255,90)));
+                        y += 6.0;
+                    }
+                    rep += 1;
+                }
+            } else if c.loop_length_tick > 0 && c.loop_length_tick < c.length_tick {
+                let mut x = r.left() + (c.loop_length_tick as f32 * zoom);
+                while x < r.right() - 2.0 {
+                    let mut y = r.top();
+                    while y < r.bottom() {
+                        let y2 = (y + 3.0).min(r.bottom());
+                        painter.line_segment([pos2(x, y), pos2(x, y2)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255,255,255,70)));
+                        y += 6.0;
+                    }
+                    x += c.loop_length_tick as f32 * zoom;
+                }
+            }
+            // Loop handle visual
+            painter.rect_filled(egui::Rect::from_min_size(pos2(r.right()-7.0, r.top()+1.0), egui::vec2(6.0, 6.0)), 1.0, Color32::from_rgba_unmultiplied(255,255,255,70));
 
             // Contenido: notas MIDI o forma de onda real para audio.
             let inner = r.shrink2(egui::vec2(2.0, 12.0));
@@ -1314,9 +1376,20 @@ fn drag_info(snap: &ArrangerSnap, layout: &TrackLayout, d: &ArrangerDrag, drop: 
     (delta, track_delta, new_start)
 }
 
-fn hit_test_clip(snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, track_index: usize, pos: egui::Pos2, zoom: f32) -> Option<(u64, i8)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipZone {
+    Body,
+    EdgeLeft,
+    EdgeRight,
+    LoopHandle,
+    FadeIn,
+    FadeOut,
+}
+
+fn hit_test_clip(snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, track_index: usize, pos: egui::Pos2, zoom: f32) -> Option<(u64, ClipZone)> {
     const EDGE: f32 = 6.0;
-    let mut best: Option<(u64, i8)> = None;
+    const HANDLE: f32 = 8.0;
+    let mut best: Option<(u64, ClipZone)> = None;
     for c in &snap.arrangement.clips {
         if c.track_id != snap.tracks.get(track_index).map(|t| t.id).unwrap_or(0) { continue; }
         let top = rect.top() + layout.tops.get(track_index).copied().unwrap_or(0.0);
@@ -1324,11 +1397,39 @@ fn hit_test_clip(snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, track_in
         let x0 = rect.left() + (c.start_tick as f32) * zoom;
         let x1 = x0 + (c.length_tick as f32 * zoom).max(2.0);
         let r = egui::Rect::from_min_max(pos2(x0, top + 3.0), pos2(x1, top + main_h - 3.0));
+        if !r.expand(2.0).contains(pos) { continue; }
+        // Loop handle: esquina superior derecha
+        let loop_r = egui::Rect::from_center_size(pos2(x1 - 4.0, r.top() + 4.0), egui::vec2(HANDLE, HANDLE));
+        if loop_r.contains(pos) { best = Some((c.id, ClipZone::LoopHandle)); continue; }
+        // Fade handles: esquinas superiores
+        let fade_in_r = egui::Rect::from_center_size(pos2(r.left() + 5.0, r.top() + 5.0), egui::vec2(HANDLE, HANDLE));
+        let fade_out_r = egui::Rect::from_center_size(pos2(r.right() - 5.0, r.top() + 5.0), egui::vec2(HANDLE, HANDLE));
+        if fade_in_r.contains(pos) && c.fade_in.length_tick > 0 || (fade_in_r.contains(pos) && pos.y <= r.top() + 10.0 && pos.x <= r.left() + 14.0) {
+            best = Some((c.id, ClipZone::FadeIn)); continue;
+        }
+        if fade_out_r.contains(pos) && c.fade_out.length_tick > 0 || (fade_out_r.contains(pos) && pos.y <= r.top() + 10.0 && pos.x >= r.right() - 14.0) {
+            best = Some((c.id, ClipZone::FadeOut)); continue;
+        }
         if !r.contains(pos) { continue; }
-        let edge = if pos.x <= r.left() + EDGE { -1 } else if pos.x >= r.right() - EDGE { 1 } else { 0 };
-        best = Some((c.id, edge));
+        let zone = if pos.x <= r.left() + EDGE { ClipZone::EdgeLeft }
+            else if pos.x >= r.right() - EDGE { ClipZone::EdgeRight }
+            else { ClipZone::Body };
+        best = Some((c.id, zone));
     }
     best
+}
+
+fn hit_track_border(snap: &ArrangerSnap, layout: &TrackLayout, rect: Rect, pos: egui::Pos2) -> Option<usize> {
+    for (i, top) in layout.tops.iter().enumerate() {
+        let h = layout.heights.get(i).copied().unwrap_or(60.0);
+        let y = rect.top() + *top + h;
+        if (pos.y - y).abs() <= 3.0 && pos.x >= rect.left() && pos.x <= rect.right() {
+            // no ofrecer resize para pistas plegadas con sublanes no visibles? permitir
+            let _ = snap;
+            return Some(i);
+        }
+    }
+    None
 }
 
 fn track_auto_lane_index(track: &Track) -> Option<usize> {
@@ -1412,12 +1513,32 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
         let pencil = tool == ArrangerTool::Pencil;
         let auto_mode = snap.tracks.get(idx0).map(|t| view.arr_auto_tracks.contains(&t.id)).unwrap_or(false);
         let auto_hit = if tool_ptr && hit.is_none() && auto_mode { hit_track_auto_point(snap, layout, rect, idx0, press, zoom, &view.arr_auto_tracks) } else { None };
+        let border = hit_track_border(snap, layout, rect, press);
+
         if tool_ptr {
-            if let Some((cid, _edge)) = hit {
+            if let Some(border_idx) = border {
+                let mut d = ArrangerDrag::new(0, border_idx, 0, 0, snap.tracks.get(border_idx).map(|t| t.id).unwrap_or(0), 0);
+                d.kind = ArrangerDragKind::TrackBorder;
+                d.start_pos = press;
+                view.arranger_drag = Some(d);
+            } else if let Some((cid, zone)) = hit {
                 let Some(c) = snap.arrangement.clip(cid).cloned() else { return; };
                 let start_track = row_index_for(layout, press.y - content_top).unwrap_or(0);
                 let mut drag = ArrangerDrag::new(cid, start_track, c.start_tick, c.length_tick, c.track_id, c.content_offset_tick);
-                if view.arranger_selected.len() > 1 && view.arranger_selected.contains(&cid) {
+                drag.start_pos = press;
+                drag.orig_fade_in = c.fade_in.length_tick;
+                drag.orig_fade_out = c.fade_out.length_tick;
+                drag.orig_loop_count = c.loop_count;
+                let alt = ui.input(|i| i.modifiers.alt);
+                drag.kind = match zone {
+                    ClipZone::Body => ArrangerDragKind::Move,
+                    ClipZone::EdgeLeft => if alt { ArrangerDragKind::SlipLeft } else { ArrangerDragKind::ResizeLeft },
+                    ClipZone::EdgeRight => if alt { ArrangerDragKind::SlipRight } else { ArrangerDragKind::ResizeRight },
+                    ClipZone::FadeIn => ArrangerDragKind::FadeIn,
+                    ClipZone::FadeOut => ArrangerDragKind::FadeOut,
+                    ClipZone::LoopHandle => ArrangerDragKind::LoopHandle,
+                };
+                if drag.kind == ArrangerDragKind::Move && view.arranger_selected.len() > 1 && view.arranger_selected.contains(&cid) {
                     let mut items = Vec::new();
                     for sel in &view.arranger_selected { if let Some(cc) = snap.arrangement.clip(*sel) { items.push((*sel, cc.start_tick, cc.track_id)); } }
                     drag.items = items;
@@ -1431,8 +1552,15 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
                 view.arr_band = Some((press, press));
                 let mut d = ArrangerDrag::new(0, 0, 0, 0, 0, 0);
                 d.kind = ArrangerDragKind::RubberBand;
+                d.start_pos = press;
                 view.arranger_drag = Some(d);
             }
+        } else if tool == ArrangerTool::TimeSelect {
+            view.arr_band = Some((press, press));
+            let mut d = ArrangerDrag::new(0, 0, 0, 0, 0, 0);
+            d.kind = ArrangerDragKind::TimeSelect;
+            d.start_pos = press;
+            view.arranger_drag = Some(d);
         } else if pencil {
             let tick = ((press.x - rect.left()) / zoom).max(0.0) as u64;
             let tid = snap.tracks.get(idx0).map(|t| t.id).unwrap_or(0);
@@ -1441,7 +1569,18 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
             let start_track = idx0;
             let mut drag = ArrangerDrag::new(id, start_track, c.start_tick, c.length_tick, c.track_id, c.content_offset_tick);
             drag.kind = ArrangerDragKind::ResizeRight;
+            drag.start_pos = press;
             view.arranger_drag = Some(drag);
+        } else if tool == ArrangerTool::Eraser {
+            // inicio de arrastre multi-borrado
+            let mut d = ArrangerDrag::new(0, idx0, 0, 0, 0, 0);
+            d.kind = ArrangerDragKind::Move; // marcador: usamos band para borrar? mejor usar kind dedicado? no existe
+            d.start_pos = press;
+            // usaremos arr_band como estado de borrado? no. manejamos en drag/click.
+            view.arr_auto_drag = None;
+            // borrar inmediatamente si cae sobre clip
+            if let Some((cid,_)) = hit { apply_edit(shared, ArrangeEdit::RemoveClip { id: cid }); }
+            view.arranger_drag = None;
         }
     }
 
@@ -1468,65 +1607,112 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
                 }
             });
             if let Some(ad) = view.arr_auto_drag.as_mut() { ad.orig_tick = tick; }
-        } else if view.arranger_drag.as_ref().map(|d| d.kind) == Some(ArrangerDragKind::RubberBand) {
-            if let Some(mut band) = view.arr_band {
-                band.1 = pointer;
-                view.arr_band = Some(band);
+        } else if tool == ArrangerTool::Eraser {
+            let ti = idx_at(pointer.y);
+            if let Some((cid,_)) = hit_test_clip(snap, layout, rect, ti, pointer, zoom) {
+                apply_edit(shared, ArrangeEdit::RemoveClip { id: cid });
+            }
+        } else if let Some(dk) = view.arranger_drag.as_ref().map(|d| d.kind) {
+            if dk == ArrangerDragKind::RubberBand || dk == ArrangerDragKind::TimeSelect {
+                if let Some(mut band) = view.arr_band { band.1 = pointer; view.arr_band = Some(band); }
             }
         }
     }
+
 
     if resp.drag_stopped() {
         if view.arr_auto_drag.take().is_some() {
             view.arr_cursor_preview = None;
         } else if let Some(d) = view.arranger_drag.take() {
         let drop = pointer;
-        if d.kind == ArrangerDragKind::RubberBand {
-            if let Some((b0, b1)) = view.arr_band.take() {
-                let (r0, r1) = band_min_max(b0, b1);
-                let y0 = r0.y; let y1 = r1.y;
-                let idx = row_index_for(layout, y0).unwrap_or(0);
-                let tid = snap.tracks.get(idx).map(|t| t.id).unwrap_or(0);
-                let x0 = rect.left() + ((r0.x - rect.left()) / zoom).max(0.0) as f32;
-                let x1 = rect.left() + ((r1.x - rect.left()) / zoom).max(0.0) as f32;
-                let mut new_sel = Vec::new();
-                for c in &snap.arrangement.clips {
-                    if c.track_id != tid { continue; }
-                    let top = rect.top() + layout.tops.get(idx).copied().unwrap_or(0.0);
-                    let h = layout.heights.get(idx).copied().unwrap_or(60.0);
-                    let cx0 = rect.left() + (c.start_tick as f32) * zoom;
-                    let cx1 = cx0 + (c.length_tick as f32 * zoom).max(2.0);
-                    if cx1 >= x0 && cx0 <= x1 && top + h >= y0 && top <= y1 { new_sel.push(c.id); }
+        let raw_dx = ((drop.x - d.start_pos.x) / zoom) as i64;
+        match d.kind {
+            ArrangerDragKind::RubberBand => {
+                if let Some((b0, b1)) = view.arr_band.take() {
+                    let (r0, r1) = band_min_max(b0, b1);
+                    let y0 = r0.y; let y1 = r1.y;
+                    let idx = row_index_for(layout, y0).unwrap_or(0);
+                    let tid = snap.tracks.get(idx).map(|t| t.id).unwrap_or(0);
+                    let x0 = rect.left() + ((r0.x - rect.left()) / zoom).max(0.0) as f32;
+                    let x1 = rect.left() + ((r1.x - rect.left()) / zoom).max(0.0) as f32;
+                    let mut new_sel = Vec::new();
+                    for c in &snap.arrangement.clips {
+                        if c.track_id != tid { continue; }
+                        let top = rect.top() + layout.tops.get(idx).copied().unwrap_or(0.0);
+                        let h = main_track_h(snap, &snap.tracks[idx]);
+                        let cx0 = rect.left() + (c.start_tick as f32) * zoom;
+                        let cx1 = cx0 + (c.length_tick as f32 * zoom).max(2.0);
+                        if cx1 >= x0 && cx0 <= x1 && top + h >= y0 && top <= y1 { new_sel.push(c.id); }
+                    }
+                    set_selection(shared, view, new_sel);
                 }
-                set_selection(shared, view, new_sel);
             }
-        } else if d.kind == ArrangerDragKind::Move {
-            let (delta, track_delta, _nstart) = drag_info(snap, layout, &d, drop, zoom, rect.top());
-            let do_copy = ui.ctx().input(|i| i.modifiers.command);
-            let mut created: Vec<u64> = Vec::new();
-            shared.edit(|st| {
-                for (cid, orig_start, orig_track_id) in d.items.clone() {
-                    let nidx = st.tracks.iter().position(|t| t.id == orig_track_id).unwrap_or(d.start_track);
-                    let nidx = (nidx as i64 + track_delta).max(0) as usize;
-                    let ntrack_id = st.tracks.get(nidx).map(|t| t.id).unwrap_or(orig_track_id);
-                    let nstart = (orig_start as i64 + delta).max(0) as u64;
-                    if let Some(c) = st.arrangement.clip(cid).cloned() {
-                        if do_copy { if let Some(nid) = duplicate_at(st, &c, nstart, ntrack_id) { created.push(nid); } }
-                        else { st.arrangement.move_clip(cid, ntrack_id, nstart); }
+            ArrangerDragKind::TimeSelect => {
+                if let Some((b0, b1)) = view.arr_band.take() {
+                    let t0 = snap.arrangement.snap_tick((((b0.x.min(b1.x)) - rect.left()) / zoom).max(0.0) as u64);
+                    let t1 = snap.arrangement.snap_tick((((b0.x.max(b1.x)) - rect.left()) / zoom).max(0.0) as u64);
+                    if t1 > t0 {
+                        shared.edit(|st| { st.arrangement.loop_region.start_tick = t0; st.arrangement.loop_region.end_tick = t1; st.arrangement.loop_region.enabled = true; });
                     }
                 }
-            });
-            if !created.is_empty() { view.arranger_selected = created; }
-        } else if d.kind == ArrangerDragKind::ResizeRight || d.kind == ArrangerDragKind::ResizeLeft {
-            let raw_dx = ((drop.x - d.start_pos.x) / zoom) as i64;
-            if d.kind == ArrangerDragKind::ResizeRight {
+            }
+            ArrangerDragKind::Move => {
+                let (delta, track_delta, _nstart) = drag_info(snap, layout, &d, drop, zoom, rect.top());
+                let do_copy = ui.ctx().input(|i| i.modifiers.command);
+                let mut created: Vec<u64> = Vec::new();
+                shared.edit(|st| {
+                    for (cid, orig_start, orig_track_id) in d.items.clone() {
+                        let nidx = st.tracks.iter().position(|t| t.id == orig_track_id).unwrap_or(d.start_track);
+                        let nidx = (nidx as i64 + track_delta).max(0) as usize;
+                        let ntrack_id = st.tracks.get(nidx).map(|t| t.id).unwrap_or(orig_track_id);
+                        let nstart = (orig_start as i64 + delta).max(0) as u64;
+                        if let Some(c) = st.arrangement.clip(cid).cloned() {
+                            if do_copy { if let Some(nid) = duplicate_at(st, &c, nstart, ntrack_id) { created.push(nid); } }
+                            else { st.arrangement.move_clip(cid, ntrack_id, nstart); }
+                        }
+                    }
+                });
+                if !created.is_empty() { view.arranger_selected = created; }
+            }
+            ArrangerDragKind::ResizeRight => {
                 let new_len = snap.arrangement.snap_tick((d.orig_len as i64 + raw_dx).max(1) as u64);
                 apply_edit(shared, ArrangeEdit::ResizeClip { id: d.clip_id, start_tick: d.orig_start, length_tick: new_len });
-            } else {
+            }
+            ArrangerDragKind::ResizeLeft => {
                 let new_start = snap.arrangement.snap_tick(((d.orig_start as i64 + raw_dx).max(0)) as u64);
                 let new_len = d.orig_start.saturating_add(d.orig_len).saturating_sub(new_start).max(1);
                 apply_edit(shared, ArrangeEdit::ResizeClip { id: d.clip_id, start_tick: new_start, length_tick: new_len });
                 apply_edit(shared, ArrangeEdit::SetClipContentOffset { id: d.clip_id, content_offset_tick: (d.orig_content_offset as i64 + (new_start as i64 - d.orig_start as i64)).max(0) as u64 });
+            }
+            ArrangerDragKind::SlipLeft | ArrangerDragKind::SlipRight => {
+                // Alt+edge = slip: mueve contenido sin cambiar inicio/longitud
+                let delta = ((drop.x - d.start_pos.x) / zoom) as i64;
+                let new_off = (d.orig_content_offset as i64 + delta).max(0) as u64;
+                apply_edit(shared, ArrangeEdit::SetClipContentOffset { id: d.clip_id, content_offset_tick: new_off });
+            }
+            ArrangerDragKind::FadeIn => {
+                let new_fade = (d.orig_fade_in as i64 + raw_dx).clamp(0, d.orig_len as i64) as u64;
+                apply_edit(shared, ArrangeEdit::SetClipFadeIn { id: d.clip_id, length_tick: new_fade });
+            }
+            ArrangerDragKind::FadeOut => {
+                let new_fade = (d.orig_fade_out as i64 - raw_dx).clamp(0, d.orig_len as i64) as u64;
+                apply_edit(shared, ArrangeEdit::SetClipFadeOut { id: d.clip_id, length_tick: new_fade });
+            }
+            ArrangerDragKind::LoopHandle => {
+                // Extender/repetir: ajusta loop_count según delta horizontal
+                let loop_len = d.orig_len.max(1) as i64;
+                let extra = ((drop.x - d.start_pos.x) / zoom) as i64;
+                let total = (loop_len + extra).max(loop_len);
+                let count = ((total as f64 / loop_len as f64).round() as i64 - 1).max(0) as u32;
+                let cid = d.clip_id;
+                shared.edit(move |st| { if let Some(c) = st.arrangement.clip_mut(cid) { c.loop_count = count; } });
+            }
+            ArrangerDragKind::TrackBorder => {
+                let dy = drop.y - d.start_pos.y;
+                let _idx = d.start_track;
+                let base = snap.arrangement.view.track_height.max(24.0);
+                let new_h = (base + dy).clamp(24.0, 220.0);
+                set_view(shared, move |v| v.track_height = new_h);
             }
         }
         view.arr_cursor_preview = None;
@@ -1619,6 +1805,7 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
             ArrangerTool::Blade => { if let Some((cid, _edge)) = hit { apply_edit(shared, ArrangeEdit::SplitClip { id: cid, at_tick: tick }); } }
             ArrangerTool::Eraser => { if let Some((cid, _edge)) = hit { apply_edit(shared, ArrangeEdit::RemoveClip { id: cid }); } }
             ArrangerTool::Mute => { if let Some((cid, _edge)) = hit { if let Some(c) = snap.arrangement.clip(cid) { apply_edit(shared, ArrangeEdit::SetClipMuted { id: cid, muted: !c.muted }); } } }
+            ArrangerTool::TimeSelect => { /* selección por arrastre; click solo mueve cursor */ }
         }
         set_cursor(shared, tick);
     }
@@ -1654,6 +1841,38 @@ fn interact_canvas(ui: &mut egui::Ui, shared: &SessionShared, view: &mut Session
                 });
             }
         }
+    }
+
+    // Cursores por herramienta/zona (Lote 4)
+    if resp.hovered() || resp.dragged() {
+        let hover = ui.ctx().pointer_hover_pos().unwrap_or(pointer);
+        let ti = idx_at(hover.y);
+        let border = hit_track_border(snap, layout, rect, hover);
+        let hit = hit_test_clip(snap, layout, rect, ti, hover, zoom);
+        let dragging = view.arranger_drag.as_ref().map(|d| d.kind);
+        let cursor = if dragging == Some(ArrangerDragKind::Move) { egui::CursorIcon::Grabbing }
+        else if matches!(dragging, Some(ArrangerDragKind::ResizeLeft | ArrangerDragKind::ResizeRight | ArrangerDragKind::SlipLeft | ArrangerDragKind::SlipRight)) { egui::CursorIcon::ResizeHorizontal }
+        else if matches!(dragging, Some(ArrangerDragKind::TrackBorder)) { egui::CursorIcon::ResizeVertical }
+        else {
+            match tool {
+                ArrangerTool::Eraser => egui::CursorIcon::NotAllowed,
+                ArrangerTool::Pencil => egui::CursorIcon::Crosshair,
+                ArrangerTool::Blade => egui::CursorIcon::Crosshair,
+                ArrangerTool::Mute => egui::CursorIcon::PointingHand,
+                ArrangerTool::TimeSelect => egui::CursorIcon::Text,
+                ArrangerTool::Pointer => {
+                    if border.is_some() { egui::CursorIcon::ResizeVertical }
+                    else { match hit.map(|(_,z)| z) {
+                        Some(ClipZone::EdgeLeft) | Some(ClipZone::EdgeRight) => egui::CursorIcon::ResizeHorizontal,
+                        Some(ClipZone::FadeIn) | Some(ClipZone::FadeOut) => egui::CursorIcon::ResizeColumn,
+                        Some(ClipZone::LoopHandle) => egui::CursorIcon::Alias,
+                        Some(ClipZone::Body) => egui::CursorIcon::Grab,
+                        None => egui::CursorIcon::Default,
+                    }}
+                }
+            }
+        };
+        ui.ctx().set_cursor_icon(cursor);
     }
 
     // Capturar objetivo del menú en el click secundario (no re-hit-testear cada frame:
