@@ -5976,49 +5976,75 @@ impl SessionView {
                 });
             }
             if track_focus || sel.is_none() || self.inspector_focus == InspectorFocus::Track {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new("Color pista")
-                            .size(10.0)
-                            .color(T.text_dim),
-                    );
-                    let palette: [[u8; 3]; 12] = [
-                        [231, 76, 60],
-                        [230, 126, 34],
-                        [241, 196, 15],
-                        [46, 204, 113],
-                        [26, 188, 156],
-                        [52, 152, 219],
-                        [155, 89, 182],
-                        [236, 100, 170],
-                        [200, 165, 80],
-                        [149, 165, 166],
-                        [52, 73, 94],
-                        [243, 156, 18],
-                    ];
-                    for col in palette {
-                        let c32 = egui::Color32::from_rgb(col[0], col[1], col[2]);
-                        let selected = col == track_color;
-                        let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
-                        ui.painter().rect_filled(rect, 3.0, c32);
-                        ui.painter().rect_stroke(
-                            rect,
-                            3.0,
-                            egui::Stroke::new(
-                                if selected { 2.0 } else { 1.0 },
-                                if selected {
-                                    T.accent_gold
-                                } else {
-                                    T.strip_border
-                                },
-                            ),
-                        );
-                        if resp.on_hover_text("Color de pista").clicked() {
-                            track_color_changed = Some(col);
-                        }
+                let palettes: [(&str, [[u8; 3]; 12]); 4] = [
+                    ("Clásica", [
+                        [231, 76, 60], [230, 126, 34], [241, 196, 15], [46, 204, 113], [26, 188, 156], [52, 152, 219],
+                        [155, 89, 182], [236, 100, 170], [200, 165, 80], [149, 165, 166], [52, 73, 94], [243, 156, 18],
+                    ]),
+                    ("Pastel", [
+                        [255, 173, 173], [255, 214, 165], [253, 255, 182], [202, 255, 191], [155, 246, 255], [160, 196, 255],
+                        [189, 178, 255], [255, 198, 255], [255, 223, 186], [210, 245, 210], [200, 220, 255], [230, 200, 255],
+                    ]),
+                    ("Oscura", [
+                        [120, 40, 40], [140, 80, 30], [140, 120, 30], [40, 110, 60], [30, 100, 100], [40, 80, 140],
+                        [90, 50, 120], [130, 50, 90], [110, 90, 50], [80, 90, 95], [45, 55, 70], [130, 85, 30],
+                    ]),
+                    ("Neón", [
+                        [255, 0, 80], [255, 120, 0], [255, 230, 0], [0, 255, 120], [0, 230, 255], [0, 120, 255],
+                        [140, 0, 255], [255, 0, 200], [180, 255, 0], [0, 255, 200], [255, 80, 180], [255, 160, 60],
+                    ]),
+                ];
+                let pal_id = egui::Id::new("track_color_palette_idx");
+                let mut pal_idx = ui.ctx().data(|d| d.get_temp::<usize>(pal_id)).unwrap_or(0);
+                pal_idx = pal_idx.min(palettes.len() - 1);
+
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Color pista").size(10.0).color(T.text_dim));
+                    egui::ComboBox::from_id_source("track_color_palette_combo")
+                        .width(90.0)
+                        .selected_text(palettes[pal_idx].0)
+                        .show_ui(ui, |ui| {
+                            for (i, (name, _)) in palettes.iter().enumerate() {
+                                if ui.selectable_value(&mut pal_idx, i, *name).clicked() {
+                                    ui.ctx().data_mut(|d| d.insert_temp(pal_id, i));
+                                }
+                            }
+                        });
+                    if ui.small_button("◀").on_hover_text("Paleta anterior").clicked() {
+                        pal_idx = if pal_idx == 0 { palettes.len() - 1 } else { pal_idx - 1 };
+                        ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
+                    }
+                    if ui.small_button("▶").on_hover_text("Paleta siguiente").clicked() {
+                        pal_idx = (pal_idx + 1) % palettes.len();
+                        ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
                     }
                 });
+                ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
+                let palette = palettes[pal_idx].1;
+                // 2 filas de 6
+                for row in 0..2 {
+                    ui.horizontal(|ui| {
+                        ui.add_space(58.0);
+                        for col_i in 0..6 {
+                            let col = palette[row * 6 + col_i];
+                            let c32 = egui::Color32::from_rgb(col[0], col[1], col[2]);
+                            let selected = col == track_color;
+                            let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+                            ui.painter().rect_filled(rect, 3.0, c32);
+                            ui.painter().rect_stroke(
+                                rect,
+                                3.0,
+                                egui::Stroke::new(
+                                    if selected { 2.0 } else { 1.0 },
+                                    if selected { T.accent_gold } else { T.strip_border },
+                                ),
+                            );
+                            if resp.on_hover_text("Color de pista").clicked() {
+                                track_color_changed = Some(col);
+                            }
+                        }
+                    });
+                }
                 if let Some(col) = track_color_changed {
                     shared.edit(|st| {
                         if let Some(tr) = st.tracks.get_mut(t) {

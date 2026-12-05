@@ -210,7 +210,10 @@ impl Mk3Bridge {
             CC_SHIFT => self.shift = press,
             CC_SELECT => self.select = press,
             CC_PLAY if press => { if self.shift { emit(ControlCmd::ToggleArranger); } else { emit(ControlCmd::Play); } }
-            CC_STOP if press => emit(ControlCmd::Stop),
+            CC_STOP if press => {
+                if self.shift { emit(ControlCmd::StopClip { track: TRACK_CURSOR }); }
+                else { emit(ControlCmd::StopAll); }
+            }
             // REC se gestiona en lib.rs: armar pista / Shift+REC captura a Arrange.
             CC_REC if press => {}
             CC_SCENE if press => { if self.shift { emit(ControlCmd::PassScene { scene: self.selected_scene, repeats: 1 }); } else { emit(ControlCmd::LaunchScene { scene: self.selected_scene }); } }
