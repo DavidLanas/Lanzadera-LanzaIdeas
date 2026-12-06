@@ -102,6 +102,8 @@ pub struct ClipMeta {
     pub groove_content_offset_tick: u32,
     pub groove_pattern_id: u64,
     pub playback_rate: f32,
+    pub warp_count: u8,
+    pub warp_markers: [crate::arrangement::WarpMarker; 4],
 }
 
 impl ClipMeta {
@@ -122,6 +124,11 @@ impl ClipMeta {
         groove_content_offset_tick: 0,
         groove_pattern_id: 0,
         playback_rate: 1.0,
+        warp_count: 0,
+        warp_markers: [crate::arrangement::WarpMarker {
+            source_tick: 0,
+            local_tick: 0,
+        }; 4],
     };
 }
 impl ClipMeta {
@@ -284,6 +291,17 @@ impl SessionAudio {
                             .map(|b| b.pattern_id)
                             .unwrap_or(0),
                         playback_rate: c.playback_rate,
+                        warp_count: c.warp_markers.len().min(4) as u8,
+                        warp_markers: {
+                            let mut a = [crate::arrangement::WarpMarker {
+                                source_tick: 0,
+                                local_tick: 0,
+                            }; 4];
+                            for (i, m) in c.warp_markers.iter().take(4).enumerate() {
+                                a[i] = *m;
+                            }
+                            a
+                        },
                     };
                     if active.is_none()
                         && matches!(

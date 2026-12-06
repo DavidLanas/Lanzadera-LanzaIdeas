@@ -2007,14 +2007,55 @@ impl Renderer {
                         let ch = sd.channels.max(1) as usize;
                         let df = sd.data.len() / ch;
                         if df > 0 {
-                            let loop_frames = (a.loop_ticks as f64 * spt).max(1.0);
+                            let loop_ticks = (a.loop_ticks.max(1)) as f64;
+                            let loop_frames = (loop_ticks * spt).max(1.0);
+                            let local_tick =
+                                ((pos % loop_frames) / spt.max(1.0)).clamp(0.0, loop_ticks);
+                            let rate = (a.playback_rate as f64).clamp(0.25, 4.0);
+                            let src_tick = if a.warp_count > 0 {
+                                let ms = &a.warp_markers[..a.warp_count as usize];
+                                let x = local_tick;
+                                let (x0, y0) = (ms[0].local_tick as f64, ms[0].source_tick as f64);
+                                let (xn, yn) = (
+                                    ms[ms.len() - 1].local_tick as f64,
+                                    ms[ms.len() - 1].source_tick as f64,
+                                );
+                                if x <= x0 {
+                                    y0 + (x - x0) * rate
+                                } else if x >= xn {
+                                    yn + (x - xn) * rate
+                                } else {
+                                    let mut y = x * rate;
+                                    let mut i = 0usize;
+                                    while i + 1 < ms.len() {
+                                        let (lx, ly) =
+                                            (ms[i].local_tick as f64, ms[i].source_tick as f64);
+                                        let (rx, ry) = (
+                                            ms[i + 1].local_tick as f64,
+                                            ms[i + 1].source_tick as f64,
+                                        );
+                                        if x >= lx && x <= rx && (rx - lx).abs() > 0.0001 {
+                                            let t = (x - lx) / (rx - lx);
+                                            y = ly + (ry - ly) * t;
+                                            break;
+                                        }
+                                        i += 1;
+                                    }
+                                    y
+                                }
+                            } else {
+                                local_tick * rate
+                            };
                             // Loop parcial: empieza en loop_start_sec y envuelve al llegar al final
                             // del archivo. Asi el clip puede loopear menos de lo que dura el WAV.
                             let start_f = ((a.loop_start_sec as f64 * sd.sample_rate as f64)
                                 as usize)
                                 .min(df.saturating_sub(1));
-                            let eff = loop_frames.min((df - start_f) as f64).max(1.0);
-                            let p = start_f as f64 + (pos % eff);
+                            let src_frames = src_tick
+                                * spt
+                                * (sd.sample_rate as f64 / self.sample_rate.max(1) as f64);
+                            let eff = (loop_frames * rate).min((df - start_f) as f64).max(1.0);
+                            let p = start_f as f64 + (src_frames % eff);
                             let i0 = (p as usize).min(df - 1);
                             let i1 = (i0 + 1) % df;
                             let fr = (p - i0 as f64) as f32;

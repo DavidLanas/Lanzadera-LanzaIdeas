@@ -251,30 +251,30 @@ impl ArrangeEngine {
             };
             // Warp markers (piecewise linear): mapea local_tick -> source_tick.
             let src_local = if !c.warp_markers.is_empty() {
-                let mut ms: Vec<(f64, f64)> = c
-                    .warp_markers
-                    .iter()
-                    .map(|m| (m.local_tick as f64, m.source_tick as f64))
-                    .collect();
-                ms.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                let ms = &c.warp_markers;
                 let x = looped;
-                if x <= ms[0].0 {
-                    let (x0, y0) = ms[0];
-                    let dx = (x - x0);
-                    y0 + dx * (c.playback_rate as f64).clamp(0.25, 4.0)
-                } else if x >= ms[ms.len() - 1].0 {
-                    let (x0, y0) = ms[ms.len() - 1];
-                    y0 + (x - x0) * (c.playback_rate as f64).clamp(0.25, 4.0)
+                let rate = (c.playback_rate as f64).clamp(0.25, 4.0);
+                let (x0, y0) = (ms[0].local_tick as f64, ms[0].source_tick as f64);
+                let (xn, yn) = (
+                    ms[ms.len() - 1].local_tick as f64,
+                    ms[ms.len() - 1].source_tick as f64,
+                );
+                if x <= x0 {
+                    y0 + (x - x0) * rate
+                } else if x >= xn {
+                    yn + (x - xn) * rate
                 } else {
-                    let mut y = x * (c.playback_rate as f64).clamp(0.25, 4.0);
-                    for w in ms.windows(2) {
-                        let (x0, y0) = w[0];
-                        let (x1, y1) = w[1];
-                        if x >= x0 && x <= x1 && (x1 - x0).abs() > 0.0001 {
-                            let t = (x - x0) / (x1 - x0);
-                            y = y0 + (y1 - y0) * t;
+                    let mut y = x * rate;
+                    let mut i = 0usize;
+                    while i + 1 < ms.len() {
+                        let (lx, ly) = (ms[i].local_tick as f64, ms[i].source_tick as f64);
+                        let (rx, ry) = (ms[i + 1].local_tick as f64, ms[i + 1].source_tick as f64);
+                        if x >= lx && x <= rx && (rx - lx).abs() > 0.0001 {
+                            let t = (x - lx) / (rx - lx);
+                            y = ly + (ry - ly) * t;
                             break;
                         }
+                        i += 1;
                     }
                     y
                 }
