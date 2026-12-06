@@ -234,7 +234,26 @@ fn selected_clips(snap: &ArrangerSnap, view: &SessionView) -> Vec<ArrangeClip> {
 
 fn set_selection(shared: &SessionShared, view: &mut SessionView, ids: Vec<u64>) {
     view.arranger_selected = ids.clone();
-    shared.edit(|st| st.arrangement.view.selected_clip = ids.first().copied());
+    let first = ids.first().copied();
+    shared.edit(|st| {
+        st.arrangement.view.selected_clip = first;
+        // Click directo en take: hacerlo activo dentro de su grupo.
+        if ids.len() == 1 {
+            if let Some(id) = first {
+                if let Some(c) = st.arrangement.clips.iter().find(|c| c.id == id).cloned() {
+                    if c.take.is_some() {
+                        let tid = c.track_id;
+                        let start = c.start_tick;
+                        for x in st.arrangement.clips.iter_mut() {
+                            if x.track_id == tid && x.start_tick == start && x.take.is_some() {
+                                x.muted = x.id != id;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn create_midi_clip(shared: &SessionShared, track_id: u64, at_tick: u64, length_tick: u64) -> u64 {
@@ -993,6 +1012,61 @@ fn render_dock(
                                         }
                                         st.arrangement.view.selected_clip = Some(new_id);
                                     }
+                                });
+                            }
+                            if ui.small_button("Comp región").on_hover_text("Usar este take en la región de loop/selección (corta y activa solo este take en ese rango)").clicked() {
+                                let id = clip.id; let tid = clip.track_id; let start = clip.start_tick;
+                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                shared.edit(move |st| {
+                                    let sel_take = st.arrangement.clips.iter().find(|c| c.id==id).and_then(|c| c.take);
+                                    let Some(sel_take) = sel_take else { return; };
+                                    let (ls, le) = {
+                                        let lr = st.arrangement.loop_region;
+                                        if lr.enabled && lr.end_tick > lr.start_tick { (lr.start_tick, lr.end_tick) }
+                                        else {
+                                            let c = st.arrangement.clips.iter().find(|c| c.id==id);
+                                            (start, c.map(|c| c.start_tick + c.length_tick).unwrap_or(start))
+                                        }
+                                    };
+                                    if le <= ls { return; }
+                                    // split clips del grupo de takes en los bordes de la región
+                                    let ids: Vec<u64> = st.arrangement.clips.iter()
+                                        .filter(|c| c.track_id==tid && c.start_tick==start && c.take.is_some())
+                                        .map(|c| c.id).collect();
+                                    for cid in ids {
+                                        let Some(orig) = st.arrangement.clips.iter().find(|c| c.id==cid).cloned() else { continue; };
+                                        let c_start = orig.start_tick;
+                                        let c_end = orig.start_tick + orig.length_tick;
+                                        let rs = ls.max(c_start);
+                                        let re = le.min(c_end);
+                                        if rs>=re || (rs<=c_start && re>=c_end) { continue; } // no cruza o cubre todo
+                                        st.arrangement.clips.retain(|c| c.id!=cid);
+                                        let push_seg = |s:u64,e:u64, base:&lanzadera_core::ArrangeClip, st: &mut lanzadera_core::session::SessionState| {
+                                            if e<=s { return; }
+                                            let mut seg = base.clone();
+                                            seg.id = st.arrangement.alloc_id();
+                                            seg.start_tick = s;
+                                            seg.length_tick = e-s;
+                                            seg.content_offset_tick = base.content_offset_tick + (s - c_start);
+                                            st.arrangement.clips.push(seg);
+                                        };
+                                        if c_start < rs { push_seg(c_start, rs, &orig, st); }
+                                        push_seg(rs, re, &orig, st);
+                                        if re < c_end { push_seg(re, c_end, &orig, st); }
+                                    }
+                                    // en la región, solo el take seleccionado suena
+                                    for c in st.arrangement.clips.iter_mut() {
+                                        if c.track_id==tid && c.take.is_some() {
+                                            let c_end = c.start_tick + c.length_tick;
+                                            let overlaps = c.start_tick < le && c_end > ls;
+                                            if overlaps { c.muted = c.take != Some(sel_take); }
+                                        }
+                                    }
+                                    // seleccionar el segmento del take elegido dentro de la región
+                                    let new_sel = st.arrangement.clips.iter().find(|c| {
+                                        c.track_id==tid && c.take==Some(sel_take) && c.start_tick < le && (c.start_tick + c.length_tick) > ls
+                                    }).map(|c| c.id);
+                                    if let Some(ns) = new_sel { st.arrangement.view.selected_clip = Some(ns); }
                                 });
                             }
                         });
@@ -3032,7 +3106,28 @@ fn hit_test_clip(
             .unwrap_or(60.0);
         let x0 = rect.left() + (c.start_tick as f32) * zoom;
         let x1 = x0 + (c.length_tick as f32 * zoom).max(2.0);
-        let r = egui::Rect::from_min_max(pos2(x0, top + 3.0), pos2(x1, top + main_h - 3.0));
+        let mut take_y = top + 3.0;
+        let mut take_h = main_h - 6.0;
+        if c.take.is_some() {
+            let mut group: Vec<u64> = snap
+                .arrangement
+                .clips
+                .iter()
+                .filter(|x| {
+                    x.track_id == c.track_id && x.start_tick == c.start_tick && x.take.is_some()
+                })
+                .map(|x| x.id)
+                .collect();
+            group.sort();
+            if group.len() > 1 {
+                let lane_h = ((main_h - 6.0) / group.len() as f32).max(10.0);
+                if let Some(posi) = group.iter().position(|id| *id == c.id) {
+                    take_y = top + 3.0 + posi as f32 * lane_h;
+                    take_h = lane_h - 2.0;
+                }
+            }
+        }
+        let r = egui::Rect::from_min_max(pos2(x0, take_y), pos2(x1, take_y + take_h));
         if !r.expand(2.0).contains(pos) {
             continue;
         }
