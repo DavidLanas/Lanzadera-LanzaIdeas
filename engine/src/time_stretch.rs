@@ -1,4 +1,4 @@
-/// WSOLA/OLA stateful (preserve-pitch) para time-stretch.
+/// WSOLA stateful (preserve-pitch) con selección por correlación.
 /// Sin alloc en RT: buffers fijos.
 #[derive(Clone)]
 pub struct Wsola {
@@ -29,7 +29,7 @@ impl Wsola {
     }
 
     pub fn reset(&mut self, start_pos: f64) {
-        self.ana_pos = start_pos;
+        self.ana_pos = start_pos.max(0.0);
         self.out_buf_l.fill(0.0);
         self.out_buf_r.fill(0.0);
         self.out_pos = 0;
@@ -66,35 +66,90 @@ impl Wsola {
         }
     }
 
-    fn add_grain(&mut self, data: &[f32], channels: usize, df: usize) {
-        let n = self.grain.min(self.out_buf_l.len());
-        let hop = self.hop.min(n - 1).max(1);
-        // ensure space: shift buffer if needed
-        if self.out_pos > 2048 {
-            let remain = self.out_len.saturating_sub(self.out_pos);
-            let mut i = 0usize;
-            while i < remain {
-                self.out_buf_l[i] = self.out_buf_l[self.out_pos + i];
-                self.out_buf_r[i] = self.out_buf_r[self.out_pos + i];
-                i += 1;
-            }
-            for j in remain..self.out_buf_l.len() {
-                self.out_buf_l[j] = 0.0;
-                self.out_buf_r[j] = 0.0;
-            }
-            self.out_len = remain;
-            self.out_pos = 0;
+    fn compact(&mut self) {
+        if self.out_pos <= 2048 {
+            return;
         }
+        let remain = self.out_len.saturating_sub(self.out_pos);
+        let mut i = 0usize;
+        while i < remain {
+            self.out_buf_l[i] = self.out_buf_l[self.out_pos + i];
+            self.out_buf_r[i] = self.out_buf_r[self.out_pos + i];
+            i += 1;
+        }
+        let mut j = remain;
+        while j < self.out_buf_l.len() {
+            self.out_buf_l[j] = 0.0;
+            self.out_buf_r[j] = 0.0;
+            j += 1;
+        }
+        self.out_len = remain;
+        self.out_pos = 0;
+    }
+
+    /// Busca mejor alineación por correlación alrededor de `desired` comparando
+    /// la región de solape con el audio ya presente en el buffer de salida.
+    fn best_pos(&self, data: &[f32], channels: usize, df: usize, desired: f64) -> f64 {
+        let n = self.grain.min(self.out_buf_l.len());
+        let half = (n as f64) / 2.0;
+        let search: isize = 96;
+        let step: isize = 2;
+        let mut best = desired;
+        let mut best_score = f32::MIN;
+        let base = self.out_len; // donde empezará el nuevo grano
+        let overlap = self.hop.min(n.saturating_sub(1)); // zona a comparar
+        let mut off: isize = -search;
+        while off <= search {
+            let cand = desired + off as f64;
+            let mut score = 0.0f32;
+            let mut energy = 0.0f32;
+            let mut k = 0usize;
+            // comparar contra muestras ya existentes en el overlap
+            while k < overlap {
+                let idx_out = base + k;
+                if idx_out >= self.out_buf_l.len() {
+                    break;
+                }
+                let ol = self.out_buf_l[idx_out];
+                let orr = self.out_buf_r[idx_out];
+                if ol.abs() > 0.0 || orr.abs() > 0.0 {
+                    let src = cand - half + k as f64;
+                    let (sl, sr) = Self::sample_at(data, channels, df, src);
+                    score += sl * ol + sr * orr;
+                    energy += sl * sl + sr * sr + ol * ol + orr * orr;
+                }
+                k += 4;
+            }
+            let norm = if energy > 1e-9 {
+                score / energy.sqrt()
+            } else {
+                0.0
+            };
+            if norm > best_score {
+                best_score = norm;
+                best = cand;
+            }
+            off += step;
+        }
+        best
+    }
+
+    fn add_grain(&mut self, data: &[f32], channels: usize, df: usize, desired: f64) {
+        let n = self.grain.min(self.out_buf_l.len());
+        self.compact();
         let base = self.out_len;
         if base + n >= self.out_buf_l.len() {
             return;
         }
-        let mut i = 0usize;
-        let center = self.ana_pos;
+
+        let best = self.best_pos(data, channels, df, desired);
+        self.ana_pos = best;
+
         let half = (n as f64) / 2.0;
+        let mut i = 0usize;
         while i < n {
             let w = Self::hann(i, n);
-            let src = center - half + i as f64;
+            let src = self.ana_pos - half + i as f64;
             let (l, r) = Self::sample_at(data, channels, df, src);
             self.out_buf_l[base + i] += l * w;
             self.out_buf_r[base + i] += r * w;
@@ -103,8 +158,6 @@ impl Wsola {
         if self.out_len < base + n {
             self.out_len = base + n;
         }
-        self.ana_pos += hop as f64; // advance by hop (will be adjusted by rate externally)
-        let _ = hop;
     }
 
     /// Lee una muestra preservando pitch. `target_src_pos` es posición fuente deseada.
@@ -120,37 +173,47 @@ impl Wsola {
         if !self.initialized {
             self.reset(target_src_pos);
             self.initialized = true;
-            // prime a few grains
-            let mut k = 0;
+            let mut k = 0usize;
             while k < 4 {
-                self.add_grain(data, channels, df);
+                self.add_grain(data, channels, df, self.ana_pos);
+                self.ana_pos += self.hop as f64 * rate.clamp(0.25, 4.0);
                 k += 1;
             }
         }
-        // si estamos lejos, resincroniza suavemente
+
         let drift = target_src_pos - self.ana_pos;
-        if drift.abs() > (self.grain as f64 * 2.0) {
+        let max_drift = self.grain as f64 * 2.0;
+        if drift.abs() > max_drift {
+            // desincronizado: resincronizar
             self.reset(target_src_pos);
             self.initialized = true;
-            let mut k = 0;
+            let mut k = 0usize;
             while k < 4 {
-                self.add_grain(data, channels, df);
+                self.add_grain(data, channels, df, self.ana_pos);
+                self.ana_pos += self.hop as f64 * rate.clamp(0.25, 4.0);
                 k += 1;
             }
-        } else {
-            // ajusta ana_pos ligeramente hacia target
-            self.ana_pos += drift * 0.01 * rate.clamp(0.25, 4.0);
         }
-        while self.out_pos + 1 >= self.out_len {
-            self.add_grain(data, channels, df);
-            if self.out_len == 0 {
+
+        // asegurar que hay suficientes muestras de salida
+        while self.out_pos + self.hop >= self.out_len {
+            let desired = self.ana_pos + drift * 0.02;
+            self.add_grain(data, channels, df, desired);
+            self.ana_pos += self.hop as f64 * rate.clamp(0.25, 4.0);
+            if self.out_buf_l.len() == 0 {
+                break;
+            }
+            // seguridad
+            if self.out_len > self.out_buf_l.len().saturating_sub(self.grain + 2)
+                && self.out_pos + 1 < self.out_len
+            {
                 break;
             }
         }
+
         let i = self.out_pos.min(self.out_buf_l.len().saturating_sub(1));
         let l = self.out_buf_l[i];
         let r = self.out_buf_r[i];
-        // clear consumed sample
         self.out_buf_l[i] = 0.0;
         self.out_buf_r[i] = 0.0;
         self.out_pos += 1;
