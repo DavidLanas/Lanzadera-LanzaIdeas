@@ -2385,7 +2385,29 @@ fn paint_clips(
             let h = main_track_h(snap, &snap.tracks[i]);
             let x0 = rect.left() + (c.start_tick as f32) * zoom;
             let w = (c.length_tick as f32 * zoom).max(2.0);
-            let r = egui::Rect::from_min_max(pos2(x0, top + 3.0), pos2(x0 + w, top + h - 3.0));
+            // Take lanes (stack visual)
+            let mut take_y = top + 3.0;
+            let mut take_h = h - 6.0;
+            if c.take.is_some() {
+                let mut group: Vec<u64> = snap
+                    .arrangement
+                    .clips
+                    .iter()
+                    .filter(|x| {
+                        x.track_id == c.track_id && x.start_tick == c.start_tick && x.take.is_some()
+                    })
+                    .map(|x| x.id)
+                    .collect();
+                group.sort();
+                if group.len() > 1 {
+                    let lane_h = ((h - 6.0) / group.len() as f32).max(10.0);
+                    if let Some(pos) = group.iter().position(|id| *id == c.id) {
+                        take_y = top + 3.0 + pos as f32 * lane_h;
+                        take_h = lane_h - 2.0;
+                    }
+                }
+            }
+            let r = egui::Rect::from_min_max(pos2(x0, take_y), pos2(x0 + w, take_y + take_h));
             // Color de pista (coherencia visual con cabecera)
             let track_col = Color32::from_rgb(
                 snap.tracks[i].color[0],
