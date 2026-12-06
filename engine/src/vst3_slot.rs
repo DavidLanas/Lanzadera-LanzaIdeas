@@ -62,6 +62,7 @@ pub struct Vst3Slot {
     /// Tipos de note expression que el plugin anuncia. Si no anuncia ninguno,
     /// se asume soporte permisivo (fallback) para no perder expresiones.
     note_expr_supported: [bool; 5],
+    pub dead: bool,
 }
 
 /// Carpetas estándar de VST3 (para mostrarlas en Preferencias).
@@ -339,6 +340,7 @@ pub fn load(path: &str, sample_rate: u32, max_frames: u32) -> Result<Vst3Slot, S
         pending: Vec::with_capacity(MAX_PLUGIN_EVENTS * 2),
         note_ids: [None; 128],
         note_expr_supported,
+        dead: false,
     })
 }
 
@@ -580,6 +582,9 @@ pub fn process_with_sidechain(
     sc_l: &[f32],
     sc_r: &[f32],
 ) -> bool {
+    if slot.dead {
+        return false;
+    }
     let Some(mut plugin) = lock_for_audio(&slot.plugin) else {
         for e in events {
             if slot.pending.len() < slot.pending.capacity() {
@@ -676,7 +681,14 @@ pub fn process_with_sidechain(
             e,
         );
     }
-    plugin.process_bus_audio(&mut slot.buffers).is_ok()
+    match plugin.process_bus_audio(&mut slot.buffers) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("[vst3] plugin muerto/desconectado ({}): {}", slot.name, e);
+            slot.dead = true;
+            false
+        }
+    }
 }
 
 // ───────────────────────── GUI nativa VST3 ─────────────────────────
