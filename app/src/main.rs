@@ -216,6 +216,15 @@ impl eframe::App for LanzaderaApp {
                 a.capture_plugin_states(&self.shared);
             }
         }
+        // Aplicar presets de plugin en vivo (cola desde UI).
+        let pending = lanzadera_engine::plugin_preset_take_pending_applies();
+        if !pending.is_empty() {
+            if let Some(a) = self._audio.as_mut() {
+                for p in pending {
+                    let _ = a.apply_plugin_state_live(p.track, p.kind, p.slot_index, &p.state_b64);
+                }
+            }
+        }
         if self
             .shared
             .audio_restart

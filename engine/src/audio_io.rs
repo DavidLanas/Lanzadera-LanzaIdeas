@@ -254,6 +254,57 @@ impl AudioHandle {
             }
         });
     }
+
+    /// Aplica un estado (base64) al plugin vivo. Devuelve true si se aplicó.
+    pub fn apply_plugin_state_live(
+        &mut self,
+        track: usize,
+        kind: u8,
+        slot_index: usize,
+        state_b64: &str,
+    ) -> bool {
+        let Some(bytes) = lanzadera_core::b64::decode(state_b64) else {
+            return false;
+        };
+        #[cfg(feature = "clap")]
+        {
+            if kind == 0 {
+                if let Some((_, inst)) = self.instances.iter_mut().find(|(i, _)| *i == track) {
+                    return clap_host::load_state(inst, &bytes);
+                }
+            } else {
+                let id = match kind {
+                    1 => crate::clap_gui::nfx_gui_id(track, slot_index),
+                    _ => crate::clap_gui::fx_gui_id(track, slot_index),
+                };
+                if let Some((_, inst)) = self.fx_instances.iter_mut().find(|(i, _)| *i == id) {
+                    return clap_host::load_state(inst, &bytes);
+                }
+            }
+        }
+        #[cfg(feature = "vst3")]
+        {
+            if kind == 0 {
+                if let Some((_, h)) = self.vst3_handles.iter().find(|(i, _)| *i == track) {
+                    if let Ok(mut pl) = h.lock() {
+                        return pl.load_state(&bytes).is_ok();
+                    }
+                }
+            } else {
+                let id = match kind {
+                    1 => crate::clap_gui::nfx_gui_id(track, slot_index),
+                    _ => crate::clap_gui::fx_gui_id(track, slot_index),
+                };
+                if let Some((_, h)) = self.fx_vst3_handles.iter().find(|(i, _)| *i == id) {
+                    if let Ok(mut pl) = h.lock() {
+                        return pl.load_state(&bytes).is_ok();
+                    }
+                }
+            }
+        }
+        let _ = (track, kind, slot_index, bytes);
+        false
+    }
 }
 
 #[cfg(feature = "clap")]

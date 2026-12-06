@@ -160,3 +160,14 @@ pub fn plugin_preset_save(
 pub fn plugin_preset_list(format: &str, plugin_id: &str) -> Vec<plugin_presets::PluginPreset> {
     plugin_presets::list_presets(format, plugin_id)
 }
+pub fn plugin_preset_queue_apply(track: usize, kind: u8, slot_index: usize, state_b64: String) {
+    plugin_presets::queue_apply(plugin_presets::PendingApply {
+        track,
+        kind,
+        slot_index,
+        state_b64,
+    });
+}
+pub fn plugin_preset_take_pending_applies() -> Vec<plugin_presets::PendingApply> {
+    plugin_presets::take_pending_applies()
+}

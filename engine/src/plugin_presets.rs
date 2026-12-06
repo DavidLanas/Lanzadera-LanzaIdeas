@@ -84,3 +84,32 @@ pub fn load_preset(path: &std::path::Path) -> Result<PluginPreset, String> {
     let b = std::fs::read(path).map_err(|e| e.to_string())?;
     serde_json::from_slice(&b).map_err(|e| e.to_string())
 }
+
+#[derive(Clone, Debug)]
+pub struct PendingApply {
+    pub track: usize,
+    pub kind: u8,
+    pub slot_index: usize,
+    pub state_b64: String,
+}
+
+static PENDING: std::sync::OnceLock<std::sync::Mutex<Vec<PendingApply>>> =
+    std::sync::OnceLock::new();
+
+fn pending() -> &'static std::sync::Mutex<Vec<PendingApply>> {
+    PENDING.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+pub fn queue_apply(p: PendingApply) {
+    if let Ok(mut g) = pending().lock() {
+        g.push(p);
+    }
+}
+
+pub fn take_pending_applies() -> Vec<PendingApply> {
+    if let Ok(mut g) = pending().lock() {
+        std::mem::take(&mut *g)
+    } else {
+        Vec::new()
+    }
+}

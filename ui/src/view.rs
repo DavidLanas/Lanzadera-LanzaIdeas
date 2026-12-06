@@ -10835,6 +10835,217 @@ impl SessionView {
                 self.browser_plugin_filter.clear();
             }
         });
+
+        // Presets de plugin (estado)
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("Preset plugin:")
+                    .size(10.0)
+                    .color(T.text_dim),
+            );
+            let (fmt, plugin_id, kind, slot_index, target_track) = {
+                let st = shared.state.lock().unwrap();
+                if matches!(target, BrowserTarget::GrooveFx) {
+                    (
+                        "clap".to_string(),
+                        st.groove_fx_chain
+                            .last()
+                            .and_then(|s| s.id.clone())
+                            .unwrap_or_default(),
+                        2u8,
+                        st.groove_fx_chain.len().saturating_sub(1),
+                        lanzadera_core::MAX_TRACKS + 1,
+                    )
+                } else if matches!(target, BrowserTarget::MasterFx) {
+                    let mst = &st.master_fx_chain;
+                    let sl = mst.last();
+                    let fmt = if sl.map(|s| s.path.ends_with(".vst3")).unwrap_or(false) {
+                        "vst3"
+                    } else {
+                        "clap"
+                    };
+                    (
+                        fmt.to_string(),
+                        sl.and_then(|s| s.id.clone()).unwrap_or_default(),
+                        2u8,
+                        mst.len().saturating_sub(1),
+                        lanzadera_core::MAX_TRACKS,
+                    )
+                } else if let Some(tr) = st.tracks.get(t) {
+                    match target {
+                        BrowserTarget::Instrument => {
+                            let fmt = if tr
+                                .plugin_path
+                                .as_ref()
+                                .map(|p| p.ends_with(".vst3"))
+                                .unwrap_or(false)
+                            {
+                                "vst3"
+                            } else {
+                                "clap"
+                            };
+                            (
+                                fmt.to_string(),
+                                tr.plugin_id.clone().unwrap_or_default(),
+                                0u8,
+                                0usize,
+                                t,
+                            )
+                        }
+                        BrowserTarget::NoteFx => {
+                            let sl = tr.note_fx_chain.last();
+                            let fmt = if sl.map(|s| s.path.ends_with(".vst3")).unwrap_or(false) {
+                                "vst3"
+                            } else {
+                                "clap"
+                            };
+                            (
+                                fmt.to_string(),
+                                sl.and_then(|s| s.id.clone()).unwrap_or_default(),
+                                1u8,
+                                tr.note_fx_chain.len().saturating_sub(1),
+                                t,
+                            )
+                        }
+                        BrowserTarget::Fx => {
+                            let sl = tr.fx_chain.last();
+                            let fmt = if sl.map(|s| s.path.ends_with(".vst3")).unwrap_or(false) {
+                                "vst3"
+                            } else {
+                                "clap"
+                            };
+                            (
+                                fmt.to_string(),
+                                sl.and_then(|s| s.id.clone()).unwrap_or_default(),
+                                2u8,
+                                tr.fx_chain.len().saturating_sub(1),
+                                t,
+                            )
+                        }
+                        _ => ("clap".to_string(), String::new(), 0u8, 0usize, t),
+                    }
+                } else {
+                    ("clap".to_string(), String::new(), 0u8, 0usize, t)
+                }
+            };
+            let preset_name_id = ui.id().with(("plugin_preset_name", t, kind, slot_index));
+            let mut pname: String = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<String>(preset_name_id).unwrap_or_default());
+            ui.add(
+                egui::TextEdit::singleline(&mut pname)
+                    .desired_width(120.0)
+                    .hint_text("nombre preset"),
+            );
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(preset_name_id, pname.clone()));
+            let can = !plugin_id.is_empty();
+            if ui
+                .add_enabled(can, egui::Button::new("Capturar estado"))
+                .on_hover_text("Captura estado actual del plugin (on-demand)")
+                .clicked()
+            {
+                lanzadera_engine::state_ctl::request_capture();
+            }
+            if ui
+                .add_enabled(can, egui::Button::new("Guardar preset"))
+                .on_hover_text("Guarda el último estado capturado como preset")
+                .clicked()
+            {
+                let state_b64 = {
+                    let st = shared.state.lock().unwrap();
+                    if matches!(target, BrowserTarget::MasterFx) {
+                        st.master_fx_chain
+                            .get(slot_index)
+                            .and_then(|s| s.state.clone())
+                    } else if matches!(target, BrowserTarget::GrooveFx) {
+                        st.groove_fx_chain
+                            .get(slot_index)
+                            .and_then(|s| s.state.clone())
+                    } else if let Some(tr) = st.tracks.get(t) {
+                        match kind {
+                            0 => tr.plugin_state.clone(),
+                            1 => tr
+                                .note_fx_chain
+                                .get(slot_index)
+                                .and_then(|s| s.state.clone()),
+                            _ => tr.fx_chain.get(slot_index).and_then(|s| s.state.clone()),
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some(state_b64) = state_b64 {
+                    let name = if pname.trim().is_empty() {
+                        "preset".to_string()
+                    } else {
+                        pname.trim().to_string()
+                    };
+                    let _ =
+                        lanzadera_engine::plugin_preset_save(&fmt, &plugin_id, &name, &state_b64);
+                } else {
+                    lanzadera_engine::state_ctl::request_capture();
+                }
+            }
+            if can {
+                let presets = lanzadera_engine::plugin_preset_list(&fmt, &plugin_id);
+                let sel_id = ui.id().with(("plugin_preset_sel", t, kind, slot_index));
+                let mut sel: String = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<String>(sel_id).unwrap_or_default());
+                egui::ComboBox::from_id_source(sel_id.with("combo"))
+                    .selected_text(if sel.is_empty() {
+                        "(preset)".to_string()
+                    } else {
+                        sel.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        for p in &presets {
+                            ui.selectable_value(&mut sel, p.name.clone(), &p.name);
+                        }
+                    });
+                ui.ctx().data_mut(|d| d.insert_temp(sel_id, sel.clone()));
+                if ui
+                    .add_enabled(!sel.is_empty(), egui::Button::new("Cargar preset"))
+                    .clicked()
+                {
+                    if let Some(p) = presets.into_iter().find(|p| p.name == sel) {
+                        shared.edit(|st| {
+                            if matches!(target, BrowserTarget::MasterFx) {
+                                if let Some(sl) = st.master_fx_chain.get_mut(slot_index) {
+                                    sl.state = Some(p.state_b64.clone());
+                                }
+                            } else if matches!(target, BrowserTarget::GrooveFx) {
+                                if let Some(sl) = st.groove_fx_chain.get_mut(slot_index) {
+                                    sl.state = Some(p.state_b64.clone());
+                                }
+                            } else if let Some(tr) = st.tracks.get_mut(t) {
+                                match kind {
+                                    0 => tr.plugin_state = Some(p.state_b64.clone()),
+                                    1 => {
+                                        if let Some(sl) = tr.note_fx_chain.get_mut(slot_index) {
+                                            sl.state = Some(p.state_b64.clone());
+                                        }
+                                    }
+                                    _ => {
+                                        if let Some(sl) = tr.fx_chain.get_mut(slot_index) {
+                                            sl.state = Some(p.state_b64.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                        lanzadera_engine::plugin_preset_queue_apply(
+                            target_track,
+                            kind,
+                            slot_index,
+                            p.state_b64.clone(),
+                        );
+                    }
+                }
+            }
+        });
+
         ui.separator();
 
         let mut chosen: Option<(String, String)> = None;
