@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use clack_extensions::audio_ports::PluginAudioPorts;
+use clack_extensions::audio_ports::{AudioPortInfoBuffer, PluginAudioPorts};
 use clack_extensions::gui::{GuiSize, HostGui, HostGuiImpl};
 #[cfg(feature = "clap")]
 use clack_extensions::latency::PluginLatency;
@@ -327,12 +327,34 @@ pub fn load(
         .get_extension::<PluginLatency>()
         .map(|ext| ext.get(&instance.plugin_handle()))
         .unwrap_or(0);
-    // Detección de puerto sidechain: si hay >1 input audio port, asumimos SC posible.
-    // (Conservador; el proceso hace fallback si el plugin no acepta 2 entradas.)
+    // Detección de sidechain real: puerto input extra no-main o nombre sidechain/sc/key.
+    // Fallback conservador: >1 input port. El proceso hace fallback si falla.
     let supports_sidechain_input =
         if let Some(ext) = instance.plugin_handle().get_extension::<PluginAudioPorts>() {
             let n_in = ext.count(&instance.plugin_handle(), true);
-            n_in > 1
+            let mut found_side = false;
+            let mut buf = AudioPortInfoBuffer::new();
+            for i in 0..n_in {
+                if let Some(info) = ext.get(&instance.plugin_handle(), i, true, &mut buf) {
+                    let name = String::from_utf8_lossy(info.name).to_lowercase();
+                    let is_main = info
+                        .flags
+                        .contains(clack_extensions::audio_ports::AudioPortFlags::IS_MAIN);
+                    if name.contains("sidechain")
+                        || name.contains("side chain")
+                        || name == "sc"
+                        || name.contains("key input")
+                    {
+                        found_side = true;
+                        break;
+                    }
+                    if !is_main && n_in > 1 {
+                        found_side = true;
+                        break;
+                    }
+                }
+            }
+            found_side || n_in > 1
         } else {
             false
         };
