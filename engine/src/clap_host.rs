@@ -327,12 +327,15 @@ pub fn load(
         .get_extension::<PluginLatency>()
         .map(|ext| ext.get(&instance.plugin_handle()))
         .unwrap_or(0);
-    // Detección conservadora: si expone audio_ports, puede tener puerto SC.
-    // El camino de proceso hace fallback si el plugin no acepta 2 entradas.
-    let supports_sidechain_input = instance
-        .plugin_handle()
-        .get_extension::<PluginAudioPorts>()
-        .is_some();
+    // Detección de puerto sidechain: si hay >1 input audio port, asumimos SC posible.
+    // (Conservador; el proceso hace fallback si el plugin no acepta 2 entradas.)
+    let supports_sidechain_input =
+        if let Some(ext) = instance.plugin_handle().get_extension::<PluginAudioPorts>() {
+            let n_in = ext.count(&instance.plugin_handle(), true);
+            n_in > 1
+        } else {
+            false
+        };
 
     let stopped = instance
         .activate(|_, _| (), cfg)
