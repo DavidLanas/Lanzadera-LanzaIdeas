@@ -80,36 +80,109 @@ pub fn apply_arranger_recording(shared: &SessionShared, track: usize, recorded: 
             },
             automation: vec![],
         });
-        let take = if loop_takes {
-            let t = st.arrangement.record_state.next_take.max(1);
-            st.arrangement.record_state.next_take = t + 1;
-            Some(t as u64)
+        let loop_region = st.arrangement.loop_region;
+        let loop_len =
+            if loop_takes && loop_region.enabled && loop_region.end_tick > loop_region.start_tick {
+                (loop_region.end_tick - loop_region.start_tick).max(1)
+            } else {
+                0
+            };
+
+        // Construir una o varias tomas (loop-recording => una por pasada de loop)
+        let mut takes_to_create: Vec<(u64, u64, Vec<MidiNote>)> = Vec::new(); // (start, len, notes)
+        if loop_len > 0 {
+            let mut pass = 0u64;
+            while pass < 64 {
+                let pass_start = clip_start.saturating_add(pass.saturating_mul(loop_len));
+                let pass_end = pass_start.saturating_add(loop_len);
+                let mut pn: Vec<MidiNote> = notes
+                    .iter()
+                    .filter_map(|n| {
+                        let on = n.tick_start as u64;
+                        let off = on.saturating_add(n.tick_dur as u64);
+                        if off <= pass_start || on >= pass_end {
+                            return None;
+                        }
+                        let on2 = on.max(pass_start) - pass_start;
+                        let off2 = off.min(pass_end) - pass_start;
+                        let mut nn = n.clone();
+                        nn.tick_start = on2 as u32;
+                        nn.tick_dur = (off2.saturating_sub(on2)).max(1) as u32;
+                        Some(nn)
+                    })
+                    .collect();
+                if pn.is_empty() {
+                    // si ya pasamos la última nota, parar
+                    if pass_start > max_end {
+                        break;
+                    }
+                    pass += 1;
+                    continue;
+                }
+                pn.sort_by_key(|n| (n.tick_start, n.note, n.channel));
+                takes_to_create.push((clip_start, loop_len, pn));
+                pass += 1;
+                if pass_start > max_end {
+                    break;
+                }
+            }
+            if takes_to_create.is_empty() {
+                takes_to_create.push((clip_start, length, notes.clone()));
+            }
         } else {
-            None
-        };
-        st.arrangement.add_clip(lanzadera_core::ArrangeClip {
-            id,
-            track_id,
-            source_id: src_id,
-            start_tick: clip_start,
-            length_tick: length,
-            content_offset_tick: 0,
-            loop_start_tick: 0,
-            loop_length_tick: length,
-            loop_count: 0,
-            name: format!("Rec {}", id),
-            color: [220, 80, 80],
-            muted: false,
-            gain_db: 0.0,
-            fade_in: Fade::default(),
-            fade_out: Fade::default(),
-            reverse: false,
-            take,
-            linked: false,
-            playback_rate: 1.0,
-            preserve_pitch: true,
-            warp_markers: Vec::new(),
-        });
+            takes_to_create.push((clip_start, length, notes.clone()));
+        }
+
+        let mut last_take_id: Option<u64> = None;
+        for (ti, (t_start, t_len, t_notes)) in takes_to_create.into_iter().enumerate() {
+            let src_id = st.arrangement.alloc_id();
+            let id = st.arrangement.alloc_id();
+            st.arrangement.sources.push(ClipSource {
+                id: src_id,
+                kind: ClipSourceKind::Midi {
+                    notes: t_notes,
+                    length_tick: t_len,
+                },
+                automation: vec![],
+            });
+            let take_n = (st.arrangement.record_state.next_take.max(1)) as u64;
+            st.arrangement.record_state.next_take = take_n as u32 + 1;
+            let muted = loop_len > 0 && ti + 1 < 9999; // provisional, ajustamos luego
+            st.arrangement.add_clip(lanzadera_core::ArrangeClip {
+                id,
+                track_id,
+                source_id: src_id,
+                start_tick: t_start,
+                length_tick: t_len,
+                content_offset_tick: 0,
+                loop_start_tick: 0,
+                loop_length_tick: t_len,
+                loop_count: 0,
+                name: format!("Take {}", take_n),
+                color: [220, 80, 80],
+                muted,
+                gain_db: 0.0,
+                fade_in: Fade::default(),
+                fade_out: Fade::default(),
+                reverse: false,
+                take: Some(take_n),
+                linked: false,
+                playback_rate: 1.0,
+                preserve_pitch: true,
+                warp_markers: Vec::new(),
+            });
+            last_take_id = Some(id);
+        }
+        // En loop-record, dejar solo la última toma activa en la misma región.
+        if loop_len > 0 {
+            if let Some(active_id) = last_take_id {
+                for c in st.arrangement.clips.iter_mut() {
+                    if c.track_id == track_id && c.start_tick == clip_start && c.take.is_some() {
+                        c.muted = c.id != active_id;
+                    }
+                }
+            }
+        }
     });
 }
 

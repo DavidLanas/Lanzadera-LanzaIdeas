@@ -910,6 +910,93 @@ fn render_dock(
                             });
                         }
                         ui.horizontal(|ui| {
+                            let take_txt = clip
+                                .take
+                                .map(|t| format!("T{}", t))
+                                .unwrap_or_else(|| "-".into());
+                            ui.label(format!("Take: {}", take_txt));
+                            if ui
+                                .small_button("◀")
+                                .on_hover_text("Take anterior (misma posición/pista)")
+                                .clicked()
+                            {
+                                let id = clip.id;
+                                let tid = clip.track_id;
+                                let start = clip.start_tick;
+                                shared
+                                    .history_push_req
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                                shared.edit(move |st| {
+                                    let mut group: Vec<(u64, u64)> = st
+                                        .arrangement
+                                        .clips
+                                        .iter()
+                                        .filter(|c| {
+                                            c.track_id == tid
+                                                && c.start_tick == start
+                                                && c.take.is_some()
+                                        })
+                                        .map(|c| (c.take.unwrap_or(0), c.id))
+                                        .collect();
+                                    group.sort_by_key(|x| x.0);
+                                    if let Some(pos) = group.iter().position(|(_, cid)| *cid == id)
+                                    {
+                                        let new = if pos == 0 { group.len() - 1 } else { pos - 1 };
+                                        let new_id = group[new].1;
+                                        for c in st.arrangement.clips.iter_mut() {
+                                            if c.track_id == tid
+                                                && c.start_tick == start
+                                                && c.take.is_some()
+                                            {
+                                                c.muted = c.id != new_id;
+                                            }
+                                        }
+                                        st.arrangement.view.selected_clip = Some(new_id);
+                                    }
+                                });
+                            }
+                            if ui
+                                .small_button("▶")
+                                .on_hover_text("Take siguiente (misma posición/pista)")
+                                .clicked()
+                            {
+                                let id = clip.id;
+                                let tid = clip.track_id;
+                                let start = clip.start_tick;
+                                shared
+                                    .history_push_req
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                                shared.edit(move |st| {
+                                    let mut group: Vec<(u64, u64)> = st
+                                        .arrangement
+                                        .clips
+                                        .iter()
+                                        .filter(|c| {
+                                            c.track_id == tid
+                                                && c.start_tick == start
+                                                && c.take.is_some()
+                                        })
+                                        .map(|c| (c.take.unwrap_or(0), c.id))
+                                        .collect();
+                                    group.sort_by_key(|x| x.0);
+                                    if let Some(pos) = group.iter().position(|(_, cid)| *cid == id)
+                                    {
+                                        let new = (pos + 1) % group.len();
+                                        let new_id = group[new].1;
+                                        for c in st.arrangement.clips.iter_mut() {
+                                            if c.track_id == tid
+                                                && c.start_tick == start
+                                                && c.take.is_some()
+                                            {
+                                                c.muted = c.id != new_id;
+                                            }
+                                        }
+                                        st.arrangement.view.selected_clip = Some(new_id);
+                                    }
+                                });
+                            }
+                        });
+                        ui.horizontal(|ui| {
                             ui.label("fade in");
                             if ui
                                 .add(
