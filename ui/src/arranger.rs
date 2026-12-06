@@ -1014,15 +1014,29 @@ fn render_dock(
                                     }
                                 });
                             }
-                            if ui.small_button("Comp región").on_hover_text("Usar este take en la región de loop/selección (corta y activa solo este take en ese rango)").clicked() {
+                            if ui.small_button("Comp región").on_hover_text("Usar este take en la región de loop/punch/selección (corta y activa solo este take en ese rango)").clicked() {
                                 let id = clip.id; let tid = clip.track_id; let start = clip.start_tick;
+                                let sel_ids = view.arranger_selected.clone();
                                 shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
                                 shared.edit(move |st| {
                                     let sel_take = st.arrangement.clips.iter().find(|c| c.id==id).and_then(|c| c.take);
                                     let Some(sel_take) = sel_take else { return; };
                                     let (ls, le) = {
                                         let lr = st.arrangement.loop_region;
-                                        if lr.enabled && lr.end_tick > lr.start_tick { (lr.start_tick, lr.end_tick) }
+                                        let punch = (st.arrangement.record.punch_enabled, st.arrangement.record_state.punch_in_tick, st.arrangement.record_state.punch_out_tick);
+                                        // 1) rango dibujado/selección: si hay varios clips seleccionados o selección distinta, usar su span
+                                        let mut sel_span: Option<(u64,u64)> = None;
+                                        let mut min_s = u64::MAX; let mut max_e = 0u64;
+                                        for sid in &sel_ids {
+                                            if let Some(c) = st.arrangement.clips.iter().find(|c| c.id==*sid) {
+                                                min_s = min_s.min(c.start_tick);
+                                                max_e = max_e.max(c.start_tick + c.length_tick);
+                                            }
+                                        }
+                                        if max_e > min_s && (sel_ids.len() > 1 || min_s != start) { sel_span = Some((min_s, max_e)); }
+                                        if let Some(sp) = sel_span { sp }
+                                        else if lr.enabled && lr.end_tick > lr.start_tick { (lr.start_tick, lr.end_tick) }
+                                        else if punch.0 { (punch.1.unwrap_or(start), punch.2.unwrap_or(st.arrangement.clips.iter().find(|c| c.id==id).map(|c| c.start_tick+c.length_tick).unwrap_or(start))) }
                                         else {
                                             let c = st.arrangement.clips.iter().find(|c| c.id==id);
                                             (start, c.map(|c| c.start_tick + c.length_tick).unwrap_or(start))
@@ -2503,6 +2517,29 @@ fn paint_clips(
                 2.0,
                 Stroke::new(1.0, col.gamma_multiply(if c.muted { 0.35 } else { 0.85 })),
             );
+
+            // Take lane header/color
+            if let Some(tn) = c.take {
+                let hue = ((tn as u32 * 37) % 120) as i16 - 60;
+                let tc = Color32::from_rgb(
+                    (col.r() as i16 + hue).clamp(40, 255) as u8,
+                    (col.g() as i16 - hue / 2).clamp(40, 255) as u8,
+                    col.b(),
+                );
+                painter.rect_filled(r, 2.0, tc.gamma_multiply(if c.muted { 0.12 } else { 0.28 }));
+                let label = format!("T{}", tn);
+                painter.text(
+                    pos2(r.left() + 4.0, r.top() + 2.0),
+                    egui::Align2::LEFT_TOP,
+                    label,
+                    egui::FontId::proportional(9.0),
+                    if c.muted {
+                        Color32::from_rgba_unmultiplied(220, 220, 220, 120)
+                    } else {
+                        Color32::from_rgb(245, 245, 245)
+                    },
+                );
+            }
 
             // Fades (asas en esquinas superiores)
             if c.fade_in.length_tick > 0 {

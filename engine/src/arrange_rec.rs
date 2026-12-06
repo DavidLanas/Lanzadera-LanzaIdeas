@@ -186,6 +186,109 @@ pub fn apply_arranger_recording(shared: &SessionShared, track: usize, recorded: 
     });
 }
 
+/// Crea take(s) de audio en arranger (loop-record = una toma por pasada de loop).
+pub fn apply_arranger_audio_recording(
+    shared: &SessionShared,
+    track: usize,
+    path: String,
+    sample_rate: u32,
+    channels: u8,
+    frames: u64,
+    length_tick: u64,
+) {
+    if frames == 0 || length_tick == 0 {
+        return;
+    }
+    shared.edit(|st| {
+        let Some(tr) = st.tracks.get_mut(track) else {
+            return;
+        };
+        if tr.source_mode != TrackSourceMode::Arranger {
+            return;
+        }
+        let track_id = tr.id;
+        let clip_start = st.arrangement.record_state.start_tick;
+        let loop_takes = st.arrangement.record.loop_takes || tr.record.loop_takes;
+        let loop_region = st.arrangement.loop_region;
+        let loop_len =
+            if loop_takes && loop_region.enabled && loop_region.end_tick > loop_region.start_tick {
+                (loop_region.end_tick - loop_region.start_tick).max(1)
+            } else {
+                0
+            };
+
+        let mut takes: Vec<(u64, u64, u64)> = Vec::new(); // (start, len, content_offset)
+        if loop_len > 0 {
+            let mut pass = 0u64;
+            let mut remaining = length_tick;
+            while remaining > 0 && pass < 64 {
+                let seg_len = remaining.min(loop_len);
+                let content_offset = pass.saturating_mul(loop_len);
+                takes.push((clip_start, seg_len, content_offset));
+                remaining = remaining.saturating_sub(loop_len);
+                pass += 1;
+            }
+            if takes.is_empty() {
+                takes.push((clip_start, length_tick, 0));
+            }
+        } else {
+            takes.push((clip_start, length_tick, 0));
+        }
+
+        let mut last_id = None;
+        for (ti, (t_start, t_len, t_off)) in takes.into_iter().enumerate() {
+            let src_id = st.arrangement.alloc_id();
+            let id = st.arrangement.alloc_id();
+            st.arrangement.sources.push(ClipSource {
+                id: src_id,
+                kind: ClipSourceKind::Audio {
+                    path: path.clone(),
+                    sample_rate,
+                    channels,
+                    frames,
+                },
+                automation: vec![],
+            });
+            let take_n = (st.arrangement.record_state.next_take.max(1)) as u64;
+            st.arrangement.record_state.next_take = take_n as u32 + 1;
+            let muted = loop_len > 0 && ti + 1 < usize::MAX;
+            st.arrangement.add_clip(lanzadera_core::ArrangeClip {
+                id,
+                track_id,
+                source_id: src_id,
+                start_tick: t_start,
+                length_tick: t_len,
+                content_offset_tick: t_off,
+                loop_start_tick: 0,
+                loop_length_tick: t_len,
+                loop_count: 0,
+                name: format!("Take {}", take_n),
+                color: [220, 120, 80],
+                muted,
+                gain_db: 0.0,
+                fade_in: Fade::default(),
+                fade_out: Fade::default(),
+                reverse: false,
+                take: Some(take_n),
+                linked: false,
+                playback_rate: 1.0,
+                preserve_pitch: true,
+                warp_markers: Vec::new(),
+            });
+            last_id = Some(id);
+        }
+        if loop_len > 0 {
+            if let Some(active_id) = last_id {
+                for c in st.arrangement.clips.iter_mut() {
+                    if c.track_id == track_id && c.start_tick == clip_start && c.take.is_some() {
+                        c.muted = c.id != active_id;
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// Convertir `RecNote` en `MidiNote`. Final marker `note==0 && vel==0 && dur==0` se ignora.
 pub fn rec_note_to_midi(n: &RecNote) -> Option<MidiNote> {
     if n.note == 0 && n.vel == 0 && n.dur == 0 {
