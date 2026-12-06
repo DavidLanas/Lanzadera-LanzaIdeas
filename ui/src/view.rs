@@ -1074,7 +1074,25 @@ impl SessionView {
             self.path_prompt_window(ctx, shared);
             self.help_windows(ctx);
             self.window_layout_apply_frames = self.window_layout_apply_frames.saturating_sub(1);
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            let playing = shared.audio.latest().playing;
+            let scan = self.scan_rx.is_some();
+            let now = ctx.input(|i| i.time);
+            let last = ctx.data(|d| {
+                d.get_temp::<f64>(egui::Id::new("frame_last_t"))
+                    .unwrap_or(now)
+            });
+            let dt = ((now - last) * 1000.0).max(0.0);
+            let avg = ctx.data(|d| {
+                d.get_temp::<f64>(egui::Id::new("frame_avg_ms"))
+                    .unwrap_or(dt)
+            });
+            let avg = avg * 0.9 + dt * 0.1;
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("frame_last_t"), now);
+                d.insert_temp(egui::Id::new("frame_avg_ms"), avg);
+            });
+            let ms = if playing || scan { 33 } else { 120 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(ms));
             return;
         }
 
@@ -1261,7 +1279,10 @@ impl SessionView {
         let native_reqs = self.plugin_windows.show(ctx, shared);
         self.pending_native_gui.extend(native_reqs);
         self.window_layout_apply_frames = self.window_layout_apply_frames.saturating_sub(1);
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        let playing = shared.audio.latest().playing;
+        let scan = self.scan_rx.is_some();
+        let ms = if playing || scan { 33 } else { 250 };
+        ctx.request_repaint_after(std::time::Duration::from_millis(ms));
     }
 
     // ── Menús, proyectos y diálogos de archivo (Fase 1) ────────────────────
