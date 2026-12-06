@@ -587,6 +587,7 @@ struct Renderer {
     pdc_l: Vec<f32>,
     pdc_r: Vec<f32>,
     pdc_len: usize,
+    pdc_cap: usize,
     pdc_pos: usize,
     pdc_delay: [usize; MAX_TRACKS],
     // Sidechain (primer FX): fuente por pista (255 = none)
@@ -1174,6 +1175,23 @@ impl Renderer {
                 shared.track_fx_sidechain_source[i].load(std::sync::atomic::Ordering::Relaxed);
             self.sc_supported[i] =
                 shared.track_fx_sidechain_supported[i].load(std::sync::atomic::Ordering::Relaxed);
+        }
+        // Hot PDC: si la latencia reportada cambia y cabe en buffer preasignado, aplica sin reinicio.
+        let pdc_max = shared
+            .pdc_samples
+            .load(std::sync::atomic::Ordering::Relaxed) as usize;
+        let pdc_applied = shared
+            .pdc_applied_samples
+            .load(std::sync::atomic::Ordering::Relaxed) as usize;
+        if pdc_max != pdc_applied && pdc_max <= self.pdc_cap {
+            for i in 0..MAX_TRACKS {
+                let v = shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed)
+                    as usize;
+                self.pdc_delay[i] = pdc_max.saturating_sub(v);
+            }
+            shared
+                .pdc_applied_samples
+                .store(pdc_max as u32, std::sync::atomic::Ordering::Relaxed);
         }
 
         // Leer el snapshot POD publicado por GrooveKit, sin locks.
@@ -3389,7 +3407,11 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     shared
         .pdc_samples
         .store(pdc_max, std::sync::atomic::Ordering::Relaxed);
-    let pdc_len = (pdc_max as usize).max(1);
+    let pdc_cap = (pdc_max as usize).max(sample_rate as usize); // >=1s margen para hot-PDC
+    let pdc_len = pdc_cap.max(1);
+    shared
+        .pdc_applied_samples
+        .store(pdc_max, std::sync::atomic::Ordering::Relaxed);
     let mut pdc_delay = [0usize; MAX_TRACKS];
     let mut sc_source = [255u8; MAX_TRACKS];
     let mut sc_supported = [false; MAX_TRACKS];
@@ -3430,6 +3452,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         pdc_l: vec![0.0f32; MAX_TRACKS * pdc_len],
         pdc_r: vec![0.0f32; MAX_TRACKS * pdc_len],
         pdc_len,
+        pdc_cap,
         pdc_pos: 0,
         pdc_delay,
         sc_source,
