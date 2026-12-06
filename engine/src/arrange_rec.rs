@@ -70,16 +70,6 @@ pub fn apply_arranger_recording(shared: &SessionShared, track: usize, recorded: 
             .saturating_sub(clip_start)
             .max(lanzadera_core::TICKS_PER_BAR)
             .max(1);
-        let src_id = st.arrangement.alloc_id();
-        let id = st.arrangement.alloc_id();
-        st.arrangement.sources.push(ClipSource {
-            id: src_id,
-            kind: ClipSourceKind::Midi {
-                notes: notes.clone(),
-                length_tick: length,
-            },
-            automation: vec![],
-        });
         let loop_region = st.arrangement.loop_region;
         let loop_len =
             if loop_takes && loop_region.enabled && loop_region.end_tick > loop_region.start_tick {

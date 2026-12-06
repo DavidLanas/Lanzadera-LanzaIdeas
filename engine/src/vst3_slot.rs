@@ -107,6 +107,15 @@ fn vst3_dirs() -> Vec<PathBuf> {
 /// no un archivo. El escaneo anterior comprobaba `is_dir()` ANTES que la
 /// extension y entraba dentro del bundle sin listarlo nunca. Ahora la
 /// extension manda y no se desciende dentro de un `.vst3`.
+pub fn walk_public(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    depth: usize,
+    seen: &mut std::collections::HashSet<PathBuf>,
+) {
+    walk(dir, out, depth, seen)
+}
+
 fn walk(
     dir: &Path,
     out: &mut Vec<PathBuf>,
@@ -168,7 +177,7 @@ pub fn scan_kinds() -> Vec<(Vst3Ref, lanzadera_core::PluginKind)> {
         .collect()
 }
 
-fn kind_of(path: &str) -> lanzadera_core::PluginKind {
+pub fn kind_of(path: &str) -> lanzadera_core::PluginKind {
     use lanzadera_core::PluginKind;
     let bundle = resolve_bundle(path);
     let Ok(Some(info)) = vst3_host::discovery::read_module_info(&bundle) else {

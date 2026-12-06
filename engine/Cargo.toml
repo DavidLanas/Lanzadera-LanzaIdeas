@@ -16,6 +16,7 @@ clack-host = { version = "0.2", optional = true }
 clack-extensions = { version = "0.2", optional = true, features = ["clack-host", "gui", "params", "timer", "thread-check", "state", "posix-fd", "latency", "audio-ports"]}
 # Hosting VST3 (Fase 7): solo se compila con --features vst3
 vst3-host = { version = "0.11", optional = true, default-features = false }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
 # Lectura de archivos .mid (SMF). Unlicense = dominio publico.
 # Sin default-features para no arrastrar rayon al engine.

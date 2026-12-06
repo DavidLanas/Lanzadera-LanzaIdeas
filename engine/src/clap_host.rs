@@ -194,6 +194,10 @@ pub fn scan_dirs() -> Vec<std::path::PathBuf> {
     v
 }
 
+pub fn walk_clap_public(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, depth: usize) {
+    walk_clap(dir, out, depth)
+}
+
 fn walk_clap(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, depth: usize) {
     if depth > 4 {
         return;
@@ -215,6 +219,46 @@ fn walk_clap(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, depth: us
 /// Carga cada bundle una sola vez (queda cacheado para el activate posterior).
 pub fn scan() -> Vec<ClapRef> {
     scan_kinds().into_iter().map(|(r, _)| r).collect()
+}
+
+pub fn scan_bundle_kinds(path: &str) -> Vec<(ClapRef, lanzadera_core::PluginKind)> {
+    use lanzadera_core::PluginKind;
+    let mut out = Vec::new();
+    let Ok(entry) = entry_for(path) else {
+        return out;
+    };
+    let Some(factory) = entry.get_plugin_factory() else {
+        return out;
+    };
+    for d in factory.plugin_descriptors() {
+        let Some(id) = d.id().map(|i| i.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        let name = d
+            .name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| id.clone());
+        let (mut inst, mut note_fx, mut audio_fx) = (false, false, false);
+        for ft in d.features() {
+            match ft.to_bytes() {
+                b"instrument" => inst = true,
+                b"note-effect" => note_fx = true,
+                b"audio-effect" => audio_fx = true,
+                _ => {}
+            }
+        }
+        let kind = if inst {
+            PluginKind::Instrument
+        } else if note_fx {
+            PluginKind::NoteFx
+        } else if audio_fx {
+            PluginKind::Fx
+        } else {
+            PluginKind::Unknown
+        };
+        out.push(((path.to_string(), id, name), kind));
+    }
+    out
 }
 
 /// Como `scan`, pero con el rol de cada plugin según sus `features` CLAP

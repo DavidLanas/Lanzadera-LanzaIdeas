@@ -10793,10 +10793,36 @@ impl SessionView {
             ui.checkbox(&mut self.browser_show_all, "Mostrar todos");
             if ui
                 .button("⟳")
-                .on_hover_text("Re-escanear plugins")
+                .on_hover_text("Re-escanear plugins (caché incremental)")
                 .clicked()
             {
                 self.browser_list = None;
+                lanzadera_engine::plugin_scan_start();
+            }
+            if ui
+                .button("Forzar")
+                .on_hover_text("Forzar reescaneo completo (limpia caché)")
+                .clicked()
+            {
+                lanzadera_engine::plugin_scan_clear_cache();
+                self.browser_list = None;
+                lanzadera_engine::plugin_scan_start();
+            }
+            if ui
+                .button("Limpiar blacklist")
+                .on_hover_text("Quita plugins de la lista negra de escaneo")
+                .clicked()
+            {
+                lanzadera_engine::plugin_scan_clear_blacklist();
+                self.browser_list = None;
+            }
+            let scan = lanzadera_engine::plugin_scan_snapshot();
+            if scan.scanning {
+                ui.label(
+                    egui::RichText::new("escaneando...")
+                        .size(10.0)
+                        .color(T.text_dim),
+                );
             }
         });
         ui.horizontal(|ui| {

@@ -27,6 +27,7 @@ pub mod modulation_rt;
 pub mod offline;
 pub mod param_queue;
 pub mod plugin_events;
+pub mod plugin_scan;
 pub mod rec;
 pub mod rt;
 pub mod shared;
@@ -53,7 +54,18 @@ pub fn vst3_scan() -> Vec<(String, String)> {
 /// Igual que `vst3_scan`, con el rol de cada plugin (Instrumento / Note FX / FX).
 #[cfg(feature = "vst3")]
 pub fn vst3_scan_kinds() -> Vec<(vst3_slot::Vst3Ref, lanzadera_core::PluginKind)> {
-    vst3_slot::scan_kinds()
+    let snap = plugin_scan::global_snapshot();
+    plugin_scan::start_global_scan();
+    if !snap.vst3.is_empty() || snap.scanning {
+        return snap.vst3;
+    }
+    // primera vez sin caché: escaneo síncrono (se cachea)
+    let fresh = plugin_scan::scan_all_incremental();
+    let vst3 = fresh.vst3.clone();
+    if let Ok(mut g) = plugin_scan::global_scan().lock() {
+        *g = fresh;
+    }
+    vst3
 }
 #[cfg(not(feature = "vst3"))]
 pub fn vst3_scan_kinds() -> Vec<((String, String), lanzadera_core::PluginKind)> {
@@ -91,7 +103,17 @@ pub fn vst3_standard_dirs() -> Vec<std::path::PathBuf> {
 /// Igual que `clap_scan`, con el rol de cada plugin (Instrumento / Note FX / FX).
 #[cfg(feature = "clap")]
 pub fn clap_scan_kinds() -> Vec<(clap_host::ClapRef, lanzadera_core::PluginKind)> {
-    clap_host::scan_kinds()
+    let snap = plugin_scan::global_snapshot();
+    plugin_scan::start_global_scan();
+    if !snap.clap.is_empty() || snap.scanning {
+        return snap.clap;
+    }
+    let fresh = plugin_scan::scan_all_incremental();
+    let clap = fresh.clap.clone();
+    if let Ok(mut g) = plugin_scan::global_scan().lock() {
+        *g = fresh;
+    }
+    clap
 }
 #[cfg(not(feature = "clap"))]
 pub fn clap_scan_kinds() -> Vec<((String, String, String), lanzadera_core::PluginKind)> {
@@ -106,3 +128,22 @@ pub mod caja_drums;
 pub mod groove;
 pub mod groove_kit;
 pub mod sample_edit;
+
+pub fn plugin_scan_snapshot() -> plugin_scan::ScanSnapshot {
+    plugin_scan::global_snapshot()
+}
+pub fn plugin_scan_start() {
+    plugin_scan::start_global_scan();
+}
+pub fn plugin_scan_blacklist(path: &str, id: &str, reason: &str) {
+    plugin_scan::mark_blacklisted(path, id, reason);
+}
+pub fn plugin_scan_blacklist_items() -> Vec<(String, plugin_scan::BlacklistItem)> {
+    plugin_scan::blacklist_items()
+}
+pub fn plugin_scan_clear_blacklist() {
+    plugin_scan::clear_blacklist();
+}
+pub fn plugin_scan_clear_cache() {
+    plugin_scan::clear_cache();
+}
