@@ -69,6 +69,7 @@ impl RtClip {
             self.loop_count + 1
         }
     }
+
 }
 
 #[derive(Clone, Default)]
@@ -182,6 +183,7 @@ impl ArrangementRt {
             markers: st.arrangement.markers.iter().map(|m| m.tick).collect(),
         }
     }
+
 }
 
 pub struct ArrangeEngine {
@@ -370,6 +372,7 @@ impl ArrangeEngine {
             }
         }
     }
+
 }
 
 fn schedule_midi(
@@ -441,6 +444,8 @@ fn schedule_midi(
             }
         }
     }
+
+
 }
 
 fn gain_linear(db: f32) -> f32 {
@@ -697,6 +702,8 @@ fn apply_target(
             }
         }
     }
+
+
 }
 
 fn push_plugin_param(
@@ -988,4 +995,6 @@ mod gm4_groove_scene_tests {
             other => panic!("Groove no debe applanarse: {other:?}"),
         }
     }
+
+
 }
