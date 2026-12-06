@@ -865,6 +865,7 @@ fn render_dock(
                                 });
                             }
                         });
+                        ui.label(egui::RichText::new("Timeline: doble clic añade · drag mueve local · Shift=source · Alt=ambos · Supr borra seleccionado").size(9.0).color(T.text_dim));
                         for (i, wm) in clip.warp_markers.iter().cloned().enumerate() {
                             let mut lt = wm.local_tick as i64;
                             let mut stt = wm.source_tick as i64;
@@ -2110,9 +2111,6 @@ fn interact_warp_markers(
     let Some(c) = snap.arrangement.clip(sel_id).cloned() else {
         return;
     };
-    if c.warp_markers.is_empty() {
-        return;
-    }
     let Some(track_idx) = snap.tracks.iter().position(|tr| tr.id == c.track_id) else {
         return;
     };
@@ -2128,24 +2126,105 @@ fn interact_warp_markers(
     let down = ui.input(|i| i.pointer.primary_down());
     let pressed = ui.input(|i| i.pointer.primary_pressed());
     let released = ui.input(|i| i.pointer.primary_released());
+    let dbl = ui.input(|i| {
+        i.pointer
+            .button_double_clicked(egui::PointerButton::Primary)
+    });
+    let alt = ui.input(|i| i.modifiers.alt);
+    let shift = ui.input(|i| i.modifiers.shift);
     let drag_id = egui::Id::new(("warp_drag", sel_id));
+    let sel_id_key = egui::Id::new(("warp_sel", sel_id));
     let mut active: Option<usize> = ui.ctx().data(|d| d.get_temp(drag_id));
-    if pressed {
+    let mut selected: Option<usize> = ui.ctx().data(|d| d.get_temp(sel_id_key));
+
+    // Double-click en clip vacío: añadir marker (snap de ticks por grid del view)
+    if dbl {
         if let Some(pos) = pointer {
-            for (i, wm) in c.warp_markers.iter().enumerate() {
-                let x = r.left() + (wm.local_tick as f32 * zoom);
-                if (pos.x - x).abs() <= 6.0 && pos.y >= r.top() && pos.y <= r.bottom() {
-                    active = Some(i);
-                    ui.ctx().data_mut(|d| d.insert_temp(drag_id, i));
-                    break;
+            if r.contains(pos) {
+                let near = c
+                    .warp_markers
+                    .iter()
+                    .enumerate()
+                    .find(|(_, wm)| {
+                        let x = r.left() + (wm.local_tick as f32 * zoom);
+                        (pos.x - x).abs() <= 6.0
+                    })
+                    .map(|(i, _)| i);
+                if near.is_none() {
+                    let lt = (((pos.x - r.left()) / zoom).max(0.0) as u64).min(c.length_tick);
+                    let lt = snap.arrangement.snap_tick(lt);
+                    let id = c.id;
+                    shared
+                        .history_push_req
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    shared.edit(move |st| {
+                        if let Some(cc) = st.arrangement.clips.iter_mut().find(|x| x.id == id) {
+                            cc.warp_markers
+                                .push(lanzadera_core::arrangement::WarpMarker {
+                                    source_tick: lt,
+                                    local_tick: lt,
+                                });
+                            cc.warp_markers.sort_by_key(|m| m.local_tick);
+                        }
+                    });
                 }
             }
         }
     }
+
+    if pressed {
+        if let Some(pos) = pointer {
+            let mut hit = None;
+            for (i, wm) in c.warp_markers.iter().enumerate() {
+                let x = r.left() + (wm.local_tick as f32 * zoom);
+                if (pos.x - x).abs() <= 6.0 && pos.y >= r.top() && pos.y <= r.bottom() {
+                    hit = Some(i);
+                    break;
+                }
+            }
+            if let Some(i) = hit {
+                active = Some(i);
+                selected = Some(i);
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(drag_id, i);
+                    d.insert_temp(sel_id_key, i);
+                });
+            } else if r.contains(pos) {
+                ui.ctx().data_mut(|d| d.remove::<usize>(sel_id_key));
+                selected = None;
+            }
+        }
+    }
+
+    // Delete selected marker
+    if let Some(i) = selected {
+        let del = ui.input(|inp| {
+            inp.key_pressed(egui::Key::Delete) || inp.key_pressed(egui::Key::Backspace)
+        });
+        if del {
+            let id = c.id;
+            shared
+                .history_push_req
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            shared.edit(move |st| {
+                if let Some(cc) = st.arrangement.clips.iter_mut().find(|x| x.id == id) {
+                    if i < cc.warp_markers.len() {
+                        cc.warp_markers.remove(i);
+                    }
+                }
+            });
+            ui.ctx().data_mut(|d| d.remove::<usize>(sel_id_key));
+            return;
+        }
+    }
+
     if let Some(i) = active {
         if down {
             if let Some(pos) = pointer {
-                let lt = (((pos.x - r.left()) / zoom).max(0.0) as u64).min(c.length_tick);
+                let mut lt = (((pos.x - r.left()) / zoom).max(0.0) as u64).min(c.length_tick);
+                if !alt {
+                    lt = snap.arrangement.snap_tick(lt);
+                }
                 let id = c.id;
                 shared
                     .history_push_req
@@ -2153,7 +2232,17 @@ fn interact_warp_markers(
                 shared.edit(move |st| {
                     if let Some(cc) = st.arrangement.clips.iter_mut().find(|x| x.id == id) {
                         if let Some(m) = cc.warp_markers.get_mut(i) {
-                            m.local_tick = lt;
+                            if shift {
+                                // mover source (desplaza audio bajo el marker)
+                                m.source_tick = lt;
+                            } else if alt {
+                                // mover ambos
+                                let delta = lt as i64 - m.local_tick as i64;
+                                m.local_tick = lt;
+                                m.source_tick = (m.source_tick as i64 + delta).max(0) as u64;
+                            } else {
+                                m.local_tick = lt;
+                            }
                         }
                         cc.warp_markers.sort_by_key(|m| m.local_tick);
                     }
@@ -2236,14 +2325,23 @@ fn paint_clips(
             }
             // Warp markers (visuales)
             if !c.warp_markers.is_empty() {
-                for wm in &c.warp_markers {
+                let sel_warp: Option<usize> = painter
+                    .ctx()
+                    .data(|d| d.get_temp(egui::Id::new(("warp_sel", c.id))));
+                for (i, wm) in c.warp_markers.iter().enumerate() {
                     let x = r.left() + (wm.local_tick as f32 * zoom);
                     if x >= r.left() && x <= r.right() {
+                        let selected = sel_warp == Some(i);
+                        let col = if selected {
+                            Color32::from_rgb(255, 245, 140)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 210, 90, 180)
+                        };
                         painter.line_segment(
                             [pos2(x, r.top() + 1.0), pos2(x, r.bottom() - 1.0)],
-                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 210, 90, 180)),
+                            Stroke::new(if selected { 2.0 } else { 1.0 }, col),
                         );
-                        let d = 3.0;
+                        let d = if selected { 4.0 } else { 3.0 };
                         let y = r.top() + 4.0;
                         painter.add(egui::Shape::convex_polygon(
                             vec![
@@ -2252,7 +2350,7 @@ fn paint_clips(
                                 pos2(x, y + d),
                                 pos2(x - d, y),
                             ],
-                            Color32::from_rgba_unmultiplied(255, 210, 90, 220),
+                            col,
                             Stroke::NONE,
                         ));
                     }
