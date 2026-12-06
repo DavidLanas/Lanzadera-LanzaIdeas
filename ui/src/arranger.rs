@@ -2134,8 +2134,13 @@ fn interact_warp_markers(
     let shift = ui.input(|i| i.modifiers.shift);
     let drag_id = egui::Id::new(("warp_drag", sel_id));
     let sel_id_key = egui::Id::new(("warp_sel", sel_id));
+    let mode_id = egui::Id::new(("warp_drag_mode", sel_id));
     let mut active: Option<usize> = ui.ctx().data(|d| d.get_temp(drag_id));
     let mut selected: Option<usize> = ui.ctx().data(|d| d.get_temp(sel_id_key));
+    let mut drag_mode: String = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(mode_id))
+        .unwrap_or_else(|| "local".into());
 
     // Double-click en clip vacío: añadir marker (snap de ticks por grid del view)
     if dbl {
@@ -2174,26 +2179,41 @@ fn interact_warp_markers(
 
     if pressed {
         if let Some(pos) = pointer {
-            let mut hit = None;
+            let mut hit: Option<(usize, String)> = None;
             for (i, wm) in c.warp_markers.iter().enumerate() {
-                let x = r.left() + (wm.local_tick as f32 * zoom);
-                if (pos.x - x).abs() <= 6.0 && pos.y >= r.top() && pos.y <= r.bottom() {
-                    hit = Some(i);
+                let xl = r.left() + (wm.local_tick as f32 * zoom);
+                let xs = r.left() + (wm.source_tick as f32 * zoom);
+                let hit_src =
+                    (pos.x - xs).abs() <= 6.0 && pos.y >= r.center().y && pos.y <= r.bottom();
+                let hit_loc =
+                    (pos.x - xl).abs() <= 6.0 && pos.y >= r.top() && pos.y <= r.center().y;
+                if hit_src {
+                    hit = Some((i, "source".into()));
+                    break;
+                }
+                if hit_loc || ((pos.x - xl).abs() <= 6.0 && pos.y >= r.top() && pos.y <= r.bottom())
+                {
+                    hit = Some((i, "local".into()));
                     break;
                 }
             }
-            if let Some(i) = hit {
+            if let Some((i, mode)) = hit {
                 active = Some(i);
                 selected = Some(i);
+                drag_mode = mode.clone();
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(drag_id, i);
                     d.insert_temp(sel_id_key, i);
+                    d.insert_temp(mode_id, mode);
                 });
                 shared
                     .history_push_req
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             } else if r.contains(pos) {
-                ui.ctx().data_mut(|d| d.remove::<usize>(sel_id_key));
+                ui.ctx().data_mut(|d| {
+                    d.remove::<usize>(sel_id_key);
+                    d.remove::<String>(mode_id);
+                });
                 selected = None;
             }
         }
@@ -2224,24 +2244,23 @@ fn interact_warp_markers(
     if let Some(i) = active {
         if down {
             if let Some(pos) = pointer {
-                let mut lt = (((pos.x - r.left()) / zoom).max(0.0) as u64).min(c.length_tick);
+                let mut t = (((pos.x - r.left()) / zoom).max(0.0) as u64).min(c.length_tick);
                 if !alt {
-                    lt = snap.arrangement.snap_tick(lt);
+                    t = snap.arrangement.snap_tick(t);
                 }
                 let id = c.id;
+                let mode = drag_mode.clone();
                 shared.edit(move |st| {
                     if let Some(cc) = st.arrangement.clips.iter_mut().find(|x| x.id == id) {
                         if let Some(m) = cc.warp_markers.get_mut(i) {
-                            if shift {
-                                // mover source (desplaza audio bajo el marker)
-                                m.source_tick = lt;
+                            if mode == "source" || shift {
+                                m.source_tick = t;
                             } else if alt {
-                                // mover ambos
-                                let delta = lt as i64 - m.local_tick as i64;
-                                m.local_tick = lt;
+                                let delta = t as i64 - m.local_tick as i64;
+                                m.local_tick = t;
                                 m.source_tick = (m.source_tick as i64 + delta).max(0) as u64;
                             } else {
-                                m.local_tick = lt;
+                                m.local_tick = t;
                             }
                         }
                         cc.warp_markers.sort_by_key(|m| m.local_tick);
@@ -2250,7 +2269,10 @@ fn interact_warp_markers(
             }
         }
         if released {
-            ui.ctx().data_mut(|d| d.remove::<usize>(drag_id));
+            ui.ctx().data_mut(|d| {
+                d.remove::<usize>(drag_id);
+                d.remove::<String>(mode_id);
+            });
         }
     }
 }
@@ -2323,34 +2345,88 @@ fn paint_clips(
                     Color32::from_rgba_unmultiplied(255, 255, 255, 160),
                 );
             }
-            // Warp markers (visuales)
+            // Warp markers (visuales): local (amarillo) + source (cian)
             if !c.warp_markers.is_empty() {
                 let sel_warp: Option<usize> = painter
                     .ctx()
                     .data(|d| d.get_temp(egui::Id::new(("warp_sel", c.id))));
+                let mode: Option<String> = painter
+                    .ctx()
+                    .data(|d| d.get_temp(egui::Id::new(("warp_drag_mode", c.id))));
                 for (i, wm) in c.warp_markers.iter().enumerate() {
-                    let x = r.left() + (wm.local_tick as f32 * zoom);
-                    if x >= r.left() && x <= r.right() {
-                        let selected = sel_warp == Some(i);
-                        let col = if selected {
-                            Color32::from_rgb(255, 245, 140)
-                        } else {
-                            Color32::from_rgba_unmultiplied(255, 210, 90, 180)
-                        };
+                    let xl = r.left() + (wm.local_tick as f32 * zoom);
+                    let xs = r.left() + (wm.source_tick as f32 * zoom);
+                    let selected = sel_warp == Some(i);
+                    let col_l = if selected {
+                        Color32::from_rgb(255, 245, 140)
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 210, 90, 180)
+                    };
+                    let col_s = if selected {
+                        Color32::from_rgb(120, 235, 255)
+                    } else {
+                        Color32::from_rgba_unmultiplied(90, 200, 230, 170)
+                    };
+                    if xs >= r.left() - 200.0
+                        && xs <= r.right() + 200.0
+                        && xl >= r.left()
+                        && xl <= r.right()
+                    {
                         painter.line_segment(
-                            [pos2(x, r.top() + 1.0), pos2(x, r.bottom() - 1.0)],
-                            Stroke::new(if selected { 2.0 } else { 1.0 }, col),
+                            [
+                                pos2(xs.clamp(r.left(), r.right()), r.bottom() - 5.0),
+                                pos2(xl, r.top() + 5.0),
+                            ],
+                            Stroke::new(0.8, Color32::from_rgba_unmultiplied(180, 220, 255, 70)),
+                        );
+                    }
+                    if xs >= r.left() && xs <= r.right() {
+                        painter.line_segment(
+                            [pos2(xs, r.top() + 10.0), pos2(xs, r.bottom() - 1.0)],
+                            Stroke::new(
+                                if selected && mode.as_deref() == Some("source") {
+                                    2.0
+                                } else {
+                                    1.0
+                                },
+                                col_s,
+                            ),
                         );
                         let d = if selected { 4.0 } else { 3.0 };
-                        let y = r.top() + 4.0;
+                        let y = r.bottom() - 5.0;
                         painter.add(egui::Shape::convex_polygon(
                             vec![
-                                pos2(x, y - d),
-                                pos2(x + d, y),
-                                pos2(x, y + d),
-                                pos2(x - d, y),
+                                pos2(xs, y - d),
+                                pos2(xs + d, y),
+                                pos2(xs, y + d),
+                                pos2(xs - d, y),
                             ],
-                            col,
+                            col_s,
+                            Stroke::NONE,
+                        ));
+                    }
+                    if xl >= r.left() && xl <= r.right() {
+                        painter.line_segment(
+                            [pos2(xl, r.top() + 1.0), pos2(xl, r.bottom() - 10.0)],
+                            Stroke::new(
+                                if selected && mode.as_deref() != Some("source") {
+                                    2.0
+                                } else {
+                                    1.0
+                                },
+                                col_l,
+                            ),
+                        );
+                        let d = if selected { 4.0 } else { 3.0 };
+                        let y = r.top() + 5.0;
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                pos2(xl, y - d),
+                                pos2(xl + d, y),
+                                pos2(xl, y + d),
+                                pos2(xl - d, y),
+                            ],
+                            col_l,
                             Stroke::NONE,
                         ));
                     }

@@ -6612,6 +6612,80 @@ impl SessionView {
                             c.playback_rate = rate;
                             changed = true;
                         }
+                        let mut pp = c.preserve_pitch;
+                        if ui
+                            .checkbox(&mut pp, "Preservar tono")
+                            .on_hover_text("Preserve-pitch (WSOLA) al cambiar rate")
+                            .changed()
+                        {
+                            c.preserve_pitch = pp;
+                            changed = true;
+                        }
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(format!("Warp markers ({})", c.warp_markers.len()))
+                                .size(10.0)
+                                .color(T.text_dim),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.small_button("+M").clicked() {
+                                c.warp_markers
+                                    .push(lanzadera_core::arrangement::WarpMarker {
+                                        source_tick: 0,
+                                        local_tick: 0,
+                                    });
+                                changed = true;
+                            }
+                            if ui.small_button("-M").clicked() {
+                                c.warp_markers.pop();
+                                changed = true;
+                            }
+                            if ui.small_button("Limpiar").clicked() {
+                                c.warp_markers.clear();
+                                changed = true;
+                            }
+                        });
+                        let mut del = None;
+                        for (i, wm) in c.warp_markers.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("#{}", i + 1));
+                                let mut lt = wm.local_tick as i64;
+                                let mut stt = wm.source_tick as i64;
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut lt)
+                                            .speed(10)
+                                            .prefix("loc ")
+                                            .suffix("t"),
+                                    )
+                                    .changed()
+                                {
+                                    wm.local_tick = lt.max(0) as u64;
+                                    changed = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut stt)
+                                            .speed(10)
+                                            .prefix("src ")
+                                            .suffix("t"),
+                                    )
+                                    .changed()
+                                {
+                                    wm.source_tick = stt.max(0) as u64;
+                                    changed = true;
+                                }
+                                if ui.small_button("x").clicked() {
+                                    del = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = del {
+                            if i < c.warp_markers.len() {
+                                c.warp_markers.remove(i);
+                                changed = true;
+                            }
+                        }
                     }
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("📂 Cargar audio…").clicked() {
