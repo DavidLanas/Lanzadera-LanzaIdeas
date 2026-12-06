@@ -60,7 +60,7 @@ pub struct ActiveClip {
     pub playback_rate: f32,
     pub preserve_pitch: bool,
     pub warp_count: u8,
-    pub warp_markers: [lanzadera_core::arrangement::WarpMarker; 4],
+    pub warp_markers: [lanzadera_core::arrangement::WarpMarker; 8],
 }
 
 #[derive(Clone, Copy)]

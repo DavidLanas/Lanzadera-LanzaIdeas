@@ -2189,6 +2189,9 @@ fn interact_warp_markers(
                     d.insert_temp(drag_id, i);
                     d.insert_temp(sel_id_key, i);
                 });
+                shared
+                    .history_push_req
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             } else if r.contains(pos) {
                 ui.ctx().data_mut(|d| d.remove::<usize>(sel_id_key));
                 selected = None;
@@ -2226,9 +2229,6 @@ fn interact_warp_markers(
                     lt = snap.arrangement.snap_tick(lt);
                 }
                 let id = c.id;
-                shared
-                    .history_push_req
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 shared.edit(move |st| {
                     if let Some(cc) = st.arrangement.clips.iter_mut().find(|x| x.id == id) {
                         if let Some(m) = cc.warp_markers.get_mut(i) {
