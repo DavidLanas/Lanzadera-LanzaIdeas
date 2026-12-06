@@ -870,13 +870,27 @@ fn render_dock(
                             let mut stt = wm.source_tick as i64;
                             ui.horizontal(|ui| {
                                 ui.label(format!("#{}", i + 1));
-                                let r1 = ui.add(egui::DragValue::new(&mut lt).speed(10).prefix("loc ").suffix("t"));
-                                let r2 = ui.add(egui::DragValue::new(&mut stt).speed(10).prefix("src ").suffix("t"));
+                                let r1 = ui.add(
+                                    egui::DragValue::new(&mut lt)
+                                        .speed(10)
+                                        .prefix("loc ")
+                                        .suffix("t"),
+                                );
+                                let r2 = ui.add(
+                                    egui::DragValue::new(&mut stt)
+                                        .speed(10)
+                                        .prefix("src ")
+                                        .suffix("t"),
+                                );
                                 if r1.changed() || r2.changed() {
                                     let id = clip.id;
-                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    shared
+                                        .history_push_req
+                                        .store(true, std::sync::atomic::Ordering::Relaxed);
                                     shared.edit(move |st| {
-                                        if let Some(c) = st.arrangement.clips.iter_mut().find(|c| c.id == id) {
+                                        if let Some(c) =
+                                            st.arrangement.clips.iter_mut().find(|c| c.id == id)
+                                        {
                                             if let Some(m) = c.warp_markers.get_mut(i) {
                                                 m.local_tick = lt.max(0) as u64;
                                                 m.source_tick = stt.max(0) as u64;
@@ -2148,6 +2162,30 @@ fn paint_clips(
                     3.0,
                     Color32::from_rgba_unmultiplied(255, 255, 255, 160),
                 );
+            }
+            // Warp markers (visuales)
+            if !c.warp_markers.is_empty() {
+                for wm in &c.warp_markers {
+                    let x = r.left() + (wm.local_tick as f32 * zoom);
+                    if x >= r.left() && x <= r.right() {
+                        painter.line_segment(
+                            [pos2(x, r.top() + 1.0), pos2(x, r.bottom() - 1.0)],
+                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 210, 90, 180)),
+                        );
+                        let d = 3.0;
+                        let y = r.top() + 4.0;
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                pos2(x, y - d),
+                                pos2(x + d, y),
+                                pos2(x, y + d),
+                                pos2(x - d, y),
+                            ],
+                            Color32::from_rgba_unmultiplied(255, 210, 90, 220),
+                            Stroke::NONE,
+                        ));
+                    }
+                }
             }
             // Repeticiones de loop (línea punteada) / loop_count
             let loop_len = c.loop_length_tick.max(c.length_tick).max(1);
