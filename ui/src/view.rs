@@ -3134,11 +3134,13 @@ impl SessionView {
                         let xruns = shared.xruns.load(std::sync::atomic::Ordering::Relaxed);
                         let dsp = shared.dsp_load_permille.load(std::sync::atomic::Ordering::Relaxed) as f32 / 10.0;
                         let pdc = shared.pdc_samples.load(std::sync::atomic::Ordering::Relaxed);
+                        let pdc_applied = shared.pdc_applied_samples.load(std::sync::atomic::Ordering::Relaxed);
                         let dsp_col = if dsp < 60.0 { T.accent_green } else if dsp < 85.0 { T.accent_gold } else { T.clip_rec };
                         ui.label(egui::RichText::new(format!("DSP {:.0}%", dsp)).size(10.0).color(dsp_col))
                             .on_hover_text("Carga DSP estimada (tiempo de proceso / tiempo de bloque)");
-                        ui.label(egui::RichText::new(format!("PDC {}", pdc)).size(10.0).color(if pdc > 0 { T.accent_gold } else { T.text_dim }))
-                            .on_hover_text("Compensación de latencia (samples). Delay lines por pista para alinear latencias reportadas (VST3/CLAP). Requiere reiniciar audio al cambiar plugins.");
+                        let pdc_txt = if pdc != pdc_applied { format!("PDC {}!{}", pdc_applied, pdc) } else { format!("PDC {}", pdc) };
+                        ui.label(egui::RichText::new(pdc_txt).size(10.0).color(if pdc != pdc_applied { T.clip_rec } else if pdc > 0 { T.accent_gold } else { T.text_dim }))
+                            .on_hover_text("Compensación de latencia (samples). Si muestra A!B, la latencia reportada cambió y hay que reiniciar audio para aplicar PDC real.");
                         if xruns > 0 {
                             ui.label(egui::RichText::new(format!("XRUN {}", xruns)).size(10.0).color(T.clip_rec))
                                 .on_hover_text("Conteo de errores/xruns reportados por el backend de audio");

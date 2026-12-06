@@ -262,6 +262,8 @@ pub struct SessionShared {
     pub track_latency_samples: [AtomicU32; MAX_TRACKS],
     /// Compensación global aplicada (samples, max de latencias reportadas).
     pub pdc_samples: AtomicU32,
+    /// PDC realmente aplicado por el engine actual (delay lines).
+    pub pdc_applied_samples: AtomicU32,
     /// Fuente sidechain por pista (para primer FX de cadena). 255 = none.
     pub track_fx_sidechain_source: [AtomicU8; MAX_TRACKS],
     /// Último intento de SC falló (plugin no aceptó puerto SC / proceso falló).
@@ -295,21 +297,35 @@ impl MasterRecRing {
     pub fn new(cap: usize) -> Self {
         let cap = cap.max(2);
         let mut v = Vec::with_capacity(cap);
-        for _ in 0..cap { v.push(std::sync::atomic::AtomicI16::new(0)); }
-        Self { buf: v.into_boxed_slice(), cap, head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+        for _ in 0..cap {
+            v.push(std::sync::atomic::AtomicI16::new(0));
+        }
+        Self {
+            buf: v.into_boxed_slice(),
+            cap,
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
     }
-    pub fn clear(&self) { self.tail.store(self.head.load(Ordering::Relaxed), Ordering::Relaxed); }
+    pub fn clear(&self) {
+        self.tail
+            .store(self.head.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
     pub fn push(&self, v: i16) -> bool {
         let h = self.head.load(Ordering::Relaxed);
         let n = h.wrapping_add(1) % self.cap;
-        if n == self.tail.load(Ordering::Acquire) { return false; }
+        if n == self.tail.load(Ordering::Acquire) {
+            return false;
+        }
         self.buf[h].store(v, Ordering::Relaxed);
         self.head.store(n, Ordering::Release);
         true
     }
     pub fn pop(&self) -> Option<i16> {
         let t = self.tail.load(Ordering::Relaxed);
-        if t == self.head.load(Ordering::Acquire) { return None; }
+        if t == self.head.load(Ordering::Acquire) {
+            return None;
+        }
         let v = self.buf[t].load(Ordering::Relaxed);
         self.tail.store((t + 1) % self.cap, Ordering::Release);
         Some(v)
@@ -410,6 +426,7 @@ impl SessionShared {
             xruns: AtomicU64::new(0),
             track_latency_samples: std::array::from_fn(|_| AtomicU32::new(0)),
             pdc_samples: AtomicU32::new(0),
+            pdc_applied_samples: AtomicU32::new(0),
             track_fx_sidechain_source: std::array::from_fn(|_| AtomicU8::new(255)),
             track_fx_sidechain_error: std::array::from_fn(|_| AtomicBool::new(false)),
             track_fx_sidechain_supported: std::array::from_fn(|_| AtomicBool::new(false)),
