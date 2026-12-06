@@ -406,7 +406,9 @@ impl AudioHandle {
         use std::sync::atomic::Ordering as O;
         if shared.master_rec_stop.swap(false, O::Relaxed) {
             while let Some(v) = shared.master_rec_rb.pop() {
-                if let Some(w) = &mut self.master_rec_writer { let _ = w.write_sample(v); }
+                if let Some(w) = &mut self.master_rec_writer {
+                    let _ = w.write_sample(v);
+                }
             }
             if let Some(w) = self.master_rec_writer.take() {
                 let done = shared.master_rec_frames.load(O::Relaxed);
@@ -416,32 +418,52 @@ impl AudioHandle {
                     Ok(_) => format!("REC guardado · {} · {:.1}s", path, secs),
                     Err(e) => format!("REC: no se pudo cerrar el WAV: {e}"),
                 };
-                if let Ok(mut i) = shared.master_rec_info.lock() { *i = msg; }
+                if let Ok(mut i) = shared.master_rec_info.lock() {
+                    *i = msg;
+                }
             }
             shared.master_rec_active.store(false, O::Relaxed);
         }
         if shared.master_rec_start.swap(false, O::Relaxed) {
-            if let Some(w) = self.master_rec_writer.take() { let _ = w.finalize(); }
+            if let Some(w) = self.master_rec_writer.take() {
+                let _ = w.finalize();
+            }
             shared.master_rec_rb.clear();
-            let path = shared.master_rec_path.try_lock().map(|p| p.clone()).unwrap_or_default();
+            let path = shared
+                .master_rec_path
+                .try_lock()
+                .map(|p| p.clone())
+                .unwrap_or_default();
             self.master_rec_path = path.clone();
             if !path.is_empty() {
                 let file = std::path::Path::new(&path);
-                if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
-                let spec = hound::WavSpec { channels: 2, sample_rate: self.sample_rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let spec = hound::WavSpec {
+                    channels: 2,
+                    sample_rate: self.sample_rate,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                };
                 match std::fs::File::create(file).and_then(|f| {
                     let buf = std::io::BufWriter::with_capacity(1 << 19, f);
-                    hound::WavWriter::new(buf, spec).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+                    hound::WavWriter::new(buf, spec)
+                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
                 }) {
                     Ok(w) => {
                         self.master_rec_writer = Some(w);
                         shared.master_rec_frames.store(0, O::Relaxed);
                         shared.master_rec_active.store(true, O::Relaxed);
-                        if let Ok(mut i) = shared.master_rec_info.lock() { *i = "REC grabando…".into(); }
+                        if let Ok(mut i) = shared.master_rec_info.lock() {
+                            *i = "REC grabando…".into();
+                        }
                     }
                     Err(e) => {
                         let msg = format!("REC: no se pudo crear {}: {e}", path);
-                        if let Ok(mut i) = shared.master_rec_info.lock() { *i = msg; }
+                        if let Ok(mut i) = shared.master_rec_info.lock() {
+                            *i = msg;
+                        }
                     }
                 }
             }
@@ -449,9 +471,13 @@ impl AudioHandle {
         if self.master_rec_writer.is_some() {
             let mut n = 0usize;
             while let Some(v) = shared.master_rec_rb.pop() {
-                if let Some(w) = &mut self.master_rec_writer { let _ = w.write_sample(v); }
+                if let Some(w) = &mut self.master_rec_writer {
+                    let _ = w.write_sample(v);
+                }
                 n += 1;
-                if n > 96000 { break; }
+                if n > 96000 {
+                    break;
+                }
             }
         }
     }
@@ -787,6 +813,9 @@ impl Renderer {
                     let Ok(started) = proc.ensure_processing_started() else {
                         continue;
                     };
+                    let sc_src = self.sc_source[t] as usize;
+                    let use_sc =
+                        ci == 0 && self.sc_supported[t] && sc_src < MAX_TRACKS && sc_src != t;
                     let ok = {
                         let [il, ir] = &mut *self.fxin;
                         il[..frames].copy_from_slice(&self.bufs[t][0][..frames]);
@@ -794,39 +823,91 @@ impl Renderer {
                         let [pl, pr] = &mut *self.pbuf;
                         pl[..frames].fill(0.0);
                         pr[..frames].fill(0.0);
-                        let in_bufs = self.fx_ports.with_input_buffers([AudioPortBuffer {
-                            latency: 0,
-                            channels: AudioPortBufferType::f32_input_only(
-                                [
-                                    InputChannel::variable(&mut il[..frames]),
-                                    InputChannel::variable(&mut ir[..frames]),
-                                ]
-                                .into_iter(),
-                            ),
-                        }]);
-                        let mut audio_out = self.out_ports.with_output_buffers([AudioPortBuffer {
-                            latency: 0,
-                            channels: AudioPortBufferType::f32_output_only(
-                                [&mut pl[..frames], &mut pr[..frames]].into_iter(),
-                            ),
-                        }]);
                         self.nfx_in.clear();
                         let input_events = self.nfx_in.as_input();
                         let mut output_events = OutputEvents::void();
-                        started
-                            .process(
-                                &in_bufs,
-                                &mut audio_out,
-                                &input_events,
-                                &mut output_events,
-                                Some(self.steady),
-                                None,
-                            )
-                            .is_ok()
+                        if use_sc {
+                            let [sl, sr] = &mut *self.sc_in;
+                            sl[..frames].copy_from_slice(&self.bufs[sc_src][0][..frames]);
+                            sr[..frames].copy_from_slice(&self.bufs[sc_src][1][..frames]);
+                            let in_bufs = self.fx_ports.with_input_buffers([
+                                AudioPortBuffer {
+                                    latency: 0,
+                                    channels: AudioPortBufferType::f32_input_only(
+                                        [
+                                            InputChannel::variable(&mut il[..frames]),
+                                            InputChannel::variable(&mut ir[..frames]),
+                                        ]
+                                        .into_iter(),
+                                    ),
+                                },
+                                AudioPortBuffer {
+                                    latency: 0,
+                                    channels: AudioPortBufferType::f32_input_only(
+                                        [
+                                            InputChannel::variable(&mut sl[..frames]),
+                                            InputChannel::variable(&mut sr[..frames]),
+                                        ]
+                                        .into_iter(),
+                                    ),
+                                },
+                            ]);
+                            let mut audio_out =
+                                self.out_ports.with_output_buffers([AudioPortBuffer {
+                                    latency: 0,
+                                    channels: AudioPortBufferType::f32_output_only(
+                                        [&mut pl[..frames], &mut pr[..frames]].into_iter(),
+                                    ),
+                                }]);
+                            started
+                                .process(
+                                    &in_bufs,
+                                    &mut audio_out,
+                                    &input_events,
+                                    &mut output_events,
+                                    Some(self.steady),
+                                    None,
+                                )
+                                .is_ok()
+                        } else {
+                            let in_bufs = self.fx_ports.with_input_buffers([AudioPortBuffer {
+                                latency: 0,
+                                channels: AudioPortBufferType::f32_input_only(
+                                    [
+                                        InputChannel::variable(&mut il[..frames]),
+                                        InputChannel::variable(&mut ir[..frames]),
+                                    ]
+                                    .into_iter(),
+                                ),
+                            }]);
+                            let mut audio_out =
+                                self.out_ports.with_output_buffers([AudioPortBuffer {
+                                    latency: 0,
+                                    channels: AudioPortBufferType::f32_output_only(
+                                        [&mut pl[..frames], &mut pr[..frames]].into_iter(),
+                                    ),
+                                }]);
+                            started
+                                .process(
+                                    &in_bufs,
+                                    &mut audio_out,
+                                    &input_events,
+                                    &mut output_events,
+                                    Some(self.steady),
+                                    None,
+                                )
+                                .is_ok()
+                        }
                     };
                     if !ok {
+                        if use_sc {
+                            self.sc_error[t] = true;
+                        }
                         continue;
                     } // si el efecto falla, ese slot no altera la señal
+                    if use_sc {
+                        self.sc_error[t] = false;
+                    }
                     let buf = &mut self.bufs[t];
                     for f in 0..frames {
                         buf[0][f] = self.pbuf[0][f];
@@ -1087,6 +1168,13 @@ impl Renderer {
 
     fn render(&mut self, out: &mut [f32], shared: &SessionShared) {
         let audio_base = *shared.audio.latest();
+        // Refrescar SC runtime (atomics, sin locks)
+        for i in 0..MAX_TRACKS {
+            self.sc_source[i] =
+                shared.track_fx_sidechain_source[i].load(std::sync::atomic::Ordering::Relaxed);
+            self.sc_supported[i] =
+                shared.track_fx_sidechain_supported[i].load(std::sync::atomic::Ordering::Relaxed);
+        }
 
         // Leer el snapshot POD publicado por GrooveKit, sin locks.
         self.caja_kit_live = shared.kit.mix_snapshot();
@@ -1124,7 +1212,10 @@ impl Renderer {
         let rt_default = crate::arrange_engine::ArrangementRt::default();
         let rt = rt_arc.as_deref().unwrap_or(&rt_default);
         let audio_owned = crate::arrange_engine::apply_arranger_automation_with_params(
-            audio_base, rt, self.engine.position_ticks(), Some(&shared.param_rx),
+            audio_base,
+            rt,
+            self.engine.position_ticks(),
+            Some(&shared.param_rx),
         );
         let audio = &audio_owned;
 
@@ -1137,15 +1228,18 @@ impl Renderer {
         let seek_tick = shared.seek_req.load(std::sync::atomic::Ordering::Relaxed);
         if seek_tick > 0 {
             self.engine.seek_ticks(seek_tick - 1);
-            shared.seek_req.store(0, std::sync::atomic::Ordering::Relaxed);
+            shared
+                .seek_req
+                .store(0, std::sync::atomic::Ordering::Relaxed);
         }
         shared.transport_ticks.store(
             self.engine.global_ticks(),
             std::sync::atomic::Ordering::Relaxed,
         );
-        shared
-            .capture_tick
-            .store(self.engine.timeline_ticks(), std::sync::atomic::Ordering::Relaxed);
+        shared.capture_tick.store(
+            self.engine.timeline_ticks(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.mod_rt.eval_block_with_cc(
             audio,
             frames,
@@ -2079,6 +2173,8 @@ impl Renderer {
         // Sirve igual para pistas MIDI (salida del instrumento) y de audio.
         for t in 0..n {
             self.process_inserts(t, frames);
+            shared.track_fx_sidechain_error[t]
+                .store(self.sc_error[t], std::sync::atomic::Ordering::Relaxed);
         }
         // M7 routing: pistas con salida a `TrackKind::Group` suman en el bus de grupo; no duplican a master.
         self.route_tracks(&audio, n, frames);
@@ -2130,7 +2226,11 @@ impl Renderer {
                 None => song_beats,
             };
             let sched_trigs = self.caja_scheduler.process_with_slot(
-                frames, audio.playing, audio.tempo as f64, sched_beats, groove_slot,
+                frames,
+                audio.playing,
+                audio.tempo as f64,
+                sched_beats,
+                groove_slot,
             );
 
             // Fusionar triggers manuales (pads físicos) + automáticos (scheduler)
@@ -2345,7 +2445,10 @@ impl Renderer {
                 if !audible {
                     // aún avanzamos delay con silencio para mantener estado estable
                     let idx = t * self.pdc_len + pdc_pos;
-                    if idx < self.pdc_l.len() { self.pdc_l[idx] = 0.0; self.pdc_r[idx] = 0.0; }
+                    if idx < self.pdc_l.len() {
+                        self.pdc_l[idx] = 0.0;
+                        self.pdc_r[idx] = 0.0;
+                    }
                     continue;
                 }
                 // Mono: suma L+R (potencia constante) en ambos lados, para una entrada mono
@@ -2716,10 +2819,16 @@ impl Renderer {
             };
             let li = (l.clamp(-1.0, 1.0) * 32767.0) as i16;
             let ri = (r.clamp(-1.0, 1.0) * 32767.0) as i16;
-            if !shared.master_rec_rb.push(li) { break; }
-            if !shared.master_rec_rb.push(ri) { break; }
+            if !shared.master_rec_rb.push(li) {
+                break;
+            }
+            if !shared.master_rec_rb.push(ri) {
+                break;
+            }
         }
-        shared.master_rec_frames.fetch_add(frames as u64, O::Relaxed);
+        shared
+            .master_rec_frames
+            .fetch_add(frames as u64, O::Relaxed);
     }
 }
 
@@ -2873,8 +2982,10 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
             } // lo carga el bloque VST3
             match clap_host::load(&path, id.as_deref(), sample_rate, MAX_BLOCK as u32, t) {
                 Ok((mut inst, proc, name, params, latency, supports_sc)) => {
-                    shared.track_latency_samples[t].store(latency, std::sync::atomic::Ordering::Relaxed);
-                    shared.track_fx_sidechain_supported[t].store(supports_sc, std::sync::atomic::Ordering::Relaxed);
+                    shared.track_latency_samples[t]
+                        .store(latency, std::sync::atomic::Ordering::Relaxed);
+                    shared.track_fx_sidechain_supported[t]
+                        .store(supports_sc, std::sync::atomic::Ordering::Relaxed);
                     println!(
                         "[lanzadera] CLAP pista {}: {} · {} parámetros",
                         t + 1,
@@ -3070,12 +3181,28 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                         gui_id,
                     ) {
                         Ok((mut inst, proc, name, _params, latency, supports_sc)) => {
-                            shared.track_latency_samples[t].store(shared.track_latency_samples[t].load(std::sync::atomic::Ordering::Relaxed).max(latency), std::sync::atomic::Ordering::Relaxed);
-                            if supports_sc { shared.track_fx_sidechain_supported[t].store(true, std::sync::atomic::Ordering::Relaxed); }
+                            shared.track_latency_samples[t].store(
+                                shared.track_latency_samples[t]
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                                    .max(latency),
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            if supports_sc {
+                                shared.track_fx_sidechain_supported[t]
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
                             // recompute PDC max (hot-ish)
                             let mut pdc_max = 0u32;
-                            for i in 0..MAX_TRACKS { let v = shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed); if v>pdc_max {pdc_max=v;} }
-                            shared.pdc_samples.store(pdc_max, std::sync::atomic::Ordering::Relaxed);
+                            for i in 0..MAX_TRACKS {
+                                let v = shared.track_latency_samples[i]
+                                    .load(std::sync::atomic::Ordering::Relaxed);
+                                if v > pdc_max {
+                                    pdc_max = v;
+                                }
+                            }
+                            shared
+                                .pdc_samples
+                                .store(pdc_max, std::sync::atomic::Ordering::Relaxed);
                             println!("[lanzadera] Note FX {} pista {}: {}", i + 1, t + 1, name);
                             crate::clap_gui::probe(&mut inst, gui_id);
                             if let Some(bytes) =
@@ -3163,12 +3290,28 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                         gui_id,
                     ) {
                         Ok((mut inst, proc, name, _params, latency, supports_sc)) => {
-                            shared.track_latency_samples[t].store(shared.track_latency_samples[t].load(std::sync::atomic::Ordering::Relaxed).max(latency), std::sync::atomic::Ordering::Relaxed);
-                            if supports_sc { shared.track_fx_sidechain_supported[t].store(true, std::sync::atomic::Ordering::Relaxed); }
+                            shared.track_latency_samples[t].store(
+                                shared.track_latency_samples[t]
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                                    .max(latency),
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            if supports_sc {
+                                shared.track_fx_sidechain_supported[t]
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
                             // recompute PDC max (hot-ish)
                             let mut pdc_max = 0u32;
-                            for i in 0..MAX_TRACKS { let v = shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed); if v>pdc_max {pdc_max=v;} }
-                            shared.pdc_samples.store(pdc_max, std::sync::atomic::Ordering::Relaxed);
+                            for i in 0..MAX_TRACKS {
+                                let v = shared.track_latency_samples[i]
+                                    .load(std::sync::atomic::Ordering::Relaxed);
+                                if v > pdc_max {
+                                    pdc_max = v;
+                                }
+                            }
+                            shared
+                                .pdc_samples
+                                .store(pdc_max, std::sync::atomic::Ordering::Relaxed);
                             println!(
                                 "[lanzadera] FX CLAP {} en {}: {}",
                                 i + 1,
@@ -3239,9 +3382,13 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     let mut pdc_max = 0u32;
     for i in 0..MAX_TRACKS {
         let v = shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed);
-        if v > pdc_max { pdc_max = v; }
+        if v > pdc_max {
+            pdc_max = v;
+        }
     }
-    shared.pdc_samples.store(pdc_max, std::sync::atomic::Ordering::Relaxed);
+    shared
+        .pdc_samples
+        .store(pdc_max, std::sync::atomic::Ordering::Relaxed);
     let pdc_len = (pdc_max as usize).max(1);
     let mut pdc_delay = [0usize; MAX_TRACKS];
     let mut sc_source = [255u8; MAX_TRACKS];
@@ -3249,11 +3396,19 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     {
         let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         for i in 0..MAX_TRACKS {
-            let v = shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed) as usize;
+            let v =
+                shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed) as usize;
             pdc_delay[i] = (pdc_max as usize).saturating_sub(v);
-            sc_source[i] = st.tracks.get(i).and_then(|tr| tr.fx_chain.first()).and_then(|sl| sl.sidechain_source).unwrap_or(255);
-            shared.track_fx_sidechain_source[i].store(sc_source[i], std::sync::atomic::Ordering::Relaxed);
-            sc_supported[i] = shared.track_fx_sidechain_supported[i].load(std::sync::atomic::Ordering::Relaxed);
+            sc_source[i] = st
+                .tracks
+                .get(i)
+                .and_then(|tr| tr.fx_chain.first())
+                .and_then(|sl| sl.sidechain_source)
+                .unwrap_or(255);
+            shared.track_fx_sidechain_source[i]
+                .store(sc_source[i], std::sync::atomic::Ordering::Relaxed);
+            sc_supported[i] =
+                shared.track_fx_sidechain_supported[i].load(std::sync::atomic::Ordering::Relaxed);
         }
     }
     let mut renderer = Renderer {
@@ -3385,13 +3540,19 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                 let budget_us = (frames as u64 * 1_000_000) / sr as u64;
                 let used_us = t0.elapsed().as_micros() as u64;
                 let permille = ((used_us.saturating_mul(1000)) / budget_us.max(1)).min(9999) as u32;
-                cb_shared.dsp_load_permille.store(permille, std::sync::atomic::Ordering::Relaxed);
+                cb_shared
+                    .dsp_load_permille
+                    .store(permille, std::sync::atomic::Ordering::Relaxed);
                 if used_us > budget_us {
-                    cb_shared.xruns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    cb_shared
+                        .xruns
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             },
             move |_e| {
-                cb_shared2.xruns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                cb_shared2
+                    .xruns
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             },
             None,
         )
