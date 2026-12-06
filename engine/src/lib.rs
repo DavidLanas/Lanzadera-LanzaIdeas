@@ -27,6 +27,7 @@ pub mod modulation_rt;
 pub mod offline;
 pub mod param_queue;
 pub mod plugin_events;
+pub mod plugin_presets;
 pub mod plugin_scan;
 pub mod rec;
 pub mod rt;
@@ -146,4 +147,16 @@ pub fn plugin_scan_clear_blacklist() {
 }
 pub fn plugin_scan_clear_cache() {
     plugin_scan::clear_cache();
+}
+
+pub fn plugin_preset_save(
+    format: &str,
+    plugin_id: &str,
+    name: &str,
+    state_b64: &str,
+) -> Result<std::path::PathBuf, String> {
+    plugin_presets::save_preset(format, plugin_id, name, state_b64)
+}
+pub fn plugin_preset_list(format: &str, plugin_id: &str) -> Vec<plugin_presets::PluginPreset> {
+    plugin_presets::list_presets(format, plugin_id)
 }
