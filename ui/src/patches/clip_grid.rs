@@ -375,9 +375,32 @@ fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, track_idx: usiz
     ui.painter().rect_filled(rect, 4.0, theme::CLIP_BORDER);
     ui.painter().rect_filled(rect.shrink(1.0), 4.0, bg);
     let label = c.map(|x| x.name.as_str()).unwrap_or("—");
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label,
+    ui.painter().text(rect.min + Vec2::new(6.0, 4.0), Align2::LEFT_TOP, label,
         FontId::proportional(theme::FONT_SMALL), theme::TEXT_COLOR);
     if let Some(x) = c {
+        // Icono 4x4 pads
+        let area = Rect::from_min_max(
+            pos2(rect.left() + 8.0, rect.top() + 16.0),
+            pos2(rect.right() - 6.0, rect.bottom() - 10.0),
+        );
+        let pad = 2.0;
+        let cols = 4.0; let rows = 4.0;
+        let cell_w = ((area.width() - pad * (cols - 1.0)) / cols).max(3.0);
+        let cell_h = ((area.height() - pad * (rows - 1.0)) / rows).max(3.0);
+        let grid_w = cell_w * cols + pad * (cols - 1.0);
+        let grid_h = cell_h * rows + pad * (rows - 1.0);
+        let ox = area.left() + (area.width() - grid_w) * 0.5;
+        let oy = area.top() + (area.height() - grid_h) * 0.5;
+        for r in 0..4 {
+            for cc in 0..4 {
+                let x0 = ox + cc as f32 * (cell_w + pad);
+                let y0 = oy + r as f32 * (cell_h + pad);
+                let cell = Rect::from_min_size(pos2(x0, y0), Vec2::new(cell_w, cell_h));
+                let on = (r + cc) % 2 == 0;
+                let col = if on { x.color.gamma_multiply(0.85) } else { Color32::from_rgb(55, 58, 66) };
+                ui.painter().rect_filled(cell, 2.0, col);
+            }
+        }
         // Longitud real del `PatternSequenceClip` (patrones + FX), no el `loop_bars` heredado.
         let bars = x.loop_bars.max(1);
         ui.painter().text(
@@ -391,8 +414,16 @@ fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, track_idx: usiz
     if resp.hovered() {
         ui.painter().rect_filled(rect.shrink(0.5), 4.0, Color32::from_rgba_unmultiplied(240, 170, 60, 28));
     }
-    // Groove slots use exactly Clip Launch; no `Exportar MIDI` / no export-on-double-click.
-    if resp.clicked() {
+    // Groove slots: doble clic abre editor groove (piano roll groove)
+    let double_clicked = resp.double_clicked() && !resp.dragged();
+    if double_clicked {
+        if c.is_some() {
+            a.open_groove_editor = Some((track_idx, si));
+        } else {
+            a.select_clip = Some((track_idx, si));
+            a.create_and_record_clip = Some((track_idx, si));
+        }
+    } else if resp.clicked() {
         a.select_clip = Some((track_idx, si));
         if c.is_none() {
             // Same armed `Groove` + empty slot logic as normal tracks; `view` starts `Record`.
@@ -401,6 +432,10 @@ fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, track_idx: usiz
             a.toggle_clip = Some((track_idx, si));
         }
     }
+    resp.context_menu(|ui| {
+        if c.is_some() && ui.button("Editor Groove").clicked() { a.open_groove_editor = Some((track_idx, si)); ui.close_menu(); }
+        if c.is_none() && ui.button("+ Crear clip").clicked() { a.create_and_record_clip = Some((track_idx, si)); ui.close_menu(); }
+    });
 }
 
 fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize, si: usize, w: f32, h: f32, is_selected_track: bool, a: &mut ClipGridActions) {

@@ -10786,7 +10786,48 @@ pub struct BrowserFile(pub String);
 const GM_BARS: [&str; 4] = ["1", "2", "4", "8"];
 
 impl SessionView {
+    fn groove_track_color_picker(ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
+        let Some(ti) = shared.state.lock().ok().and_then(|st| st.tracks.iter().position(|tr| tr.name.eq_ignore_ascii_case("Groove"))) else { return; };
+        let track_color = shared.state.lock().ok().and_then(|st| st.tracks.get(ti).map(|tr| tr.color)).unwrap_or([200, 165, 80]);
+        let palettes: [(&str, [[u8; 3]; 12]); 4] = [
+            ("Clásica", [[231,76,60],[230,126,34],[241,196,15],[46,204,113],[26,188,156],[52,152,219],[155,89,182],[236,100,170],[200,165,80],[149,165,166],[52,73,94],[243,156,18]]),
+            ("Pastel", [[255,173,173],[255,214,165],[253,255,182],[202,255,191],[155,246,255],[160,196,255],[189,178,255],[255,198,255],[255,223,186],[210,245,210],[200,220,255],[230,200,255]]),
+            ("Oscura", [[120,40,40],[140,80,30],[140,120,30],[40,110,60],[30,100,100],[40,80,140],[90,50,120],[130,50,90],[110,90,50],[80,90,95],[45,55,70],[130,85,30]]),
+            ("Neón", [[255,0,80],[255,120,0],[255,230,0],[0,255,120],[0,230,255],[0,120,255],[140,0,255],[255,0,200],[180,255,0],[0,255,200],[255,80,180],[255,160,60]]),
+        ];
+        let pal_id = egui::Id::new("groove_track_color_palette_idx");
+        let mut pal_idx = ui.ctx().data(|d| d.get_temp::<usize>(pal_id)).unwrap_or(0);
+        pal_idx = pal_idx.min(palettes.len() - 1);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Color pista").size(10.0).color(T.text_dim));
+            egui::ComboBox::from_id_source("groove_track_color_palette_combo").width(90.0).selected_text(palettes[pal_idx].0).show_ui(ui, |ui| {
+                for (i, (name, _)) in palettes.iter().enumerate() { if ui.selectable_value(&mut pal_idx, i, *name).clicked() { ui.ctx().data_mut(|d| d.insert_temp(pal_id, i)); } }
+            });
+            if ui.small_button("◀").clicked() { pal_idx = if pal_idx == 0 { palettes.len()-1 } else { pal_idx-1 }; ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx)); }
+            if ui.small_button("▶").clicked() { pal_idx = (pal_idx + 1) % palettes.len(); ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx)); }
+        });
+        let palette = palettes[pal_idx].1;
+        let mut changed: Option<[u8;3]> = None;
+        for row in 0..2 {
+            ui.horizontal(|ui| {
+                ui.add_space(58.0);
+                for col_i in 0..6 {
+                    let col = palette[row*6+col_i];
+                    let c32 = egui::Color32::from_rgb(col[0], col[1], col[2]);
+                    let selected = col == track_color;
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+                    ui.painter().rect_filled(rect, 3.0, c32);
+                    ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { T.accent_gold } else { T.strip_border }));
+                    if resp.clicked() { changed = Some(col); }
+                }
+            });
+        }
+        if let Some(col) = changed { shared.edit(|st| { if let Some(tr) = st.tracks.get_mut(ti) { tr.color = col; } }); }
+        ui.separator();
+    }
+
     fn inspector_groove_step(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
+        Self::groove_track_color_picker(ui, shared);
         // Copias ligeras del snapshot (ParamSnap es Copy; el resto son 2 Strings).
         let (mut p, genre_name, reading, active) = match &self.groove_snap {
             Some(s) => (s.p, s.genre_name.clone(), s.reading.clone(), s.active),
@@ -11249,7 +11290,8 @@ const PAD_PALETTE: [egui::Color32; 16] = [
 //  Inspector de celda de batería (modo Mixer, y Step en vista Rack/EVENT)
 // ════════════════════════════════════════════════════════════════════════
 impl SessionView {
-    fn inspector_groove_cell(&mut self, ui: &mut egui::Ui, _shared: &Arc<SessionShared>) {
+    fn inspector_groove_cell(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
+        Self::groove_track_color_picker(ui, shared);
         use caja_core::pieces::{PAD_ORDER, PIECES};
         use lanzadera_engine::caja_drums::library_state;
 
@@ -11272,7 +11314,7 @@ impl SessionView {
         // ── Mezcla de la celda (conectada al GrooveKit) ──
         ui.label(egui::RichText::new("Mezcla").color(T.accent).size(12.0));
 
-        let kit = _shared.kit.clone();
+        let kit = shared.kit.clone();
         let cfg = kit.snapshot_cfg();
         let c = cfg[pad].clone();
         ui.horizontal_wrapped(|ui| {
@@ -11381,9 +11423,9 @@ impl SessionView {
             if let Some(rel) = cell.get(slot).cloned() {
                 kit.set_pin(pad, Some(rel.clone()));
                 kit.set_lock(pad, caja_core::kit::P_SAMPLE, true);
-                _shared.caja_store.pin_idx[pad]
+                shared.caja_store.pin_idx[pad]
                     .store(slot as i32, std::sync::atomic::Ordering::Relaxed);
-                _shared.caja_store.pin_missing[pad]
+                shared.caja_store.pin_missing[pad]
                     .store(false, std::sync::atomic::Ordering::Relaxed);
                 let rel_bg = rel.clone();
                 std::thread::spawn(move || {
@@ -11400,8 +11442,8 @@ impl SessionView {
         if c.pin.is_some() && ui.button("Desbloquear").clicked() {
             kit.set_pin(pad, None);
             kit.set_lock(pad, caja_core::kit::P_SAMPLE, false);
-            _shared.caja_store.pin_idx[pad].store(-1, std::sync::atomic::Ordering::Relaxed);
-            _shared.caja_store.pin_missing[pad].store(false, std::sync::atomic::Ordering::Relaxed);
+            shared.caja_store.pin_idx[pad].store(-1, std::sync::atomic::Ordering::Relaxed);
+            shared.caja_store.pin_missing[pad].store(false, std::sync::atomic::Ordering::Relaxed);
             std::thread::spawn(move || {
                 let lib = lanzadera_engine::caja_drums::library_state::shared();
                 let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
@@ -11498,6 +11540,7 @@ fn groove_head(shared: &SessionShared) -> u8 {
 // ════════════════════════════════════════════════════════════════════════
 impl SessionView {
     fn inspector_groove_chords(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
+        Self::groove_track_color_picker(ui, shared);
         use caja_core::kit::{is_lock, ParamCfg, P_DECAY, P_FILTER, P_PITCH, P_SAMPLE};
         use caja_core::pieces::{PAD_ORDER, PIECES};
         use lanzadera_engine::caja_drums::engine::{cutoff_hz, decay_seconds, pitch_semitones};
