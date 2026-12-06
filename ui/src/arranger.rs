@@ -865,12 +865,19 @@ fn render_dock(
                                 });
                             }
                         });
-                        ui.label(egui::RichText::new("Timeline: doble clic añade · drag mueve local · Shift=source · Alt=ambos · Supr borra seleccionado").size(9.0).color(T.text_dim));
+                        ui.label(egui::RichText::new("Timeline: doble clic añade · drag local (arriba) / source (abajo) · Shift=source · Alt=ambos · Supr borra").size(9.0).color(T.text_dim));
+                        let sel_key = egui::Id::new(("warp_sel", clip.id));
+                        let mut sel_warp: Option<usize> = ui.ctx().data(|d| d.get_temp(sel_key));
                         for (i, wm) in clip.warp_markers.iter().cloned().enumerate() {
                             let mut lt = wm.local_tick as i64;
                             let mut stt = wm.source_tick as i64;
+                            let selected = sel_warp == Some(i);
                             ui.horizontal(|ui| {
-                                ui.label(format!("#{}", i + 1));
+                                let lab = ui.selectable_label(selected, format!("#{}", i + 1));
+                                if lab.clicked() {
+                                    sel_warp = Some(i);
+                                    ui.ctx().data_mut(|d| d.insert_temp(sel_key, i));
+                                }
                                 let r1 = ui.add(
                                     egui::DragValue::new(&mut lt)
                                         .speed(10)
@@ -2429,6 +2436,22 @@ fn paint_clips(
                             col_l,
                             Stroke::NONE,
                         ));
+                        painter.text(
+                            pos2(xl + 4.0, r.top() + 2.0),
+                            egui::Align2::LEFT_TOP,
+                            format!("{}", i + 1),
+                            egui::FontId::proportional(9.0),
+                            col_l,
+                        );
+                        if selected {
+                            painter.text(
+                                pos2(xl + 4.0, r.top() + 12.0),
+                                egui::Align2::LEFT_TOP,
+                                format!("L{} S{}", wm.local_tick, wm.source_tick),
+                                egui::FontId::proportional(8.0),
+                                Color32::from_rgba_unmultiplied(220, 235, 255, 210),
+                            );
+                        }
                     }
                 }
             }
