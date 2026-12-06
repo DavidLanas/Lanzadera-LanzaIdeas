@@ -15,10 +15,26 @@ pub fn default_kit_state() -> KitState {
     for i in 0..NUM_PADS {
         ks.pads.push(PadCfg {
             cfg: [
-                ParamCfg { base: 0, range: 0, prob: 1000 },      // Muestra
-                ParamCfg { base: 500, range: 200, prob: 1000 },  // Pitch (centro)
-                ParamCfg { base: 1000, range: 0, prob: 1000 },   // Decay (máx = sin recorte)
-                ParamCfg { base: 1000, range: 0, prob: 1000 },   // Filtro (abierto)
+                ParamCfg {
+                    base: 0,
+                    range: 0,
+                    prob: 1000,
+                }, // Muestra
+                ParamCfg {
+                    base: 500,
+                    range: 200,
+                    prob: 1000,
+                }, // Pitch (centro)
+                ParamCfg {
+                    base: 1000,
+                    range: 0,
+                    prob: 1000,
+                }, // Decay (máx = sin recorte)
+                ParamCfg {
+                    base: 1000,
+                    range: 0,
+                    prob: 1000,
+                }, // Filtro (abierto)
             ],
             bank: std::array::from_fn(|_| 0),
             pin: None,

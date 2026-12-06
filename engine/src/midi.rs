@@ -2,24 +2,58 @@
 // Copyright (C) 2026 David Lanas
 //! Notas MIDI para el hilo de audio: datos POD tras Arc (sin locks ni alloc)
 //! y scheduling por tick con playhead del ClipEngine (480 PPQ).
-use std::sync::Arc;
 use lanzadera_core::MidiNote;
+use std::sync::Arc;
 
 /// Notas de un clip, ordenadas por tick_start (las prepara el hilo de UI).
-pub struct MidiNoteData { pub notes: Vec<MidiNote> }
+pub struct MidiNoteData {
+    pub notes: Vec<MidiNote>,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum MidiMsg {
-    On { note: u8, vel: u8, ch: u8, gain: f32, pan: f32, pitch_cents: f32, timbre: f32, pressure: f32 },
-    Off { note: u8, vel: u8, ch: u8 },
+    On {
+        note: u8,
+        vel: u8,
+        ch: u8,
+        gain: f32,
+        pan: f32,
+        pitch_cents: f32,
+        timbre: f32,
+        pressure: f32,
+    },
+    Off {
+        note: u8,
+        vel: u8,
+        ch: u8,
+    },
 }
 
 /// Buffer fijo de mensajes por frame (nunca crece).
-pub struct MidiOut { pub msgs: [MidiMsg; 64], pub len: usize }
+pub struct MidiOut {
+    pub msgs: [MidiMsg; 64],
+    pub len: usize,
+}
 impl MidiOut {
-    pub fn new() -> Self { MidiOut { msgs: [MidiMsg::Off { note: 0, vel: 64, ch: 0 }; 64], len: 0 } }
-    pub fn clear(&mut self) { self.len = 0; }
-    pub fn push(&mut self, m: MidiMsg) { if self.len < 64 { self.msgs[self.len] = m; self.len += 1; } }
+    pub fn new() -> Self {
+        MidiOut {
+            msgs: [MidiMsg::Off {
+                note: 0,
+                vel: 64,
+                ch: 0,
+            }; 64],
+            len: 0,
+        }
+    }
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+    pub fn push(&mut self, m: MidiMsg) {
+        if self.len < 64 {
+            self.msgs[self.len] = m;
+            self.len += 1;
+        }
+    }
 }
 
 /// Reproductor de notas de una pista. `held` = notas sonando (nota 255 = libre).
@@ -39,13 +73,24 @@ impl MidiVoice {
         Self::new_with_seed(data, loop_ticks, start_tick, 0x2545_F491_4F6C_DD1D)
     }
 
-    pub fn new_with_seed(data: Arc<MidiNoteData>, loop_ticks: u32, start_tick: u32, seed: u64) -> Self {
+    pub fn new_with_seed(
+        data: Arc<MidiNoteData>,
+        loop_ticks: u32,
+        start_tick: u32,
+        seed: u64,
+    ) -> Self {
         let lt = loop_ticks.max(1);
         let mut rng = seed ^ ((loop_ticks as u64) << 32) ^ start_tick as u64;
-        if rng == 0 { rng = 0x2545_F491_4F6C_DD1D; }
+        if rng == 0 {
+            rng = 0x2545_F491_4F6C_DD1D;
+        }
         MidiVoice {
-            data, last_tick: (start_tick + lt - 1) % lt, loops_done: 0, started: false,
-            held: [(255, 0, 0, 64); 32], rng,
+            data,
+            last_tick: (start_tick + lt - 1) % lt,
+            loops_done: 0,
+            started: false,
+            held: [(255, 0, 0, 64); 32],
+            rng,
         }
     }
 
@@ -59,15 +104,23 @@ impl MidiVoice {
             self.last_tick = (tick + lt - 1) % lt;
         }
 
-        if tick == self.last_tick { return; }
-        let steps = if tick > self.last_tick { tick - self.last_tick } else { (lt - self.last_tick) + tick };
+        if tick == self.last_tick {
+            return;
+        }
+        let steps = if tick > self.last_tick {
+            tick - self.last_tick
+        } else {
+            (lt - self.last_tick) + tick
+        };
         let mut t = self.last_tick;
         for _ in 0..steps.min(lt) {
             t = (t + 1) % lt;
             // La primera pasada por el tick 0 es la repetición 1: solo se
             // cuentan los wraps POSTERIORES (si no, occurrence=2 sonaría ya
             // en la primera vuelta).
-            if t == 0 && self.started { self.loops_done = self.loops_done.wrapping_add(1); }
+            if t == 0 && self.started {
+                self.loops_done = self.loops_done.wrapping_add(1);
+            }
             self.tick_once(t, out);
             self.started = true;
         }
@@ -78,8 +131,16 @@ impl MidiVoice {
         // 1) Note-offs de las notas sostenidas.
         for h in self.held.iter_mut() {
             if h.0 != 255 {
-                if h.2 <= 1 { out.push(MidiMsg::Off { note: h.0, vel: h.3, ch: h.1 }); h.0 = 255; }
-                else { h.2 -= 1; }
+                if h.2 <= 1 {
+                    out.push(MidiMsg::Off {
+                        note: h.0,
+                        vel: h.3,
+                        ch: h.1,
+                    });
+                    h.0 = 255;
+                } else {
+                    h.2 -= 1;
+                }
             }
         }
         // 2) Note-ons de este tick.
@@ -88,32 +149,66 @@ impl MidiVoice {
         // dentro del bucle (evita E0502 y mantiene el camino RT sin reservas).
         let data = Arc::clone(&self.data);
         for n in data.notes.iter() {
-            if n.tick_start != t { continue; }
-            if n.muted { continue; }
+            if n.tick_start != t {
+                continue;
+            }
+            if n.muted {
+                continue;
+            }
             // Occurrence (0 = siempre; N = suena en la repetición N del ciclo de 4).
-            if n.occurrence > 0 && (self.loops_done % 4) + 1 != n.occurrence as u32 { continue; }
-            if n.probability < 1.0 && self.rand() > n.probability { continue; }
+            if n.occurrence > 0 && (self.loops_done % 4) + 1 != n.occurrence as u32 {
+                continue;
+            }
+            if n.probability < 1.0 && self.rand() > n.probability {
+                continue;
+            }
             // Retrigger de la misma nota: corta la anterior antes de la nueva.
             let rel = n.release_vel.min(127);
-            if let Some(h) = self.held.iter_mut().find(|h| h.0 == n.note && h.1 == n.channel) {
-                out.push(MidiMsg::Off { note: h.0, vel: h.3, ch: h.1 });
+            if let Some(h) = self
+                .held
+                .iter_mut()
+                .find(|h| h.0 == n.note && h.1 == n.channel)
+            {
+                out.push(MidiMsg::Off {
+                    note: h.0,
+                    vel: h.3,
+                    ch: h.1,
+                });
                 *h = (n.note, n.channel, n.tick_dur.max(1), rel);
             } else if let Some(h) = self.held.iter_mut().find(|h| h.0 == 255) {
                 *h = (n.note, n.channel, n.tick_dur.max(1), rel);
             }
-            out.push(MidiMsg::On { note: n.note, vel: n.vel, ch: n.channel, gain: n.gain, pan: n.pan, pitch_cents: n.pitch_cents, timbre: n.timbre, pressure: n.pressure });
+            out.push(MidiMsg::On {
+                note: n.note,
+                vel: n.vel,
+                ch: n.channel,
+                gain: n.gain,
+                pan: n.pan,
+                pitch_cents: n.pitch_cents,
+                timbre: n.timbre,
+                pressure: n.pressure,
+            });
         }
     }
 
     pub fn all_off(&mut self, out: &mut MidiOut) {
         for h in self.held.iter_mut() {
-            if h.0 != 255 { out.push(MidiMsg::Off { note: h.0, vel: h.3, ch: h.1 }); h.0 = 255; }
+            if h.0 != 255 {
+                out.push(MidiMsg::Off {
+                    note: h.0,
+                    vel: h.3,
+                    ch: h.1,
+                });
+                h.0 = 255;
+            }
         }
     }
 
     fn rand(&mut self) -> f32 {
         let mut x = self.rng;
-        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
         self.rng = x;
         ((x >> 40) as f32) / ((1u32 << 24) as f32)
     }
@@ -125,12 +220,29 @@ mod tests {
     use std::sync::Arc;
 
     fn note(tick_start: u32, note: u8, vel: u8, prob: f32, occ: u8, muted: bool) -> MidiNote {
-        MidiNote { tick_start, tick_dur: 120, note, vel, channel: 0, occurrence: occ, probability: prob, muted, release_vel: 64, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0 }
+        MidiNote {
+            tick_start,
+            tick_dur: 120,
+            note,
+            vel,
+            channel: 0,
+            occurrence: occ,
+            probability: prob,
+            muted,
+            release_vel: 64,
+            gain: 1.0,
+            pan: 0.0,
+            pitch_cents: 0.0,
+            timbre: 0.0,
+            pressure: 0.0,
+        }
     }
 
     #[test]
     fn muted_note_no_suena() {
-        let data = Arc::new(MidiNoteData { notes: vec![note(0, 60, 100, 1.0, 0, true)] });
+        let data = Arc::new(MidiNoteData {
+            notes: vec![note(0, 60, 100, 1.0, 0, true)],
+        });
         let mut v = MidiVoice::new_with_seed(data, 480, 0, 1);
         let mut out = MidiOut::new();
         v.advance(0, 480, &mut out);
@@ -139,7 +251,9 @@ mod tests {
 
     #[test]
     fn occurrence_ciclo_de_4() {
-        let data = Arc::new(MidiNoteData { notes: vec![note(0, 60, 100, 1.0, 2, false)] });
+        let data = Arc::new(MidiNoteData {
+            notes: vec![note(0, 60, 100, 1.0, 2, false)],
+        });
         let mut v = MidiVoice::new_with_seed(data, 480, 0, 1);
         let mut ons = Vec::new();
         let mut out = MidiOut::new();
@@ -147,11 +261,15 @@ mod tests {
         // avanza por 4 loops completos
         for step in 0..(480 * 4) {
             let t = (step % 480) as u32;
-            if t == last { continue; }
+            if t == last {
+                continue;
+            }
             out.clear();
             v.advance(t, 480, &mut out);
             for i in 0..out.len {
-                if let MidiMsg::On { .. } = out.msgs[i] { ons.push(v.loops_done); }
+                if let MidiMsg::On { .. } = out.msgs[i] {
+                    ons.push(v.loops_done);
+                }
             }
             last = t;
         }
@@ -162,17 +280,25 @@ mod tests {
     #[test]
     fn chance_con_seed_es_determinista() {
         let mk = |seed| {
-            let data = Arc::new(MidiNoteData { notes: vec![note(0, 60, 100, 0.5, 0, false)] });
+            let data = Arc::new(MidiNoteData {
+                notes: vec![note(0, 60, 100, 0.5, 0, false)],
+            });
             let mut v = MidiVoice::new_with_seed(data, 480, 0, seed);
             let mut hit = 0u32;
             let mut out = MidiOut::new();
             let mut last = 479u32;
             for _ in 0..8 {
                 for t in 0..480u32 {
-                    if t == last { continue; }
+                    if t == last {
+                        continue;
+                    }
                     out.clear();
                     v.advance(t, 480, &mut out);
-                    for i in 0..out.len { if matches!(out.msgs[i], MidiMsg::On { .. }) { hit += 1; } }
+                    for i in 0..out.len {
+                        if matches!(out.msgs[i], MidiMsg::On { .. }) {
+                            hit += 1;
+                        }
+                    }
                     last = t;
                 }
             }
@@ -198,10 +324,21 @@ mod tests {
         let mut v = MidiVoice::new_with_seed(data, 480, 0, 1);
         let mut out = MidiOut::new();
         v.advance(0, 480, &mut out);
-        let on = (0..out.len).find_map(|i| match out.msgs[i] {
-            MidiMsg::On { note, vel, ch, gain, pan, pitch_cents, timbre, pressure } => Some((note, vel, ch, gain, pan, pitch_cents, timbre, pressure)),
-            _ => None,
-        }).expect("note on");
+        let on = (0..out.len)
+            .find_map(|i| match out.msgs[i] {
+                MidiMsg::On {
+                    note,
+                    vel,
+                    ch,
+                    gain,
+                    pan,
+                    pitch_cents,
+                    timbre,
+                    pressure,
+                } => Some((note, vel, ch, gain, pan, pitch_cents, timbre, pressure)),
+                _ => None,
+            })
+            .expect("note on");
         assert_eq!((on.0, on.1, on.2), (60, 100, 0));
         assert!((on.3 - 0.75).abs() < 0.0001);
         assert!((on.4 + 0.25).abs() < 0.0001);
@@ -211,10 +348,12 @@ mod tests {
 
         let mut off_out = MidiOut::new();
         v.advance(120, 480, &mut off_out);
-        let off = (0..off_out.len).find_map(|i| match off_out.msgs[i] {
-            MidiMsg::Off { note, vel, ch } => Some((note, vel, ch)),
-            _ => None,
-        }).expect("note off");
+        let off = (0..off_out.len)
+            .find_map(|i| match off_out.msgs[i] {
+                MidiMsg::Off { note, vel, ch } => Some((note, vel, ch)),
+                _ => None,
+            })
+            .expect("note off");
         assert_eq!(off, (60, 96, 0));
     }
 }

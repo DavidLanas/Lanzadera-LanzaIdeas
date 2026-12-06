@@ -11,23 +11,43 @@
 //! (Fase 2); Trigger, Toggle y Legato ya están implementados.
 use lanzadera_core::audio_state::{ClipMeta, SessionAudio};
 use lanzadera_core::control::ControlCmd;
-use lanzadera_core::{ClipState, FollowAction, LaunchMode, Quantize, Spsc, MAX_SCENES, MAX_TRACKS, PPQ};
+use lanzadera_core::{
+    ClipState, FollowAction, LaunchMode, Quantize, Spsc, MAX_SCENES, MAX_TRACKS, PPQ,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub enum ClipEvent {
     NoteOn {
-        track: u8, note: u8, vel: u8, channel: u8, offset: u32,
-        gain: f32, pan: f32, pitch_cents: f32, timbre: f32, pressure: f32,
+        track: u8,
+        note: u8,
+        vel: u8,
+        channel: u8,
+        offset: u32,
+        gain: f32,
+        pan: f32,
+        pitch_cents: f32,
+        timbre: f32,
+        pressure: f32,
     },
-    NoteOff { track: u8, note: u8, channel: u8, offset: u32, release_vel: u8 },
-    StateChange { track: u8, scene: u8, new_state: ClipState },
+    NoteOff {
+        track: u8,
+        note: u8,
+        channel: u8,
+        offset: u32,
+        release_vel: u8,
+    },
+    StateChange {
+        track: u8,
+        scene: u8,
+        new_state: ClipState,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ActiveClip {
     pub track: u8,
     pub scene: u8,
-    pub playhead: u32,  // ticks dentro del loop
+    pub playhead: u32, // ticks dentro del loop
     pub loop_ticks: u32,
     pub loop_start_sec: f32,
     pub repeat_left: u8, // u8::MAX = infinito
@@ -37,13 +57,22 @@ pub struct ActiveClip {
     /// true durante el tick de arranque: el playhead no se incrementa
     /// hasta el tick siguiente, así la primera pasada dispara el tick 0.
     just_started: bool,
+    pub playback_rate: f32,
 }
 
 #[derive(Clone, Copy)]
-enum TrigAction { Launch, Stop }
+enum TrigAction {
+    Launch,
+    Stop,
+}
 
 #[derive(Clone, Copy)]
-struct PendingTrigger { scene: u8, action: TrigAction, quantize_ticks: u64, restart: bool }
+struct PendingTrigger {
+    scene: u8,
+    action: TrigAction,
+    quantize_ticks: u64,
+    restart: bool,
+}
 
 pub struct ClipEngine {
     active: [Option<ActiveClip>; MAX_TRACKS],
@@ -100,7 +129,13 @@ impl ClipEngine {
     }
 
     /// Llamado desde el audio callback. Sin locks ni reservas.
-    pub fn process(&mut self, audio: &SessionAudio, ctrl_rx: &Spsc, out_events: &mut Vec<ClipEvent>, frame_count: u32) {
+    pub fn process(
+        &mut self,
+        audio: &SessionAudio,
+        ctrl_rx: &Spsc,
+        out_events: &mut Vec<ClipEvent>,
+        frame_count: u32,
+    ) {
         self.drain_ctrl(ctrl_rx, audio, out_events);
         self.advance(frame_count, audio, out_events);
     }
@@ -117,7 +152,9 @@ impl ClipEngine {
         let gt = self.groove_loop_ticks as u64;
         if gt == 0 || clip_loop_ticks == 0 {
             if self.quantize_align_full_cycle && clip_loop_ticks > 0 {
-                return lanzadera_core::arrangement::lcm_ticks(qt, clip_loop_ticks).unwrap_or(qt).max(1);
+                return lanzadera_core::arrangement::lcm_ticks(qt, clip_loop_ticks)
+                    .unwrap_or(qt)
+                    .max(1);
             }
             return qt;
         }
@@ -129,8 +166,11 @@ impl ClipEngine {
         let minimal = qt / g * period;
         if self.quantize_align_full_cycle {
             // LCM(qt, clip_loop, groove_loop) con saturación.
-            let loop_lcm = lanzadera_core::arrangement::lcm_ticks(clip_loop_ticks, gt).unwrap_or(period.max(1));
-            return lanzadera_core::arrangement::lcm_ticks(qt, loop_lcm).unwrap_or(minimal.max(1)).max(1);
+            let loop_lcm = lanzadera_core::arrangement::lcm_ticks(clip_loop_ticks, gt)
+                .unwrap_or(period.max(1));
+            return lanzadera_core::arrangement::lcm_ticks(qt, loop_lcm)
+                .unwrap_or(minimal.max(1))
+                .max(1);
         }
         minimal
     }
@@ -144,14 +184,18 @@ impl ClipEngine {
         a.max(1)
     }
 
-    pub fn active(&self, t: usize) -> Option<ActiveClip> { self.active[t] }
+    pub fn active(&self, t: usize) -> Option<ActiveClip> {
+        self.active[t]
+    }
 
     /// Primera ranura Groove sonando, para selección Caja por ranura sin locks.
     pub fn active_groove_slot(&self, audio: &SessionAudio) -> Option<(usize, usize)> {
         for t in 0..audio.track_count as usize {
             if let Some(a) = self.active[t] {
                 let scene = a.scene as usize;
-                if audio.clip_meta(t, scene).groove { return Some((t, scene)); }
+                if audio.clip_meta(t, scene).groove {
+                    return Some((t, scene));
+                }
             }
         }
         None
@@ -164,29 +208,40 @@ impl ClipEngine {
     /// de que ControlCmd::Record viaje por trig_rx. Inspirado en la regla de
     /// session view de MAGDA (GPL-3).
     pub fn stop_track_immediate(&mut self, t: usize, out: &mut Vec<ClipEvent>) {
-        if t >= MAX_TRACKS { return; }
+        if t >= MAX_TRACKS {
+            return;
+        }
 
         // Cancelar cualquier trigger pendiente en esa pista.
         self.pending[t] = None;
 
         // Apagar el clip activo, si lo había.
         if let Some(a) = self.active[t].take() {
-            Self::emit(out, ClipEvent::StateChange {
-                track: t as u8,
-                scene: a.scene,
-                new_state: ClipState::Empty,
-            });
+            Self::emit(
+                out,
+                ClipEvent::StateChange {
+                    track: t as u8,
+                    scene: a.scene,
+                    new_state: ClipState::Empty,
+                },
+            );
         }
     }
-    pub fn global_ticks(&self) -> u64 { self.global_ticks }
+    pub fn global_ticks(&self) -> u64 {
+        self.global_ticks
+    }
     /// Línea de tiempo continua: no retrocede cuando lanzar una escena reinicia el reloj a 1.1.
     /// Vuelve a 0 con stop/seek. La usa la captura launcher → arrange.
-    pub fn timeline_ticks(&self) -> u64 { self.timeline_base.saturating_add(self.global_ticks) }
+    pub fn timeline_ticks(&self) -> u64 {
+        self.timeline_base.saturating_add(self.global_ticks)
+    }
     /// Posición del reloj en ticks, con la fracción de tick acumulada.
     pub fn position_ticks(&self) -> f64 {
         self.global_ticks as f64 + self.fractional / self.samples_per_tick.max(1.0)
     }
-    pub fn set_seed(&mut self, seed: u64) { self.rng = if seed == 0 { 1 } else { seed }; }
+    pub fn set_seed(&mut self, seed: u64) {
+        self.rng = if seed == 0 { 1 } else { seed };
+    }
 
     /// Reinicia el reloj de transporte a 1.1 (tick 0). Llamar al parar
     /// el transporte para que el siguiente Play arranque alineado con el
@@ -215,7 +270,9 @@ impl ClipEngine {
     }
 
     /// Samples por tick al tempo actual (para el render de audio).
-    pub fn samples_per_tick(&self) -> f64 { self.samples_per_tick }
+    pub fn samples_per_tick(&self) -> f64 {
+        self.samples_per_tick
+    }
 
     /// Fase exacta del clip activo en frames (playhead en ticks + fracción
     /// de tick acumulada). La usa el callback de audio por cada frame.
@@ -228,23 +285,31 @@ impl ClipEngine {
     /// se reproduzca contra la fase del propio clip, no contra el reloj global.
     /// Lock-free; sin asignación.
     pub fn active_playhead(&self, t: usize) -> Option<(f64, u64)> {
-        self.active[t].map(|a| (
-            a.playhead as f64 + self.fractional / self.samples_per_tick.max(1.0),
-            a.loop_ticks as u64,
-        ))
+        self.active[t].map(|a| {
+            (
+                a.playhead as f64 + self.fractional / self.samples_per_tick.max(1.0),
+                a.loop_ticks as u64,
+            )
+        })
     }
 
     /// Los ticks NO dependen del tempo (480 PPQ fijo); el tempo solo cambia
     /// samples_per_tick. Se mantiene la firma del spec por compatibilidad.
-    pub fn quantize_ticks(&self, q: Quantize, _tempo: f64) -> u64 { q.ticks() }
+    pub fn quantize_ticks(&self, q: Quantize, _tempo: f64) -> u64 {
+        q.ticks()
+    }
 
     // ── internals ──────────────────────────────────────────────────────────
 
     fn drain_ctrl(&mut self, rx: &Spsc, audio: &SessionAudio, out: &mut Vec<ClipEvent>) {
         while let Some(raw) = rx.pop() {
-            let Some(cmd) = ControlCmd::decode(raw) else { continue };
+            let Some(cmd) = ControlCmd::decode(raw) else {
+                continue;
+            };
             match cmd {
-                ControlCmd::LaunchClip { track, scene } => self.queue_launch(audio, track as usize, scene as usize, out),
+                ControlCmd::LaunchClip { track, scene } => {
+                    self.queue_launch(audio, track as usize, scene as usize, out)
+                }
                 ControlCmd::StopClip { track } => self.queue_stop(audio, track as usize, out),
                 ControlCmd::LaunchScene { scene } => {
                     let s = scene as usize;
@@ -252,12 +317,20 @@ impl ClipEngine {
                     // así todos disparan en el MISMO downbeat.
                     let mut common_q: u64 = 0;
                     for t in 0..audio.track_count as usize {
-                        if audio.tracks[t].source_mode == 1 { continue; } // ownership arranger
+                        if audio.tracks[t].source_mode == 1 {
+                            continue;
+                        } // ownership arranger
                         let meta = audio.clip_meta(t, s);
-                        if !meta.exists { continue; }
+                        if !meta.exists {
+                            continue;
+                        }
                         let qt = meta.quantize.ticks();
-                        if qt == 0 { continue; }
-                        common_q = if common_q == 0 { qt } else {
+                        if qt == 0 {
+                            continue;
+                        }
+                        common_q = if common_q == 0 {
+                            qt
+                        } else {
                             let g = Self::gcd_u64(common_q, qt);
                             common_q / g * qt
                         };
@@ -268,12 +341,17 @@ impl ClipEngine {
                     let restart = audio.playing;
                     if restart {
                         if common_q == 0 {
-                            self.timeline_base = self.timeline_base.saturating_add(self.global_ticks);
+                            self.timeline_base =
+                                self.timeline_base.saturating_add(self.global_ticks);
                             self.global_ticks = 0;
-                        } else { self.restart_q = Some(common_q); }
+                        } else {
+                            self.restart_q = Some(common_q);
+                        }
                     }
                     for t in 0..audio.track_count as usize {
-                        if audio.tracks[t].source_mode == 1 { continue; } // ownership arranger
+                        if audio.tracks[t].source_mode == 1 {
+                            continue;
+                        } // ownership arranger
                         let meta = audio.clip_meta(t, s);
                         if !meta.exists {
                             // La escena nueva no tiene clip en esta pista: parar el
@@ -282,7 +360,8 @@ impl ClipEngine {
                             self.stop_for_scene_change(t, common_q, out);
                             continue;
                         }
-                        let ahora = common_q == 0 || (meta.quantize == Quantize::Immediate && !restart);
+                        let ahora =
+                            common_q == 0 || (meta.quantize == Quantize::Immediate && !restart);
                         if ahora {
                             self.force_restart = restart;
                             self.start_clip(t, s, meta, out);
@@ -290,18 +369,30 @@ impl ClipEngine {
                         } else {
                             if let Some(p) = self.pending[t] {
                                 if matches!(p.action, TrigAction::Launch) && p.scene as usize != s {
-                                    Self::emit(out, ClipEvent::StateChange {
-                                        track: t as u8, scene: p.scene, new_state: ClipState::Empty,
-                                    });
+                                    Self::emit(
+                                        out,
+                                        ClipEvent::StateChange {
+                                            track: t as u8,
+                                            scene: p.scene,
+                                            new_state: ClipState::Empty,
+                                        },
+                                    );
                                 }
                             }
                             self.pending[t] = Some(PendingTrigger {
-                                scene: s as u8, action: TrigAction::Launch,
-                                quantize_ticks: common_q, restart,
+                                scene: s as u8,
+                                action: TrigAction::Launch,
+                                quantize_ticks: common_q,
+                                restart,
                             });
-                            Self::emit(out, ClipEvent::StateChange {
-                                track: t as u8, scene: s as u8, new_state: ClipState::Triggered,
-                            });
+                            Self::emit(
+                                out,
+                                ClipEvent::StateChange {
+                                    track: t as u8,
+                                    scene: s as u8,
+                                    new_state: ClipState::Triggered,
+                                },
+                            );
                         }
                     }
                 }
@@ -315,9 +406,14 @@ impl ClipEngine {
                     for t in 0..audio.track_count as usize {
                         self.pending[t] = None;
                         if let Some(a) = self.active[t].take() {
-                            Self::emit(out, ClipEvent::StateChange {
-                                track: t as u8, scene: a.scene, new_state: ClipState::Empty,
-                            });
+                            Self::emit(
+                                out,
+                                ClipEvent::StateChange {
+                                    track: t as u8,
+                                    scene: a.scene,
+                                    new_state: ClipState::Empty,
+                                },
+                            );
                         }
                     }
                     self.restart_q = None;
@@ -331,17 +427,28 @@ impl ClipEngine {
     }
 
     fn queue_launch(&mut self, audio: &SessionAudio, t: usize, s: usize, out: &mut Vec<ClipEvent>) {
-        if t >= MAX_TRACKS || s >= MAX_SCENES { return; }
+        if t >= MAX_TRACKS || s >= MAX_SCENES {
+            return;
+        }
         // Por-pista ownership: si manda el arranger, el launcher no lanza.
-        if audio.tracks[t].source_mode == 1 { return; }
+        if audio.tracks[t].source_mode == 1 {
+            return;
+        }
         let meta = audio.clip_meta(t, s);
-        if !meta.exists { return; }
+        if !meta.exists {
+            return;
+        }
         // Clip mute: el clip existe pero no se lanza.
-        if meta.muted { return; }
+        if meta.muted {
+            return;
+        }
         // Toggle: relanzar el clip que ya suena en la pista lo detiene.
         if meta.launch_mode == LaunchMode::Toggle {
             if let Some(a) = self.active[t] {
-                if a.scene as usize == s { self.queue_stop(audio, t, out); return; }
+                if a.scene as usize == s {
+                    self.queue_stop(audio, t, out);
+                    return;
+                }
             }
         }
         if meta.quantize == Quantize::Immediate {
@@ -351,13 +458,31 @@ impl ClipEngine {
             // clip esperando, se cancela y su celda vuelve a reposo.
             if let Some(p) = self.pending[t] {
                 if matches!(p.action, TrigAction::Launch) && p.scene as usize != s {
-                    Self::emit(out, ClipEvent::StateChange {
-                        track: t as u8, scene: p.scene, new_state: ClipState::Empty,
-                    });
+                    Self::emit(
+                        out,
+                        ClipEvent::StateChange {
+                            track: t as u8,
+                            scene: p.scene,
+                            new_state: ClipState::Empty,
+                        },
+                    );
                 }
             }
-            self.pending[t] = Some(PendingTrigger { scene: s as u8, action: TrigAction::Launch, quantize_ticks: self.effective_quantize_ticks(meta.quantize, meta.effective_loop_ticks()), restart: false });
-            Self::emit(out, ClipEvent::StateChange { track: t as u8, scene: s as u8, new_state: ClipState::Triggered });
+            self.pending[t] = Some(PendingTrigger {
+                scene: s as u8,
+                action: TrigAction::Launch,
+                quantize_ticks: self
+                    .effective_quantize_ticks(meta.quantize, meta.effective_loop_ticks()),
+                restart: false,
+            });
+            Self::emit(
+                out,
+                ClipEvent::StateChange {
+                    track: t as u8,
+                    scene: s as u8,
+                    new_state: ClipState::Triggered,
+                },
+            );
         }
     }
 
@@ -365,12 +490,19 @@ impl ClipEngine {
     /// pista que no tiene slot en la escena destino. `stop_q == 0` corta ya;
     /// si no, el stop cae en la misma frontera que el resto de la escena.
     fn stop_for_scene_change(&mut self, t: usize, stop_q: u64, out: &mut Vec<ClipEvent>) {
-        if t >= MAX_TRACKS { return; }
+        if t >= MAX_TRACKS {
+            return;
+        }
         if let Some(p) = self.pending[t] {
             if matches!(p.action, TrigAction::Launch) {
-                Self::emit(out, ClipEvent::StateChange {
-                    track: t as u8, scene: p.scene, new_state: ClipState::Empty,
-                });
+                Self::emit(
+                    out,
+                    ClipEvent::StateChange {
+                        track: t as u8,
+                        scene: p.scene,
+                        new_state: ClipState::Empty,
+                    },
+                );
             }
         }
         match self.active[t] {
@@ -378,9 +510,14 @@ impl ClipEngine {
                 if stop_q == 0 {
                     self.pending[t] = None;
                     self.active[t] = None;
-                    Self::emit(out, ClipEvent::StateChange {
-                        track: t as u8, scene: a.scene, new_state: ClipState::Empty,
-                    });
+                    Self::emit(
+                        out,
+                        ClipEvent::StateChange {
+                            track: t as u8,
+                            scene: a.scene,
+                            new_state: ClipState::Empty,
+                        },
+                    );
                 } else {
                     self.pending[t] = Some(PendingTrigger {
                         scene: a.scene,
@@ -388,25 +525,54 @@ impl ClipEngine {
                         quantize_ticks: stop_q,
                         restart: false,
                     });
-                    Self::emit(out, ClipEvent::StateChange {
-                        track: t as u8, scene: a.scene, new_state: ClipState::Stopping,
-                    });
+                    Self::emit(
+                        out,
+                        ClipEvent::StateChange {
+                            track: t as u8,
+                            scene: a.scene,
+                            new_state: ClipState::Stopping,
+                        },
+                    );
                 }
             }
-            None => { self.pending[t] = None; }
+            None => {
+                self.pending[t] = None;
+            }
         }
     }
 
-    fn queue_stop(&mut self, audio: &SessionAudio, t: usize, out: &mut Vec<ClipEvent>) {        if t >= MAX_TRACKS { return; }
+    fn queue_stop(&mut self, audio: &SessionAudio, t: usize, out: &mut Vec<ClipEvent>) {
+        if t >= MAX_TRACKS {
+            return;
+        }
         let scene = self.active[t].map(|a| a.scene).unwrap_or(0);
         if audio.quantize == Quantize::Immediate {
             self.pending[t] = None;
             if self.active[t].take().is_some() {
-                Self::emit(out, ClipEvent::StateChange { track: t as u8, scene, new_state: ClipState::Empty });
+                Self::emit(
+                    out,
+                    ClipEvent::StateChange {
+                        track: t as u8,
+                        scene,
+                        new_state: ClipState::Empty,
+                    },
+                );
             }
         } else if self.active[t].is_some() || self.pending[t].is_some() {
-            self.pending[t] = Some(PendingTrigger { scene, action: TrigAction::Stop, quantize_ticks: self.effective_quantize_ticks(audio.quantize, 0), restart: false });
-            Self::emit(out, ClipEvent::StateChange { track: t as u8, scene, new_state: ClipState::Stopping });
+            self.pending[t] = Some(PendingTrigger {
+                scene,
+                action: TrigAction::Stop,
+                quantize_ticks: self.effective_quantize_ticks(audio.quantize, 0),
+                restart: false,
+            });
+            Self::emit(
+                out,
+                ClipEvent::StateChange {
+                    track: t as u8,
+                    scene,
+                    new_state: ClipState::Stopping,
+                },
+            );
         }
     }
 
@@ -444,28 +610,53 @@ impl ClipEngine {
         let lb = meta.loop_bars.max(1) as u32;
         let repeat_left = if meta.follow_bars > 0 {
             ((meta.follow_bars as u32 + lb - 1) / lb).clamp(1, 254) as u8
-        } else if meta.loop_count == 0 { u8::MAX } else { meta.loop_count };
+        } else if meta.loop_count == 0 {
+            u8::MAX
+        } else {
+            meta.loop_count
+        };
         // Una sola ranura sonando por pista: el clip desplazado debe avisar
         // que se apagó, o su celda y su LED quedan encendidos para siempre.
         if let Some(prev) = self.active[t] {
             if prev.scene as usize != s {
-                Self::emit(out, ClipEvent::StateChange {
-                    track: t as u8, scene: prev.scene, new_state: ClipState::Empty,
-                });
+                Self::emit(
+                    out,
+                    ClipEvent::StateChange {
+                        track: t as u8,
+                        scene: prev.scene,
+                        new_state: ClipState::Empty,
+                    },
+                );
             }
         }
         self.active[t] = Some(ActiveClip {
-            track: t as u8, scene: s as u8, playhead, loop_ticks, repeat_left,
-            state: ClipState::Playing, launch_mode: meta.launch_mode, follow: meta.follow_action,
+            track: t as u8,
+            scene: s as u8,
+            playhead,
+            loop_ticks,
+            repeat_left,
+            state: ClipState::Playing,
+            launch_mode: meta.launch_mode,
+            follow: meta.follow_action,
             loop_start_sec: meta.loop_start_sec,
-        just_started: true,
-});
+            just_started: true,
+            playback_rate: meta.playback_rate,
+        });
         self.pending[t] = None;
-        Self::emit(out, ClipEvent::StateChange { track: t as u8, scene: s as u8, new_state: ClipState::Playing });
+        Self::emit(
+            out,
+            ClipEvent::StateChange {
+                track: t as u8,
+                scene: s as u8,
+                new_state: ClipState::Playing,
+            },
+        );
     }
 
     fn advance(&mut self, frame_count: u32, audio: &SessionAudio, out: &mut Vec<ClipEvent>) {
-        if !audio.playing { return; }
+        if !audio.playing {
+            return;
+        }
         if audio.tempo != self.last_tempo && audio.tempo > 0.0 {
             self.last_tempo = audio.tempo;
             self.samples_per_tick = self.sample_rate * 60.0 / (audio.tempo * PPQ as f64);
@@ -508,7 +699,14 @@ impl ClipEngine {
                         }
                         TrigAction::Stop => {
                             if let Some(a) = self.active[t].take() {
-                                Self::emit(out, ClipEvent::StateChange { track: t as u8, scene: a.scene, new_state: ClipState::Empty });
+                                Self::emit(
+                                    out,
+                                    ClipEvent::StateChange {
+                                        track: t as u8,
+                                        scene: a.scene,
+                                        new_state: ClipState::Empty,
+                                    },
+                                );
                             }
                         }
                     }
@@ -519,7 +717,14 @@ impl ClipEngine {
                 let m = audio.clip_meta(t, a.scene as usize);
                 if m.muted {
                     self.active[t] = None;
-                    Self::emit(out, ClipEvent::StateChange { track: t as u8, scene: a.scene, new_state: ClipState::Empty });
+                    Self::emit(
+                        out,
+                        ClipEvent::StateChange {
+                            track: t as u8,
+                            scene: a.scene,
+                            new_state: ClipState::Empty,
+                        },
+                    );
                     continue;
                 }
                 // Si el usuario cambia los compases en el Inspector, el clip que
@@ -542,7 +747,9 @@ impl ClipEngine {
                 a.playhead += 1;
                 if a.playhead >= a.loop_ticks {
                     a.playhead = 0;
-                    if a.repeat_left != u8::MAX { a.repeat_left = a.repeat_left.saturating_sub(1); }
+                    if a.repeat_left != u8::MAX {
+                        a.repeat_left = a.repeat_left.saturating_sub(1);
+                    }
                     if a.repeat_left == 0 {
                         // Fin de repeticiones → follow action.
                         let target = self.follow_target(audio, &a);
@@ -554,7 +761,14 @@ impl ClipEngine {
                             }
                             _ => {
                                 self.active[t] = None;
-                                Self::emit(out, ClipEvent::StateChange { track: t as u8, scene: a.scene, new_state: ClipState::Empty });
+                                Self::emit(
+                                    out,
+                                    ClipEvent::StateChange {
+                                        track: t as u8,
+                                        scene: a.scene,
+                                        new_state: ClipState::Empty,
+                                    },
+                                );
                             }
                         }
                         continue;
@@ -573,11 +787,21 @@ impl ClipEngine {
             FollowAction::Again => Some(s),
             FollowAction::Next => {
                 let n = (s + 1) % MAX_SCENES;
-                if audio.clip_meta(t, n).exists { Some(n) } else { None }
+                if audio.clip_meta(t, n).exists {
+                    Some(n)
+                } else {
+                    None
+                }
             }
             FollowAction::Previous => {
-                if s == 0 { return None; }
-                if audio.clip_meta(t, s - 1).exists { Some(s - 1) } else { None }
+                if s == 0 {
+                    return None;
+                }
+                if audio.clip_meta(t, s - 1).exists {
+                    Some(s - 1)
+                } else {
+                    None
+                }
             }
             FollowAction::First => Some(0),
             FollowAction::Last => Some(MAX_SCENES - 1),
@@ -585,18 +809,30 @@ impl ClipEngine {
                 // Salto a una escena concreta. Si está vacía no hay destino,
                 // igual que Next/Previous.
                 let d = (dest as usize).min(MAX_SCENES - 1);
-                if audio.clip_meta(t, d).exists { Some(d) } else { None }
+                if audio.clip_meta(t, d).exists {
+                    Some(d)
+                } else {
+                    None
+                }
             }
             FollowAction::Random => {
                 // Cuenta los clips existentes y elige uno con el RNG interno.
                 let mut count = 0usize;
-                for sc in 0..MAX_SCENES { if audio.clip_meta(t, sc).exists { count += 1; } }
-                if count == 0 { return None; }
+                for sc in 0..MAX_SCENES {
+                    if audio.clip_meta(t, sc).exists {
+                        count += 1;
+                    }
+                }
+                if count == 0 {
+                    return None;
+                }
                 let pick = ((self.next_rand() * count as f32) as usize).min(count - 1);
                 let mut idx = 0usize;
                 for sc in 0..MAX_SCENES {
                     if audio.clip_meta(t, sc).exists {
-                        if idx == pick { return Some(sc); }
+                        if idx == pick {
+                            return Some(sc);
+                        }
                         idx += 1;
                     }
                 }
@@ -607,7 +843,9 @@ impl ClipEngine {
 
     fn next_rand(&mut self) -> f32 {
         let mut x = self.rng;
-        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
         self.rng = x;
         ((x >> 40) as f32) / ((1u32 << 24) as f32)
     }
@@ -615,6 +853,8 @@ impl ClipEngine {
     fn emit(out: &mut Vec<ClipEvent>, ev: ClipEvent) {
         // El llamador pre-reserva capacidad; si se llena se descarta el evento
         // (nunca se reserva memoria en el hilo de audio).
-        if out.len() < out.capacity() { out.push(ev); }
+        if out.len() < out.capacity() {
+            out.push(ev);
+        }
     }
 }

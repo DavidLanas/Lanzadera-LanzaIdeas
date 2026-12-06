@@ -4,9 +4,12 @@
 //! Abre un InputStream de-input, deposita muestras en un ring buffer lockfree
 //! que el hilo RT drena en render(). Sin alloc en el callback: el Producer
 //! se mueve al closure, el Consumer se guarda en el Renderer.
-use cpal::traits::{DeviceTrait, StreamTrait};
-use ringbuf::{HeapCons, HeapRb, traits::{Split, Producer}};
 use cpal::traits::HostTrait;
+use cpal::traits::{DeviceTrait, StreamTrait};
+use ringbuf::{
+    traits::{Producer, Split},
+    HeapCons, HeapRb,
+};
 
 /// Stream de entrada que se mantiene vivo.
 pub struct AudioInputStream {
@@ -47,13 +50,14 @@ pub fn open_named(
     device_name: Option<&str>,
 ) -> Result<(AudioInputStream, HeapCons<f32>), String> {
     let device = match device_name {
-        Some(name) => {
-            host.input_devices()
-                .map_err(|e| e.to_string())?
-                .find(|d| d.name().ok().as_deref() == Some(name))
-                .ok_or_else(|| format!("dispositivo de entrada no encontrado: {name}"))?
-        }
-        None => host.default_input_device().ok_or("sin dispositivo de entrada")?,
+        Some(name) => host
+            .input_devices()
+            .map_err(|e| e.to_string())?
+            .find(|d| d.name().ok().as_deref() == Some(name))
+            .ok_or_else(|| format!("dispositivo de entrada no encontrado: {name}"))?,
+        None => host
+            .default_input_device()
+            .ok_or("sin dispositivo de entrada")?,
     };
     let resolved_name = device.name().unwrap_or_else(|_| "default".into());
     let config = device.default_input_config().map_err(|e| e.to_string())?;
@@ -63,14 +67,24 @@ pub fn open_named(
     // suenan a otra velocidad/tono. Override: LANZADERA_RATE.
     let sample_rate = {
         let default_rate = config.sample_rate().0;
-        match std::env::var("LANZADERA_RATE").ok().and_then(|v| v.parse::<u32>().ok()) {
+        match std::env::var("LANZADERA_RATE")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
             Some(r) if (8000..=384000).contains(&r) => r,
             _ => {
-                let has48 = device.supported_input_configs().ok()
-                    .map(|mut it| it.any(|c| c.min_sample_rate().0 <= 48000 && 48000 <= c.max_sample_rate().0))
+                let has48 = device
+                    .supported_input_configs()
+                    .ok()
+                    .map(|mut it| {
+                        it.any(|c| c.min_sample_rate().0 <= 48000 && 48000 <= c.max_sample_rate().0)
+                    })
                     .unwrap_or(false);
                 if has48 && default_rate != 48000 {
-                    println!("[lanzadera] entrada: usando 48000 Hz (tasa del grafo) en vez de {} Hz", default_rate);
+                    println!(
+                        "[lanzadera] entrada: usando 48000 Hz (tasa del grafo) en vez de {} Hz",
+                        default_rate
+                    );
                     48000
                 } else {
                     default_rate

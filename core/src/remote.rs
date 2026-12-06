@@ -11,10 +11,18 @@ use serde::{Deserialize, Serialize};
 pub const REMOTE_SLOTS_PER_PAGE: usize = 8;
 pub const MACRO_MAPPINGS_PER_SLOT: usize = 8;
 
-fn def_half() -> f32 { 0.5 }
-fn def_zero() -> f32 { 0.0 }
-fn def_one() -> f32 { 1.0 }
-fn def_true() -> bool { true }
+fn def_half() -> f32 {
+    0.5
+}
+fn def_zero() -> f32 {
+    0.0
+}
+fn def_one() -> f32 {
+    1.0
+}
+fn def_true() -> bool {
+    true
+}
 
 fn default_slots() -> [MacroSlot; REMOTE_SLOTS_PER_PAGE] {
     std::array::from_fn(|i| MacroSlot {
@@ -71,7 +79,13 @@ pub struct MacroMapping {
 
 impl MacroMapping {
     pub fn new(target: ParamTarget) -> Self {
-        Self { target, min: 0.0, max: 1.0, curve: MappingCurve::Linear, enabled: true }
+        Self {
+            target,
+            min: 0.0,
+            max: 1.0,
+            curve: MappingCurve::Linear,
+            enabled: true,
+        }
     }
 
     pub fn map_value(&self, macro_value: f32) -> f32 {
@@ -122,7 +136,11 @@ impl MacroSlot {
     }
 
     pub fn add_or_update_mapping(&mut self, mapping: MacroMapping) -> bool {
-        if let Some(existing) = self.mappings.iter_mut().find(|m| m.target == mapping.target) {
+        if let Some(existing) = self
+            .mappings
+            .iter_mut()
+            .find(|m| m.target == mapping.target)
+        {
             *existing = mapping;
             return true;
         }
@@ -165,7 +183,11 @@ impl Default for RemoteControlPage {
 
 impl RemoteControlPage {
     pub fn new(id: u64, name: impl Into<String>) -> Self {
-        Self { id, name: name.into(), ..Self::default() }
+        Self {
+            id,
+            name: name.into(),
+            ..Self::default()
+        }
     }
 }
 
@@ -198,7 +220,8 @@ impl DeviceRemoteContainer {
 
     pub fn ensure_page(&mut self, first_page_id: u64) {
         if self.pages.is_empty() {
-            self.pages.push(RemoteControlPage::new(first_page_id, "Page 1"));
+            self.pages
+                .push(RemoteControlPage::new(first_page_id, "Page 1"));
             self.active_page = 0;
         }
         if self.active_page >= self.pages.len() {
@@ -229,12 +252,20 @@ pub struct DeviceRemoteControls {
 impl DeviceRemoteControls {
     pub fn alloc_id(&mut self) -> u64 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        if self.containers.iter().any(|c| c.pages.iter().any(|p| p.id == self.next_id)) {
+        if self
+            .containers
+            .iter()
+            .any(|c| c.pages.iter().any(|p| p.id == self.next_id))
+        {
             // extremely unlikely; linear probe
             let mut id = self.next_id;
             loop {
                 id = id.wrapping_add(1).max(1);
-                if !self.containers.iter().any(|c| c.pages.iter().any(|p| p.id == id)) {
+                if !self
+                    .containers
+                    .iter()
+                    .any(|c| c.pages.iter().any(|p| p.id == id))
+                {
                     self.next_id = id;
                     break;
                 }
@@ -245,12 +276,17 @@ impl DeviceRemoteControls {
 
     pub fn ensure_container(&mut self, device: DeviceRef) {
         if let Some(idx) = self.containers.iter().position(|c| c.device == device) {
-            let pid = if self.containers[idx].pages.is_empty() { self.alloc_id() } else { self.containers[idx].pages[0].id };
+            let pid = if self.containers[idx].pages.is_empty() {
+                self.alloc_id()
+            } else {
+                self.containers[idx].pages[0].id
+            };
             self.containers[idx].ensure_page(pid);
             return;
         }
         let pid = self.alloc_id();
-        self.containers.push(DeviceRemoteContainer::new(device, pid));
+        self.containers
+            .push(DeviceRemoteContainer::new(device, pid));
         if self.active_device.is_none() {
             self.active_device = Some(device);
         }
@@ -311,7 +347,9 @@ pub struct RemoteParamUpdate {
 pub fn macro_param_updates(track: usize, slot: &MacroSlot) -> Vec<RemoteParamUpdate> {
     let mut out = Vec::new();
     for m in &slot.mappings {
-        if !m.enabled { continue; }
+        if !m.enabled {
+            continue;
+        }
         out.push(RemoteParamUpdate {
             track,
             device: m.target.device,
@@ -329,15 +367,37 @@ mod tests {
     #[test]
     fn remote_cmd_serde_roundtrip() {
         let cmds = vec![
-            RemoteCmd::SetMacroValue { track: 1, device: DeviceRef::Instrument, page: 0, slot: 2, value: 0.75 },
-            RemoteCmd::AddPage { track: 0, device: DeviceRef::Fx { slot_uid: 42 } },
+            RemoteCmd::SetMacroValue {
+                track: 1,
+                device: DeviceRef::Instrument,
+                page: 0,
+                slot: 2,
+                value: 0.75,
+            },
+            RemoteCmd::AddPage {
+                track: 0,
+                device: DeviceRef::Fx { slot_uid: 42 },
+            },
             RemoteCmd::SetMidiBinding {
-                track: 0, device: DeviceRef::NoteFx { slot_uid: 7 }, page: 0, slot: 1,
-                binding: Some(MidiLearnBinding { channel: Some(1), cc: 74 }),
+                track: 0,
+                device: DeviceRef::NoteFx { slot_uid: 7 },
+                page: 0,
+                slot: 1,
+                binding: Some(MidiLearnBinding {
+                    channel: Some(1),
+                    cc: 74,
+                }),
             },
             RemoteCmd::AddOrUpdateMapping {
-                track: 0, device: DeviceRef::Instrument, page: 0, slot: 0,
-                mapping: MacroMapping::new(ParamTarget { device: DeviceRef::Instrument, param_id: "99".into(), slot: 0 }),
+                track: 0,
+                device: DeviceRef::Instrument,
+                page: 0,
+                slot: 0,
+                mapping: MacroMapping::new(ParamTarget {
+                    device: DeviceRef::Instrument,
+                    param_id: "99".into(),
+                    slot: 0,
+                }),
             },
         ];
         for cmd in cmds {
@@ -350,8 +410,15 @@ mod tests {
     #[test]
     fn mapping_linear_min_max() {
         let m = MacroMapping {
-            target: ParamTarget { device: DeviceRef::Instrument, param_id: "cutoff".into(), slot: 0 },
-            min: 0.2, max: 0.8, curve: MappingCurve::Linear, enabled: true,
+            target: ParamTarget {
+                device: DeviceRef::Instrument,
+                param_id: "cutoff".into(),
+                slot: 0,
+            },
+            min: 0.2,
+            max: 0.8,
+            curve: MappingCurve::Linear,
+            enabled: true,
         };
         assert!((m.map_value(0.0) - 0.2).abs() < 1e-6);
         assert!((m.map_value(1.0) - 0.8).abs() < 1e-6);
@@ -363,12 +430,16 @@ mod tests {
         let mut slot = MacroSlot::default();
         for i in 0..MACRO_MAPPINGS_PER_SLOT {
             let ok = slot.add_or_update_mapping(MacroMapping::new(ParamTarget {
-                device: DeviceRef::Instrument, param_id: format!("p{i}"), slot: 0
+                device: DeviceRef::Instrument,
+                param_id: format!("p{i}"),
+                slot: 0,
             }));
             assert!(ok);
         }
         let ok = slot.add_or_update_mapping(MacroMapping::new(ParamTarget {
-            device: DeviceRef::Instrument, param_id: "extra".into(), slot: 0
+            device: DeviceRef::Instrument,
+            param_id: "extra".into(),
+            slot: 0,
         }));
         assert!(!ok);
         assert_eq!(slot.mappings.len(), MACRO_MAPPINGS_PER_SLOT);
@@ -383,8 +454,12 @@ mod tests {
         rc.sync_devices(true, &[10, 20], &[30]);
         let inst = rc.container_ref(DeviceRef::Instrument).unwrap();
         assert_eq!(inst.pages[0].name, "Custom");
-        assert!(rc.container_ref(DeviceRef::NoteFx { slot_uid: 10 }).is_some());
-        assert!(rc.container_ref(DeviceRef::NoteFx { slot_uid: 20 }).is_some());
+        assert!(rc
+            .container_ref(DeviceRef::NoteFx { slot_uid: 10 })
+            .is_some());
+        assert!(rc
+            .container_ref(DeviceRef::NoteFx { slot_uid: 20 })
+            .is_some());
         assert!(rc.container_ref(DeviceRef::Fx { slot_uid: 30 }).is_some());
     }
 }
@@ -392,15 +467,69 @@ mod tests {
 /// Comandos estructurales de remote controls (no RT/u32). Se aplican en el hilo de UI/control.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum RemoteCmd {
-    SetMacroValue { track: usize, device: DeviceRef, page: usize, slot: usize, value: f32 },
-    AddPage { track: usize, device: DeviceRef },
-    RemovePage { track: usize, device: DeviceRef, page: usize },
-    RenamePage { track: usize, device: DeviceRef, page: usize, name: String },
-    SetMacroName { track: usize, device: DeviceRef, page: usize, slot: usize, name: String },
-    AddOrUpdateMapping { track: usize, device: DeviceRef, page: usize, slot: usize, mapping: MacroMapping },
-    RemoveMapping { track: usize, device: DeviceRef, page: usize, slot: usize, target: ParamTarget },
-    ClearMappings { track: usize, device: DeviceRef, page: usize, slot: usize },
-    SetMidiBinding { track: usize, device: DeviceRef, page: usize, slot: usize, binding: Option<MidiLearnBinding> },
-    SetActiveDevice { track: usize, device: DeviceRef },
-    SetActivePage { track: usize, device: DeviceRef, page: usize },
+    SetMacroValue {
+        track: usize,
+        device: DeviceRef,
+        page: usize,
+        slot: usize,
+        value: f32,
+    },
+    AddPage {
+        track: usize,
+        device: DeviceRef,
+    },
+    RemovePage {
+        track: usize,
+        device: DeviceRef,
+        page: usize,
+    },
+    RenamePage {
+        track: usize,
+        device: DeviceRef,
+        page: usize,
+        name: String,
+    },
+    SetMacroName {
+        track: usize,
+        device: DeviceRef,
+        page: usize,
+        slot: usize,
+        name: String,
+    },
+    AddOrUpdateMapping {
+        track: usize,
+        device: DeviceRef,
+        page: usize,
+        slot: usize,
+        mapping: MacroMapping,
+    },
+    RemoveMapping {
+        track: usize,
+        device: DeviceRef,
+        page: usize,
+        slot: usize,
+        target: ParamTarget,
+    },
+    ClearMappings {
+        track: usize,
+        device: DeviceRef,
+        page: usize,
+        slot: usize,
+    },
+    SetMidiBinding {
+        track: usize,
+        device: DeviceRef,
+        page: usize,
+        slot: usize,
+        binding: Option<MidiLearnBinding>,
+    },
+    SetActiveDevice {
+        track: usize,
+        device: DeviceRef,
+    },
+    SetActivePage {
+        track: usize,
+        device: DeviceRef,
+        page: usize,
+    },
 }

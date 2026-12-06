@@ -2,15 +2,15 @@
 // Copyright (C) 2026 David Lanas
 //! Almacén de muestras del motor de drums.
 
+use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::cell::UnsafeCell;
 
 use caja_core::kit::NUM_PADS;
 use caja_core::library::MAX_BANK;
 
-use crate::caja_drums::sample::Sample;
 use crate::caja_drums::loader::RequestQueue;
+use crate::caja_drums::sample::Sample;
 
 const TOTAL_SLOTS: usize = NUM_PADS * MAX_BANK;
 
@@ -46,7 +46,9 @@ impl CajaStore {
         }
     }
 
-    pub fn slot(pad: usize, idx: usize) -> usize { pad * MAX_BANK + idx }
+    pub fn slot(pad: usize, idx: usize) -> usize {
+        pad * MAX_BANK + idx
+    }
 
     /// Lee la muestra en la ranura (audio thread).
     pub fn load_sample(&self, pad: usize, idx: usize) -> Option<Arc<Sample>> {
@@ -60,7 +62,9 @@ impl CajaStore {
         let slot = Self::slot(pad, idx);
         let new = Arc::new(Some(s));
         // SAFETY: el loader es el único escritor; el audio solo lee.
-        unsafe { *self.slots[slot].get() = new; }
+        unsafe {
+            *self.slots[slot].get() = new;
+        }
         self.bank_len[pad].fetch_max((idx + 1) as u64, Ordering::Relaxed);
     }
 

@@ -22,7 +22,14 @@ pub struct RecNote {
 }
 
 impl RecNote {
-    pub const EMPTY: Self = RecNote { track: 0, scene: 0, note: 0, vel: 0, tick: 0, dur: 0 };
+    pub const EMPTY: Self = RecNote {
+        track: 0,
+        scene: 0,
+        note: 0,
+        vel: 0,
+        tick: 0,
+        dur: 0,
+    };
 }
 
 /// Un productor (audio) y un consumidor (UI). Sin alloc en push/pop.
@@ -49,9 +56,13 @@ impl RecRing {
     /// Hilo de audio. false si está lleno (se descarta la nota, nunca bloquea).
     pub fn push(&self, n: RecNote) -> bool {
         let h = self.head.load(Ordering::Relaxed);
-        if h.wrapping_sub(self.tail.load(Ordering::Acquire)) >= CAP { return false; }
+        if h.wrapping_sub(self.tail.load(Ordering::Acquire)) >= CAP {
+            return false;
+        }
         // SAFETY: este hueco es del productor hasta que avance head.
-        unsafe { *self.buf[h % CAP].get() = n; }
+        unsafe {
+            *self.buf[h % CAP].get() = n;
+        }
         self.head.store(h.wrapping_add(1), Ordering::Release);
         true
     }
@@ -59,7 +70,9 @@ impl RecRing {
     /// Hilo de UI.
     pub fn pop(&self) -> Option<RecNote> {
         let t = self.tail.load(Ordering::Relaxed);
-        if t == self.head.load(Ordering::Acquire) { return None; }
+        if t == self.head.load(Ordering::Acquire) {
+            return None;
+        }
         // SAFETY: este hueco es del consumidor hasta que avance tail.
         let n = unsafe { *self.buf[t % CAP].get() };
         self.tail.store(t.wrapping_add(1), Ordering::Release);

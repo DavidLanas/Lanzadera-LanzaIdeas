@@ -7,16 +7,16 @@
 //! renderiza audio sample-accurate en el mismo callback que clips/CLAP.
 
 pub mod engine;
-pub mod state;
-pub mod sample;
-pub mod store;
-pub mod scheduler;
 pub mod loader;
+pub mod sample;
+pub mod scheduler;
+pub mod state;
+pub mod store;
 
 pub use engine::CajaEngine;
-pub use sample::Sample;
-pub use store::CajaStore;
-pub use scheduler::{CajaScheduler, CajaSchedulerShared};
 pub use loader::CajaLoader;
+pub use sample::Sample;
+pub use scheduler::{CajaScheduler, CajaSchedulerShared};
 pub use state::default_kit_state;
+pub use store::CajaStore;
 pub mod library_state;

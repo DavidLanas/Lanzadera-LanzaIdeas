@@ -57,10 +57,14 @@ impl SessionState {
             } else {
                 next_track_id = next_track_id.max(tr.id.saturating_add(1));
             }
-            if tr.height < 0.0 { tr.height = 0.0; }
+            if tr.height < 0.0 {
+                tr.height = 0.0;
+            }
         }
         self.next_track_id = next_track_id;
-        if self.arrangement.next_id == 0 { self.arrangement.next_id = 1; }
+        if self.arrangement.next_id == 0 {
+            self.arrangement.next_id = 1;
+        }
         self.arrangement.normalize();
         self.format_version = FORMAT_VERSION;
         self.sync_remote_controls();
@@ -102,7 +106,9 @@ mod tests {
         let mut v = default_json_value();
         if let Some(tracks) = v["tracks"].as_array_mut() {
             for tr in tracks {
-                if let Some(obj) = tr.as_object_mut() { obj.remove("modulation"); }
+                if let Some(obj) = tr.as_object_mut() {
+                    obj.remove("modulation");
+                }
             }
         }
         let s = SessionState::from_json(&v.to_string()).unwrap();
@@ -117,8 +123,20 @@ mod tests {
         if let Some(c) = st.tracks[0].clips[0].as_mut() {
             c.probability = 0.5;
             c.midi_notes.push(crate::MidiNote {
-                tick_start: 0, tick_dur: 120, note: 60, vel: 100, channel: 0, occurrence: 0, probability: 0.8, muted: false,
-                release_vel: 64, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0,
+                tick_start: 0,
+                tick_dur: 120,
+                note: 60,
+                vel: 100,
+                channel: 0,
+                occurrence: 0,
+                probability: 0.8,
+                muted: false,
+                release_vel: 64,
+                gain: 1.0,
+                pan: 0.0,
+                pitch_cents: 0.0,
+                timbre: 0.0,
+                pressure: 0.0,
             });
         }
         let j = st.to_json();
@@ -132,7 +150,12 @@ mod tests {
     fn proyectos_antiguos_obtienen_retorno_por_defecto() {
         let mut v = default_json_value();
         let obj = v.as_object_mut().unwrap();
-        for key in ["fx_return_mode", "fx_return_level", "fx_return_time", "fx_return_tone"] {
+        for key in [
+            "fx_return_mode",
+            "fx_return_level",
+            "fx_return_time",
+            "fx_return_tone",
+        ] {
             obj.remove(key);
         }
         v["format_version"] = serde_json::json!(2);
@@ -146,13 +169,22 @@ mod tests {
     fn migra_v3_a_v4_arranger_vacio_y_ids_estables() {
         let mut v = default_json_value();
         v["format_version"] = serde_json::json!(3);
-        if let Some(obj) = v.as_object_mut() { obj.remove("arrangement"); obj.remove("next_track_id"); }
+        if let Some(obj) = v.as_object_mut() {
+            obj.remove("arrangement");
+            obj.remove("next_track_id");
+        }
         if let Some(tracks) = v["tracks"].as_array_mut() {
             for tr in tracks {
                 if let Some(o) = tr.as_object_mut() {
-                    o.remove("id"); o.remove("height"); o.remove("folded"); o.remove("group_id");
-                    o.remove("source_mode"); o.remove("automation"); o.remove("record");
-                    o.remove("latency_offset_samples"); o.remove("output");
+                    o.remove("id");
+                    o.remove("height");
+                    o.remove("folded");
+                    o.remove("group_id");
+                    o.remove("source_mode");
+                    o.remove("automation");
+                    o.remove("record");
+                    o.remove("latency_offset_samples");
+                    o.remove("output");
                 }
             }
         }

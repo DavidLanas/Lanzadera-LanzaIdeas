@@ -2,46 +2,102 @@
 // Copyright (C) 2026 David Lanas
 //! Widgets custom estilo consola Vibez: knob con arco, fader vertical con
 //! meter LED al lado. Todo con Painter (canvas), sin imágenes.
-use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Rounding, Sense, Stroke};
 use crate::theme::T;
+use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Rounding, Sense, Stroke};
 
 /// Knob de arrastre vertical. Doble click → valor por defecto.
 /// Shift = ajuste fino (encoder fino).
-pub fn knob(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32, label: &str) -> bool {
+pub fn knob(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    label: &str,
+) -> bool {
     knob_with_effective(ui, value, min, max, default, label, None)
 }
 
 /// Knob compacto para la barra superior: misma interacción, menos alto.
-pub fn knob_compact(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32, label: &str) -> bool {
-    knob_impl(ui, value, min, max, default, label, None, vec2(44.0, 38.0), 10.0)
+pub fn knob_compact(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    label: &str,
+) -> bool {
+    knob_impl(
+        ui,
+        value,
+        min,
+        max,
+        default,
+        label,
+        None,
+        vec2(44.0, 38.0),
+        10.0,
+    )
 }
 
 /// Igual que `knob`, pero marca con un punto dorado la posición *efectiva*
 /// (base + modulación) cuando el control está siendo modulado.
 pub fn knob_with_effective(
-    ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32, label: &str,
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    label: &str,
     effective: Option<f32>,
 ) -> bool {
-    knob_impl(ui, value, min, max, default, label, effective, vec2(40.0, 50.0), 13.0)
+    knob_impl(
+        ui,
+        value,
+        min,
+        max,
+        default,
+        label,
+        effective,
+        vec2(40.0, 50.0),
+        13.0,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn knob_impl(
-    ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, default: f32, label: &str,
-    effective: Option<f32>, size: egui::Vec2, r: f32,
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    label: &str,
+    effective: Option<f32>,
+    size: egui::Vec2,
+    r: f32,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let mut changed = false;
     if resp.dragged() {
-        let fine = if ui.input(|i| i.modifiers.shift) { 0.15 } else { 1.0 };
+        let fine = if ui.input(|i| i.modifiers.shift) {
+            0.15
+        } else {
+            1.0
+        };
         *value = (*value - resp.drag_delta().y * (max - min) / 150.0 * fine).clamp(min, max);
         changed = true;
     }
-    if resp.double_clicked() { *value = default; changed = true; }
-    let hint = format!("{label}: arrastrar para ajustar · doble clic = valor por defecto · Shift = ajuste fino");
+    if resp.double_clicked() {
+        *value = default;
+        changed = true;
+    }
+    let hint = format!(
+        "{label}: arrastrar para ajustar · doble clic = valor por defecto · Shift = ajuste fino"
+    );
     resp.clone().on_hover_text(hint.clone());
     if resp.hovered() {
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), hint));
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), hint));
     }
 
     let c = rect.center() - vec2(0.0, size.y * 0.12);
@@ -57,7 +113,10 @@ fn knob_impl(
     }
     p.add(egui::Shape::line(pts, Stroke::new(2.5, T.knob_arc)));
     let ang = (-225.0 + 270.0 * t).to_radians();
-    p.line_segment([c, c + vec2(ang.cos(), ang.sin()) * (r - 4.0)], Stroke::new(2.0, Color32::WHITE));
+    p.line_segment(
+        [c, c + vec2(ang.cos(), ang.sin()) * (r - 4.0)],
+        Stroke::new(2.0, Color32::WHITE),
+    );
     if let Some(eff) = effective.filter(|v| v.is_finite()) {
         if (eff - *value).abs() > 0.005 {
             let te = ((eff - min) / (max - min)).clamp(0.0, 1.0);
@@ -65,7 +124,13 @@ fn knob_impl(
             p.circle_filled(c + vec2(ae.cos(), ae.sin()) * (r + 2.0), 3.0, T.accent_gold);
         }
     }
-    p.text(rect.center_bottom(), Align2::CENTER_BOTTOM, label, FontId::proportional(9.0), T.text_dim);
+    p.text(
+        rect.center_bottom(),
+        Align2::CENTER_BOTTOM,
+        label,
+        FontId::proportional(9.0),
+        T.text_dim,
+    );
     changed
 }
 
@@ -78,7 +143,11 @@ pub fn fader(ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32) -> boo
 /// Igual que `fader`, pero dibuja una línea dorada en el nivel efectivo
 /// (base + modulación) cuando el control está siendo modulado.
 pub fn fader_with_effective(
-    ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32, effective: Option<f32>,
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    height: f32,
+    level: f32,
+    effective: Option<f32>,
 ) -> bool {
     fader_impl(ui, value, height, level, effective, 34.0, 24.0, 6.0, false)
 }
@@ -87,8 +156,12 @@ pub fn fader_with_effective(
 /// graduaciones en dB (escala de -60 a 0); en vista estrecha mide 6 px como
 /// el fader clásico.
 pub fn fader_mixer(
-    ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32,
-    effective: Option<f32>, wide: bool,
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    height: f32,
+    level: f32,
+    effective: Option<f32>,
+    wide: bool,
 ) -> bool {
     if wide {
         fader_impl(ui, value, height, level, effective, 60.0, 22.0, 14.0, true)
@@ -99,13 +172,24 @@ pub fn fader_mixer(
 
 #[allow(clippy::too_many_arguments)]
 fn fader_impl(
-    ui: &mut egui::Ui, value: &mut f32, height: f32, level: f32, effective: Option<f32>,
-    width: f32, meter_x: f32, meter_w: f32, db_scale: bool,
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    height: f32,
+    level: f32,
+    effective: Option<f32>,
+    width: f32,
+    meter_x: f32,
+    meter_w: f32,
+    db_scale: bool,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
     let mut changed = false;
     if resp.dragged() {
-        let fine = if ui.input(|i| i.modifiers.shift) { 0.15 } else { 1.0 };
+        let fine = if ui.input(|i| i.modifiers.shift) {
+            0.15
+        } else {
+            1.0
+        };
         *value = (*value - resp.drag_delta().y / height * fine).clamp(0.0, 1.0);
         changed = true;
     }
@@ -118,7 +202,8 @@ fn fader_impl(
     let hint = "Fader: arrastrar o clic para ajustar · Shift = ajuste fino · doble clic en knobs = valor por defecto".to_string();
     resp.clone().on_hover_text(hint.clone());
     if resp.hovered() {
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), hint));
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), hint));
     }
     let track = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(10.0, height));
     let p = ui.painter();
@@ -149,37 +234,68 @@ fn fader_impl(
     if db_scale {
         const MIN_DB: f32 = -60.0;
         let pos_db = |db: f32| m.bottom() - (db - MIN_DB) / -MIN_DB * denom;
-        let db = if level <= 0.00001 { MIN_DB } else { (20.0 * level.max(1e-6).log10()).clamp(MIN_DB, 0.0) };
+        let db = if level <= 0.00001 {
+            MIN_DB
+        } else {
+            (20.0 * level.max(1e-6).log10()).clamp(MIN_DB, 0.0)
+        };
         let fill_top = pos_db(db).clamp(m.top(), m.bottom());
         let green_top = pos_db(-12.0);
         let yellow_top = pos_db(-3.0);
         if fill_top < m.bottom() {
             let g = Rect::from_min_max(pos2(m.left(), green_top.max(fill_top)), m.max);
-            if g.height() > 0.5 { p.rect_filled(g, Rounding::same(2.0), T.meter_low); }
+            if g.height() > 0.5 {
+                p.rect_filled(g, Rounding::same(2.0), T.meter_low);
+            }
         }
         if fill_top < yellow_top {
             let y0 = yellow_top.max(fill_top);
             let yr = Rect::from_min_max(pos2(m.left(), y0), pos2(m.right(), green_top));
-            if yr.height() > 0.5 { p.rect_filled(yr, Rounding::same(2.0), T.meter_mid); }
+            if yr.height() > 0.5 {
+                p.rect_filled(yr, Rounding::same(2.0), T.meter_mid);
+            }
         }
         if fill_top < pos_db(0.0) {
             let hr = Rect::from_min_max(pos2(m.left(), fill_top), pos2(m.right(), yellow_top));
-            if hr.height() > 0.5 { p.rect_filled(hr, Rounding::same(2.0), T.meter_high); }
+            if hr.height() > 0.5 {
+                p.rect_filled(hr, Rounding::same(2.0), T.meter_high);
+            }
         }
         for tick in [0.0f32, -12.0, -24.0, -36.0, -48.0, -60.0] {
             let ty = pos_db(tick).clamp(m.top() + 1.0, m.bottom() - 1.0);
-            p.line_segment([pos2(m.left(), ty), pos2(m.right(), ty)],
-                Stroke::new(0.8, Color32::from_rgba_unmultiplied(0, 0, 0, 120)));
-            let label = if tick == 0.0 { "0".to_string() } else { format!("{}", tick as i32) };
-            p.text(pos2(m.right() + 2.0, ty), Align2::LEFT_CENTER, label,
-                FontId::proportional(7.5), T.text_dim);
+            p.line_segment(
+                [pos2(m.left(), ty), pos2(m.right(), ty)],
+                Stroke::new(0.8, Color32::from_rgba_unmultiplied(0, 0, 0, 120)),
+            );
+            let label = if tick == 0.0 {
+                "0".to_string()
+            } else {
+                format!("{}", tick as i32)
+            };
+            p.text(
+                pos2(m.right() + 2.0, ty),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(7.5),
+                T.text_dim,
+            );
         }
     } else {
         let lv = level.clamp(0.0, 1.0).sqrt();
         let mh = lv * height;
-        let col = if lv > 0.85 { T.meter_high } else if lv > 0.55 { T.meter_mid } else { T.meter_low };
+        let col = if lv > 0.85 {
+            T.meter_high
+        } else if lv > 0.55 {
+            T.meter_mid
+        } else {
+            T.meter_low
+        };
         if mh > 0.5 {
-            p.rect_filled(Rect::from_min_max(pos2(m.min.x, m.bottom() - mh), m.max), Rounding::same(2.0), col);
+            p.rect_filled(
+                Rect::from_min_max(pos2(m.min.x, m.bottom() - mh), m.max),
+                Rounding::same(2.0),
+                col,
+            );
         }
     }
     changed

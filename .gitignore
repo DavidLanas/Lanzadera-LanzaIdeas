@@ -3,6 +3,10 @@
 /target
 Cargo.lock.bak
 
+# Python / scripts
+__pycache__/
+*.pyc
+
 # Backups de parches
 *.bak
 

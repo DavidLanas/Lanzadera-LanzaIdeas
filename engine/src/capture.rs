@@ -17,7 +17,12 @@ pub struct CaptureEvent {
     pub kind: u8,
 }
 
-pub const CAPTURE_EMPTY: CaptureEvent = CaptureEvent { track: 0, scene: 0, at_tick: 0, kind: 0 };
+pub const CAPTURE_EMPTY: CaptureEvent = CaptureEvent {
+    track: 0,
+    scene: 0,
+    at_tick: 0,
+    kind: 0,
+};
 
 pub struct CaptureRing {
     buf: [UnsafeCell<CaptureEvent>; CAP],
@@ -29,17 +34,29 @@ unsafe impl Sync for CaptureRing {}
 unsafe impl Send for CaptureRing {}
 
 impl CaptureRing {
-    pub fn new() -> Self { CaptureRing { buf: std::array::from_fn(|_| UnsafeCell::new(CAPTURE_EMPTY)), head: AtomicUsize::new(0), tail: AtomicUsize::new(0) } }
+    pub fn new() -> Self {
+        CaptureRing {
+            buf: std::array::from_fn(|_| UnsafeCell::new(CAPTURE_EMPTY)),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
+    }
     pub fn push(&self, ev: CaptureEvent) -> bool {
         let h = self.head.load(Ordering::Relaxed);
-        if h.wrapping_sub(self.tail.load(Ordering::Acquire)) >= CAP { return false; }
-        unsafe { *self.buf[h % CAP].get() = ev; }
+        if h.wrapping_sub(self.tail.load(Ordering::Acquire)) >= CAP {
+            return false;
+        }
+        unsafe {
+            *self.buf[h % CAP].get() = ev;
+        }
         self.head.store(h.wrapping_add(1), Ordering::Release);
         true
     }
     pub fn pop(&self) -> Option<CaptureEvent> {
         let t = self.tail.load(Ordering::Relaxed);
-        if t == self.head.load(Ordering::Acquire) { return None; }
+        if t == self.head.load(Ordering::Acquire) {
+            return None;
+        }
         let ev = unsafe { *self.buf[t % CAP].get() };
         self.tail.store(t.wrapping_add(1), Ordering::Release);
         Some(ev)

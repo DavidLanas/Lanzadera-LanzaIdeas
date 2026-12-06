@@ -6,8 +6,8 @@
 //! columna de pixeles + playhead) es el habitual en cualquier DAW; no se
 //! incorpora codigo de terceros. Los picos ya los calcula el loader
 //! (SampleData::peaks), asi que dibujar no decodifica audio ni asigna memoria.
-use egui::{pos2, vec2, Color32, Rect, Rounding, Sense, Stroke};
 use crate::theme::T;
+use egui::{pos2, vec2, Color32, Rect, Rounding, Sense, Stroke};
 
 /// Colores del dibujo. `wave` se puede tenir con el color del clip.
 pub struct WaveStyle {
@@ -52,15 +52,23 @@ pub fn paint(p: &egui::Painter, rect: Rect, peaks: &[f32], head: Option<f32>, st
         let i1 = (((c + 1) * n / cols).max(i0 + 1)).min(n);
         let mut pk = 0.0f32;
         for i in i0..i1 {
-            if peaks[i] > pk { pk = peaks[i]; }
+            if peaks[i] > pk {
+                pk = peaks[i];
+            }
         }
         let h = (pk.clamp(0.0, 1.0).sqrt() * half).max(0.5);
         let x = rect.left() + (c as f32 + 0.5) * w / cols as f32;
-        p.line_segment([pos2(x, mid - h), pos2(x, mid + h)], Stroke::new(1.0, st.wave));
+        p.line_segment(
+            [pos2(x, mid - h), pos2(x, mid + h)],
+            Stroke::new(1.0, st.wave),
+        );
     }
     if let Some(f) = head {
         let x = rect.left() + f.clamp(0.0, 1.0) * w;
-        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5, st.head));
+        p.line_segment(
+            [pos2(x, rect.top()), pos2(x, rect.bottom())],
+            Stroke::new(1.5, st.head),
+        );
     }
 }
 
@@ -93,7 +101,9 @@ pub fn overview_from_samples(data: &[f32], channels: usize, buckets: usize) -> V
     let ch = channels.max(1);
     let frames = data.len() / ch;
     let mut out = vec![0.0f32; buckets.max(1)];
-    if frames == 0 { return out; }
+    if frames == 0 {
+        return out;
+    }
     for b in 0..out.len() {
         let a = b * frames / out.len();
         let e = (((b + 1) * frames / out.len()).max(a + 1)).min(frames);
@@ -101,7 +111,9 @@ pub fn overview_from_samples(data: &[f32], channels: usize, buckets: usize) -> V
         for f in a..e {
             for c in 0..ch {
                 let v = data[f * ch + c].abs();
-                if v > m { m = v; }
+                if v > m {
+                    m = v;
+                }
             }
         }
         out[b] = m;
@@ -111,10 +123,16 @@ pub fn overview_from_samples(data: &[f32], channels: usize, buckets: usize) -> V
 
 /// Envolvente de un clip MIDI: velocidad maxima de las notas que caen en cada
 /// bucket del loop. Permite dibujar el clip aunque no tenga audio.
-pub fn overview_from_notes(notes: &[lanzadera_core::MidiNote], loop_ticks: u32, buckets: usize) -> Vec<f32> {
+pub fn overview_from_notes(
+    notes: &[lanzadera_core::MidiNote],
+    loop_ticks: u32,
+    buckets: usize,
+) -> Vec<f32> {
     let n = buckets.max(1);
     let mut out = vec![0.0f32; n];
-    if notes.is_empty() { return out; }
+    if notes.is_empty() {
+        return out;
+    }
     let lt = loop_ticks.max(1) as f32;
     // 1) Ataque: el bucket donde cae el onset recibe la velocidad plena, aunque
     //    la nota sea mas corta que el bucket.
@@ -122,7 +140,9 @@ pub fn overview_from_notes(notes: &[lanzadera_core::MidiNote], loop_ticks: u32, 
         let st = (note.tick_start as f32) % lt;
         let bi = (((st / lt) * n as f32) as usize).min(n - 1);
         let v = note.vel as f32 / 127.0;
-        if v > out[bi] { out[bi] = v; }
+        if v > out[bi] {
+            out[bi] = v;
+        }
     }
     // 2) Cola: caida exponencial dentro de la duracion. Asi cada nota dibuja un
     //    pico con cola (como una onda real) en vez de un bloque plano a tope.
@@ -133,12 +153,20 @@ pub fn overview_from_notes(notes: &[lanzadera_core::MidiNote], loop_ticks: u32, 
             let st = (note.tick_start as f32) % lt;
             let dur = note.tick_dur.max(1) as f32;
             let mut dt = t - st;
-            if dt < 0.0 { dt += lt; }
-            if dt >= dur { continue; }
+            if dt < 0.0 {
+                dt += lt;
+            }
+            if dt >= dur {
+                continue;
+            }
             let a = (note.vel as f32 / 127.0) * (-4.0 * (dt / dur)).exp();
-            if a > v { v = a; }
+            if a > v {
+                v = a;
+            }
         }
-        if v > *slot { *slot = v; }
+        if v > *slot {
+            *slot = v;
+        }
     }
     out
 }

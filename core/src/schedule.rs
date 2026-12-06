@@ -27,13 +27,19 @@ unsafe impl<T: Send> Sync for TripleBuffer<T> {}
 unsafe impl<T: Send> Send for TripleBuffer<T> {}
 
 impl<T: Default> Default for TripleBuffer<T> {
-    fn default() -> Self { TripleBuffer::new(T::default) }
+    fn default() -> Self {
+        TripleBuffer::new(T::default)
+    }
 }
 
 impl<T> TripleBuffer<T> {
     pub fn new(make: impl Fn() -> T) -> Self {
         TripleBuffer {
-            slots: [UnsafeCell::new(make()), UnsafeCell::new(make()), UnsafeCell::new(make())],
+            slots: [
+                UnsafeCell::new(make()),
+                UnsafeCell::new(make()),
+                UnsafeCell::new(make()),
+            ],
             ready: AtomicUsize::new(1),
             write: Mutex::new(0),
             read: AtomicUsize::new(2),
@@ -70,8 +76,14 @@ mod tests {
     use std::sync::Arc;
 
     #[derive(Clone)]
-    struct Big { a: [u64; 64] }
-    impl Default for Big { fn default() -> Self { Big { a: [0; 64] } } }
+    struct Big {
+        a: [u64; 64],
+    }
+    impl Default for Big {
+        fn default() -> Self {
+            Big { a: [0; 64] }
+        }
+    }
 
     #[test]
     fn publish_then_latest_sees_new_data() {

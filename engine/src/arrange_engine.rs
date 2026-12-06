@@ -50,6 +50,8 @@ pub struct RtClip {
     pub reverse: bool,
     pub fade_in_tick: u64,
     pub fade_out_tick: u64,
+    pub playback_rate: f32,
+    pub warp_markers: Vec<lanzadera_core::arrangement::WarpMarker>,
 }
 
 impl RtClip {
@@ -114,7 +116,11 @@ impl ArrangementRt {
                     RtSource::Empty
                 }
                 Some(ClipSourceKind::GroovePatternSequence { sequence, .. })
-                    if st.tracks.get(track_index).map(lanzadera_core::track::is_groove_track).unwrap_or(false) =>
+                    if st
+                        .tracks
+                        .get(track_index)
+                        .map(lanzadera_core::track::is_groove_track)
+                        .unwrap_or(false) =>
                 {
                     let notes = sequence.to_midi_notes(&st.groove_pattern_bank, 36);
                     RtSource::Midi(Arc::new(notes))
@@ -128,11 +134,13 @@ impl ArrangementRt {
                 .map(|s| s.automation.clone())
                 .unwrap_or_default();
             // GM5: `ClipSource.automation`, `PatternSequenceClip.automation`, `GroovePattern.automation`.
-            if let Some(lanzadera_core::ClipSourceKind::GroovePatternSequence { sequence, .. }) =
-                st.arrangement.source(c.source_id).map(|s| &s.kind)
+            if let Some(lanzadera_core::ClipSourceKind::GroovePatternSequence {
+                sequence, ..
+            }) = st.arrangement.source(c.source_id).map(|s| &s.kind)
             {
                 automation.extend(crate::groove_compile::compile_groove_automation(
-                    sequence, &st.groove_pattern_bank,
+                    sequence,
+                    &st.groove_pattern_bank,
                 ));
             }
 
@@ -152,6 +160,8 @@ impl ArrangementRt {
                 reverse: c.reverse,
                 fade_in_tick: c.fade_in.length_tick,
                 fade_out_tick: c.fade_out.length_tick,
+                playback_rate: c.playback_rate,
+                warp_markers: c.warp_markers.clone(),
             });
         }
         clips.sort_by_key(|c| (c.track_index, c.start_tick, c.id));
@@ -230,7 +240,8 @@ impl ArrangeEngine {
             // Sample-accurate source→output mapping. La duración del clip NO re-escala el audio (sin pitch/rate change).
             // source_sample_rate == stream rate tras loader; `source_frames_per_tick` usa `samples_per_tick` + ratio.
             let source_sr = sample_rate.max(1) as f64;
-            let frames_per_tick = spt * source_sr / stream_sr;
+            let rate = (c.playback_rate as f64).clamp(0.25, 4.0);
+            let frames_per_tick = spt * source_sr / stream_sr * rate;
             let loop_ticks = c.loop_len() as f64;
             let local = tick - start;
             let looped = if loop_ticks > 0.0 {
@@ -238,7 +249,39 @@ impl ArrangeEngine {
             } else {
                 local
             };
-            let phase = (looped + c.content_offset_tick as f64) * frames_per_tick;
+            // Warp markers (piecewise linear): mapea local_tick -> source_tick.
+            let src_local = if !c.warp_markers.is_empty() {
+                let mut ms: Vec<(f64, f64)> = c
+                    .warp_markers
+                    .iter()
+                    .map(|m| (m.local_tick as f64, m.source_tick as f64))
+                    .collect();
+                ms.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                let x = looped;
+                if x <= ms[0].0 {
+                    let (x0, y0) = ms[0];
+                    let dx = (x - x0);
+                    y0 + dx * (c.playback_rate as f64).clamp(0.25, 4.0)
+                } else if x >= ms[ms.len() - 1].0 {
+                    let (x0, y0) = ms[ms.len() - 1];
+                    y0 + (x - x0) * (c.playback_rate as f64).clamp(0.25, 4.0)
+                } else {
+                    let mut y = x * (c.playback_rate as f64).clamp(0.25, 4.0);
+                    for w in ms.windows(2) {
+                        let (x0, y0) = w[0];
+                        let (x1, y1) = w[1];
+                        if x >= x0 && x <= x1 && (x1 - x0).abs() > 0.0001 {
+                            let t = (x - x0) / (x1 - x0);
+                            y = y0 + (y1 - y0) * t;
+                            break;
+                        }
+                    }
+                    y
+                }
+            } else {
+                looped * (c.playback_rate as f64).clamp(0.25, 4.0)
+            };
+            let phase = (src_local + c.content_offset_tick as f64) * (spt * source_sr / stream_sr);
             let loop_frames = if loop_ticks > 0.0 {
                 (loop_ticks * frames_per_tick).max(1.0)
             } else {
@@ -441,7 +484,11 @@ pub fn pass_scene(
             * lanzadera_core::PPQ as f64)
             .round() as u64)
             .max(0);
-        let is_groove = st.tracks.get(track).map(lanzadera_core::track::is_groove_track).unwrap_or(false);
+        let is_groove = st
+            .tracks
+            .get(track)
+            .map(lanzadera_core::track::is_groove_track)
+            .unwrap_or(false);
         let kind = if let Some(mut sequence) = clip.groove_sequence.clone().filter(|_| is_groove) {
             // GM4 ClipLaunch → Arranger: no copiar notas; `PatternId` sigue shared.
             sequence.origin = lanzadera_core::groove::PatternOrigin::FromScene;
@@ -490,6 +537,9 @@ pub fn pass_scene(
                 reverse: false,
                 take: None,
                 linked: k > 0,
+                playback_rate: 1.0,
+                preserve_pitch: true,
+                warp_markers: Vec::new(),
             });
             created.push(id);
         }
@@ -792,6 +842,8 @@ mod automation_tests {
                 reverse: false,
                 fade_in_tick: 0,
                 fade_out_tick: 0,
+                playback_rate: 1.0,
+                warp_markers: Vec::new(),
             }],
             loop_region: None,
             markers: vec![],
@@ -888,7 +940,14 @@ mod gm4_groove_scene_tests {
         let mut st = SessionState::default();
         st.tracks[0].name = "Groove".into();
         let pattern_id = st.groove_pattern_bank.alloc_pattern("Kick");
-        st.groove_pattern_bank.patterns[0].set_cell(0, 0, GrooveCell { vel: 100, ghost: false });
+        st.groove_pattern_bank.patterns[0].set_cell(
+            0,
+            0,
+            GrooveCell {
+                vel: 100,
+                ghost: false,
+            },
+        );
         let mut clip = lanzadera_core::Clip::default();
         clip.loop_bars = 1;
         clip.groove_sequence = Some(PatternSequenceClip {
@@ -912,7 +971,10 @@ mod gm4_groove_scene_tests {
         assert_eq!(c.loop_length_tick, 2 * TICKS_PER_BAR);
         let src = st.arrangement.source(c.source_id).unwrap();
         match &src.kind {
-            ClipSourceKind::GroovePatternSequence { sequence, length_tick } => {
+            ClipSourceKind::GroovePatternSequence {
+                sequence,
+                length_tick,
+            } => {
                 assert_eq!(*length_tick, 2 * TICKS_PER_BAR);
                 assert_eq!(sequence.blocks[0].pattern_id, pattern_id);
                 assert_eq!(sequence.origin, PatternOrigin::FromScene);

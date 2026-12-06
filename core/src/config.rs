@@ -6,8 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 
-fn yes() -> bool { true }
-fn one() -> f32 { 1.0 }
+fn yes() -> bool {
+    true
+}
+fn one() -> f32 {
+    1.0
+}
 
 /// Un controlador MIDI que se reconecta solo al aparecer (enchufarlo o abrir la app).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,12 +70,15 @@ impl Default for Config {
 }
 
 pub fn config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     Some(base.join("lanzadera"))
 }
 
-fn config_file() -> Option<PathBuf> { Some(config_dir()?.join("config.json")) }
+fn config_file() -> Option<PathBuf> {
+    Some(config_dir()?.join("config.json"))
+}
 
 static CFG: OnceLock<RwLock<Config>> = OnceLock::new();
 
@@ -88,10 +95,14 @@ fn load_from_disk() -> Config {
 
 fn save_to_disk(c: &Config) {
     let Some(p) = config_file() else { return };
-    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
     let tmp = p.with_extension("json.tmp");
     if let Ok(s) = serde_json::to_string_pretty(c) {
-        if std::fs::write(&tmp, s).is_ok() { let _ = std::fs::rename(&tmp, &p); }
+        if std::fs::write(&tmp, s).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
     }
 }
 
@@ -103,7 +114,10 @@ pub fn get() -> Config {
 /// Modifica las preferencias y las guarda en disco.
 pub fn update<F: FnOnce(&mut Config)>(f: F) {
     let snapshot = {
-        let mut w = match cell().write() { Ok(w) => w, Err(e) => e.into_inner() };
+        let mut w = match cell().write() {
+            Ok(w) => w,
+            Err(e) => e.into_inner(),
+        };
         f(&mut w);
         w.clone()
     };
@@ -126,7 +140,10 @@ mod tests {
     fn ida_y_vuelta() {
         let mut c = Config::default();
         c.clap_paths.push("/opt/clap".into());
-        c.midi_auto.push(MidiAuto { profile: "generic".into(), port: "Nektar".into() });
+        c.midi_auto.push(MidiAuto {
+            profile: "generic".into(),
+            port: "Nektar".into(),
+        });
         c.ui_scale = 1.25;
         let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(back, c);

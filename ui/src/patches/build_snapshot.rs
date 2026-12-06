@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 David Lanas
+use super::session_snapshot::*;
 use egui::Color32;
+use lanzadera_core::clip::{Clip, ClipState as RealClipState, FollowAction, MidiNote, Quantize};
 use lanzadera_core::session::SessionState;
 use lanzadera_core::track::Track;
-use lanzadera_core::clip::{Clip, ClipState as RealClipState, FollowAction, Quantize, MidiNote};
-use super::session_snapshot::*;
 
 pub fn build_snapshot(state: &SessionState) -> SessionSnapshot {
-    let groove_idx = state.tracks.iter().position(|t| t.name.eq_ignore_ascii_case("Groove"));
-    let tracks: Vec<TrackSnapshot> = state.tracks.iter().enumerate()
+    let groove_idx = state
+        .tracks
+        .iter()
+        .position(|t| t.name.eq_ignore_ascii_case("Groove"));
+    let tracks: Vec<TrackSnapshot> = state
+        .tracks
+        .iter()
+        .enumerate()
         .filter(|(i, _)| Some(*i) != groove_idx)
         .map(|(_, t)| snapshot_track(t))
         .collect();
@@ -16,10 +22,17 @@ pub fn build_snapshot(state: &SessionState) -> SessionSnapshot {
     let transport = snapshot_transport(state);
     let groove = Some(GrooveSnapshotRow {
         name: "Groove".to_string(),
-        armed: groove_idx.and_then(|i| state.tracks.get(i)).map(|t| t.arm).unwrap_or(false),
+        armed: groove_idx
+            .and_then(|i| state.tracks.get(i))
+            .map(|t| t.arm)
+            .unwrap_or(false),
         clips: groove_idx
             .and_then(|i| state.tracks.get(i))
-            .map(|t| (0..scene_count).map(|si| t.clips.get(si).and_then(|c| c.as_ref()).map(snapshot_clip)).collect())
+            .map(|t| {
+                (0..scene_count)
+                    .map(|si| t.clips.get(si).and_then(|c| c.as_ref()).map(snapshot_clip))
+                    .collect()
+            })
             .unwrap_or_else(|| vec![None; scene_count]),
     });
     let scene_names = state.scenes.iter().map(|s| s.name.clone()).collect();
@@ -42,13 +55,23 @@ fn snapshot_track(t: &Track) -> TrackSnapshot {
         muted: t.mute,
         soloed: t.solo,
         meter_level: 0.0,
-        clips: t.clips.iter().map(|opt| opt.as_ref().map(snapshot_clip)).collect(),
+        clips: t
+            .clips
+            .iter()
+            .map(|opt| opt.as_ref().map(snapshot_clip))
+            .collect(),
     }
 }
 
 fn snapshot_clip(c: &Clip) -> ClipSnapshot {
     let is_groove = c.groove_sequence.is_some();
-    let kind_label = if is_groove { "Groove" } else if c.audio_path.is_some() { "Audio" } else { "MIDI" };
+    let kind_label = if is_groove {
+        "Groove"
+    } else if c.audio_path.is_some() {
+        "Audio"
+    } else {
+        "MIDI"
+    };
     ClipSnapshot {
         name: c.name.clone(),
         color: Color32::from_rgb(c.color[0], c.color[1], c.color[2]),
@@ -56,8 +79,11 @@ fn snapshot_clip(c: &Clip) -> ClipSnapshot {
         progress: 0.0,
         loop_bars: c.loop_bars,
         quantize_bars: quantize_to_bars(&c.quantize),
-        peaks: crate::waveform::overview_from_notes(&c.midi_notes,
-            c.loop_bars.max(1) as u32 * lanzadera_core::TICKS_PER_BAR as u32, 64),
+        peaks: crate::waveform::overview_from_notes(
+            &c.midi_notes,
+            c.loop_bars.max(1) as u32 * lanzadera_core::TICKS_PER_BAR as u32,
+            64,
+        ),
         follow_icon: follow_icon(&c.follow_action),
         muted: c.muted,
         kind_label,
@@ -104,24 +130,36 @@ fn quantize_to_bars(q: &Quantize) -> u8 {
 
 #[allow(dead_code)]
 fn generate_peaks(notes: &[MidiNote]) -> Vec<f32> {
-    if notes.is_empty() { return Vec::new(); }
+    if notes.is_empty() {
+        return Vec::new();
+    }
     const BUCKETS: usize = 64;
-    let end = notes.iter()
+    let end = notes
+        .iter()
         .map(|n| n.tick_start + n.tick_dur.max(1))
-        .max().unwrap_or(1).max(1) as u64;
+        .max()
+        .unwrap_or(1)
+        .max(1) as u64;
     let mut out = vec![0.0f32; BUCKETS];
     for n in notes {
         let a = (n.tick_start as u64 * BUCKETS as u64 / end) as usize;
         let b = (((n.tick_start + n.tick_dur.max(1)) as u64 * BUCKETS as u64 / end) as usize)
-            .max(a + 1).min(BUCKETS);
+            .max(a + 1)
+            .min(BUCKETS);
         let v = n.vel as f32 / 127.0;
-        for k in a..b { if v > out[k] { out[k] = v; } }
+        for k in a..b {
+            if v > out[k] {
+                out[k] = v;
+            }
+        }
     }
     out
 }
 
 fn compute_scene_count_from_state(state: &SessionState) -> usize {
-    let max_used = state.tracks.iter()
+    let max_used = state
+        .tracks
+        .iter()
         .flat_map(|t| t.clips.iter().enumerate())
         .filter(|(_, c)| c.is_some())
         .map(|(i, _)| i + 1)

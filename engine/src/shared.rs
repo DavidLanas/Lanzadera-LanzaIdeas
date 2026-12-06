@@ -5,7 +5,7 @@
 //! ArcSwapOption: el audio lee con load_full, lock-free y sin alloc).
 use std::collections::VecDeque;
 use std::sync::atomic::{
-    AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+    AtomicBool, AtomicI16, AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
 };
 use std::sync::{Arc, Mutex};
 
@@ -254,6 +254,27 @@ pub struct SessionShared {
     pub master_rec_active: AtomicBool,
     /// Muestras estéreo escritas (para el tiempo transcurrido en la UI).
     pub master_rec_frames: AtomicU64,
+    /// Carga DSP RT (0..1000 = 0.0..100.0%).
+    pub dsp_load_permille: AtomicU32,
+    /// Contador de xruns/underruns detectados.
+    pub xruns: AtomicU64,
+    /// Latencia reportada por pista (samples), para PDC/diagnóstico.
+    pub track_latency_samples: [AtomicU32; MAX_TRACKS],
+    /// Compensación global aplicada (samples, max de latencias reportadas).
+    pub pdc_samples: AtomicU32,
+    /// Fuente sidechain por pista (para primer FX de cadena). 255 = none.
+    pub track_fx_sidechain_source: [AtomicU8; MAX_TRACKS],
+    /// Último intento de SC falló (plugin no aceptó puerto SC / proceso falló).
+    pub track_fx_sidechain_error: [AtomicBool; MAX_TRACKS],
+    /// El primer FX CLAP anuncia audio_ports (detección conservadora de soporte SC).
+    pub track_fx_sidechain_supported: [AtomicBool; MAX_TRACKS],
+    /// UI pide snapshot inmediato de undo antes de una edición batch.
+    pub history_push_req: AtomicBool,
+    /// Ring buffer SPSC para master rec (i16 interleaved stereo).
+    pub master_rec_rb: MasterRecRing,
+    /// Undo/redo global (snapshots de SessionState).
+    pub undo_stack: Mutex<Vec<SessionState>>,
+    pub redo_stack: Mutex<Vec<SessionState>>,
     /// Ruta de destino que escribe la UI antes de pedir start.
     pub master_rec_path: Mutex<String>,
     /// Último mensaje del grabador (errores / confirmación) para la UI.
@@ -261,6 +282,38 @@ pub struct SessionShared {
     /// Motor completo de Groove Machine (Session de caja-core).
     pub groove: Arc<GrooveModel>,
     pub kit: Arc<GrooveKit>,
+}
+
+/// Ring buffer SPSC para master rec (i16 interleaved stereo).
+pub struct MasterRecRing {
+    buf: Box<[std::sync::atomic::AtomicI16]>,
+    cap: usize,
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
+impl MasterRecRing {
+    pub fn new(cap: usize) -> Self {
+        let cap = cap.max(2);
+        let mut v = Vec::with_capacity(cap);
+        for _ in 0..cap { v.push(std::sync::atomic::AtomicI16::new(0)); }
+        Self { buf: v.into_boxed_slice(), cap, head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+    }
+    pub fn clear(&self) { self.tail.store(self.head.load(Ordering::Relaxed), Ordering::Relaxed); }
+    pub fn push(&self, v: i16) -> bool {
+        let h = self.head.load(Ordering::Relaxed);
+        let n = h.wrapping_add(1) % self.cap;
+        if n == self.tail.load(Ordering::Acquire) { return false; }
+        self.buf[h].store(v, Ordering::Relaxed);
+        self.head.store(n, Ordering::Release);
+        true
+    }
+    pub fn pop(&self) -> Option<i16> {
+        let t = self.tail.load(Ordering::Relaxed);
+        if t == self.head.load(Ordering::Acquire) { return None; }
+        let v = self.buf[t].load(Ordering::Relaxed);
+        self.tail.store((t + 1) % self.cap, Ordering::Release);
+        Some(v)
+    }
 }
 
 /// JSON del patrón de Groove tal como queda al arrancar (para «Nuevo proyecto»).
@@ -353,6 +406,17 @@ impl SessionShared {
             master_rec_stop: AtomicBool::new(false),
             master_rec_active: AtomicBool::new(false),
             master_rec_frames: AtomicU64::new(0),
+            dsp_load_permille: AtomicU32::new(0),
+            xruns: AtomicU64::new(0),
+            track_latency_samples: std::array::from_fn(|_| AtomicU32::new(0)),
+            pdc_samples: AtomicU32::new(0),
+            track_fx_sidechain_source: std::array::from_fn(|_| AtomicU8::new(255)),
+            track_fx_sidechain_error: std::array::from_fn(|_| AtomicBool::new(false)),
+            track_fx_sidechain_supported: std::array::from_fn(|_| AtomicBool::new(false)),
+            history_push_req: AtomicBool::new(false),
+            master_rec_rb: MasterRecRing::new(48000 * 2 * 60),
+            undo_stack: Mutex::new(Vec::new()),
+            redo_stack: Mutex::new(Vec::new()),
             master_rec_path: Mutex::new(String::new()),
             master_rec_info: Mutex::new(String::new()),
         })
@@ -361,7 +425,11 @@ impl SessionShared {
     /// Toggle ARM on the special `Groove` row; creates a normal `Instrument`, never `TrackKind::Groove`.
     pub fn toggle_groove_arm(&self) {
         self.edit(|st| {
-            if let Some(track) = st.tracks.iter_mut().find(|t| t.name.eq_ignore_ascii_case("Groove")) {
+            if let Some(track) = st
+                .tracks
+                .iter_mut()
+                .find(|t| t.name.eq_ignore_ascii_case("Groove"))
+            {
                 track.arm = !track.arm;
             } else {
                 let mut track = lanzadera_core::Track::default();
@@ -401,6 +469,66 @@ impl SessionShared {
         self.edit_rev
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         r
+    }
+
+    /// Edita estado y guarda snapshot para undo.
+    pub fn edit_undoable<R>(&self, f: impl FnOnce(&mut SessionState) -> R) -> R {
+        let before = { self.state.lock().unwrap_or_else(|e| e.into_inner()).clone() };
+        let r = self.edit(f);
+        {
+            let mut undo = self.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
+            undo.push(before);
+            if undo.len() > 50 {
+                let drop = undo.len() - 50;
+                undo.drain(0..drop);
+            }
+        }
+        if let Ok(mut redo) = self.redo_stack.lock() {
+            redo.clear();
+        }
+        r
+    }
+
+    pub fn undo(&self) -> bool {
+        let prev = {
+            let mut undo = self.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
+            undo.pop()
+        };
+        let Some(prev) = prev else {
+            return false;
+        };
+        let current = { self.state.lock().unwrap_or_else(|e| e.into_inner()).clone() };
+        if let Ok(mut redo) = self.redo_stack.lock() {
+            redo.push(current);
+            if redo.len() > 50 {
+                let drop = redo.len() - 50;
+                redo.drain(0..drop);
+            }
+        }
+        self.edit(|st| *st = prev);
+        // La llamada a edit() apiló? no, usamos edit() normal; quitamos el push extra.
+        // (edit no apila por sí mismo)
+        true
+    }
+
+    pub fn redo(&self) -> bool {
+        let next = {
+            let mut redo = self.redo_stack.lock().unwrap_or_else(|e| e.into_inner());
+            redo.pop()
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        let current = { self.state.lock().unwrap_or_else(|e| e.into_inner()).clone() };
+        if let Ok(mut undo) = self.undo_stack.lock() {
+            undo.push(current);
+            if undo.len() > 50 {
+                let drop = undo.len() - 50;
+                undo.drain(0..drop);
+            }
+        }
+        self.edit(|st| *st = next);
+        true
     }
 
     /// Revisión barata de cambios de estado. La usa el historial de deshacer y
@@ -511,10 +639,18 @@ impl SessionShared {
         // reducer, because `LaunchScene`/`CreateClip` can begin recording
         // internally through `record_on_armed_empty_slot`.
         let groove_fx_target = match cmd {
-            ControlCmd::SetGrooveMasterVol { value } => Some((lanzadera_core::AutomationTarget::GrooveMaster, value)),
-            ControlCmd::SetGrooveFxPitch { value } => Some((lanzadera_core::AutomationTarget::GrooveFxPitch, value)),
-            ControlCmd::SetGrooveFxFilter { value } => Some((lanzadera_core::AutomationTarget::GrooveFxFilter, value)),
-            ControlCmd::SetGrooveFxPerform { value } => Some((lanzadera_core::AutomationTarget::GrooveFxPerform, value)),
+            ControlCmd::SetGrooveMasterVol { value } => {
+                Some((lanzadera_core::AutomationTarget::GrooveMaster, value))
+            }
+            ControlCmd::SetGrooveFxPitch { value } => {
+                Some((lanzadera_core::AutomationTarget::GrooveFxPitch, value))
+            }
+            ControlCmd::SetGrooveFxFilter { value } => {
+                Some((lanzadera_core::AutomationTarget::GrooveFxFilter, value))
+            }
+            ControlCmd::SetGrooveFxPerform { value } => {
+                Some((lanzadera_core::AutomationTarget::GrooveFxPerform, value))
+            }
             _ => None,
         };
         let groove_tick = self.transport_ticks.load(Ordering::Relaxed);
@@ -772,11 +908,15 @@ impl SessionShared {
                     return;
                 }
                 let target = self.groove.recording_target();
-                let Some(recorded) = self.groove.stop_recording() else { return; };
+                let Some(recorded) = self.groove.stop_recording() else {
+                    return;
+                };
                 let mut launch = None;
                 self.edit(|st| {
                     st.groove_pattern_bank = recorded.bank;
-                    let Some((t, scene)) = target else { return; };
+                    let Some((t, scene)) = target else {
+                        return;
+                    };
                     let is_groove = st
                         .tracks
                         .get(t)
@@ -797,7 +937,11 @@ impl SessionShared {
                         clip.loop_bars = clip
                             .groove_sequence
                             .as_ref()
-                            .map(|g| g.length_ticks.div_ceil(lanzadera_core::TICKS_PER_BAR).max(1))
+                            .map(|g| {
+                                g.length_ticks
+                                    .div_ceil(lanzadera_core::TICKS_PER_BAR)
+                                    .max(1)
+                            })
                             .unwrap_or(1) as u8;
                         match clip.state {
                             // Toggle-stop already set `Playing`; start `ClipEngine`.
@@ -817,7 +961,11 @@ impl SessionShared {
                 });
                 if let Some((t, scene)) = launch {
                     let _ = self.trig_rx.push(
-                        ControlCmd::LaunchClip { track: t as u8, scene: scene as u8 }.encode(),
+                        ControlCmd::LaunchClip {
+                            track: t as u8,
+                            scene: scene as u8,
+                        }
+                        .encode(),
                     );
                 }
             }
@@ -954,7 +1102,8 @@ impl SessionShared {
                         let prev = self.active_capture[track * lanzadera_core::MAX_SCENES + sc]
                             .swap(0, Ordering::Relaxed);
                         if prev != 0 {
-                            st.arrangement.finish_captured_clip(prev, at, CAPTURE_OVERWRITES);
+                            st.arrangement
+                                .finish_captured_clip(prev, at, CAPTURE_OVERWRITES);
                         }
                     }
                     let loop_start_tick = ((clip.loop_start_sec.max(0.0) as f64 * st.tempo.max(1.0)
@@ -963,7 +1112,9 @@ impl SessionShared {
                         .round() as u64)
                         .max(0);
                     let src_id = st.arrangement.alloc_id();
-                    let kind = if let Some(mut sequence) = clip.groove_sequence.clone()
+                    let kind = if let Some(mut sequence) = clip
+                        .groove_sequence
+                        .clone()
                         .filter(|_| lanzadera_core::track::is_groove_track(tr))
                     {
                         // GM4 `apply_arranger_capture`: conservar `PatternSequenceClip`, no applanar a MIDI.
@@ -1014,6 +1165,9 @@ impl SessionShared {
                         reverse: false,
                         take: None,
                         linked: false,
+                        playback_rate: 1.0,
+                        preserve_pitch: true,
+                        warp_markers: Vec::new(),
                     });
                     // El launcher sigue mandando en esta pista mientras se captura (Bitwig).
                     pending_audio = clip.audio_path.clone().map(|p| (src_id, p));
@@ -1066,7 +1220,8 @@ impl SessionShared {
                         .map(|c| c.quantize.ticks())
                         .unwrap_or(0);
                     let at = lanzadera_core::arrangement::round_to_grid(ev.at_tick, q);
-                    st.arrangement.finish_captured_clip(id, at, CAPTURE_OVERWRITES);
+                    st.arrangement
+                        .finish_captured_clip(id, at, CAPTURE_OVERWRITES);
                 });
             }
             _ => {}
@@ -1082,7 +1237,8 @@ impl SessionShared {
             for slot in 0..self.active_capture.len() {
                 let id = self.active_capture[slot].swap(0, Ordering::Relaxed);
                 if id != 0 {
-                    st.arrangement.finish_captured_clip(id, end, CAPTURE_OVERWRITES);
+                    st.arrangement
+                        .finish_captured_clip(id, end, CAPTURE_OVERWRITES);
                 }
             }
         });
@@ -1176,6 +1332,7 @@ impl SessionShared {
                             id,
                             state: None,
                             bypass: false,
+                            sidechain_source: None,
                         });
                     }
                     None => tr.note_fx_chain.clear(),
@@ -1210,6 +1367,7 @@ impl SessionShared {
                             id,
                             state: None,
                             bypass: false,
+                            sidechain_source: None,
                         });
                     }
                     None => tr.fx_chain.clear(),
@@ -1246,6 +1404,7 @@ impl SessionShared {
                     id,
                     state: None,
                     bypass: false,
+                    sidechain_source: None,
                 }),
                 None => chain.clear(),
             }
@@ -1869,6 +2028,7 @@ impl SessionShared {
                         id: tr.note_fx_id.take(),
                         state: tr.note_fx_state.take(),
                         bypass: false,
+                        sidechain_source: None,
                     });
                 }
             }
@@ -1882,6 +2042,7 @@ impl SessionShared {
                         id: tr.fx_id.take(),
                         state: tr.fx_state.take(),
                         bypass: false,
+                        sidechain_source: None,
                     });
                 }
             }
@@ -2416,7 +2577,12 @@ impl SessionShared {
 }
 
 // M5 write/touch/latch: grabar automatización mientras `s.playing`.
-fn record_automation(shared: &SessionShared, st: &mut lanzadera_core::SessionState, cmd: ControlCmd, tick: u64) {
+fn record_automation(
+    shared: &SessionShared,
+    st: &mut lanzadera_core::SessionState,
+    cmd: ControlCmd,
+    tick: u64,
+) {
     use lanzadera_core::arrangement::Curve;
     use lanzadera_core::remote::DeviceRef;
     use lanzadera_core::{AutomationMode, AutomationTarget, ParamTarget};
@@ -2458,7 +2624,9 @@ fn record_automation(shared: &SessionShared, st: &mut lanzadera_core::SessionSta
         ControlCmd::SetGrooveMasterVol { value } => (None, AutomationTarget::GrooveMaster, value),
         ControlCmd::SetGrooveFxPitch { value } => (None, AutomationTarget::GrooveFxPitch, value),
         ControlCmd::SetGrooveFxFilter { value } => (None, AutomationTarget::GrooveFxFilter, value),
-        ControlCmd::SetGrooveFxPerform { value } => (None, AutomationTarget::GrooveFxPerform, value),
+        ControlCmd::SetGrooveFxPerform { value } => {
+            (None, AutomationTarget::GrooveFxPerform, value)
+        }
         ControlCmd::SetTempo { bpm } => (None, AutomationTarget::Tempo, bpm),
         ControlCmd::SetPluginParam {
             track,
@@ -2500,21 +2668,33 @@ fn record_automation(shared: &SessionShared, st: &mut lanzadera_core::SessionSta
     // Lote 2: grabar automatización en ClipSource durante captura (modo clip automation).
     // IMPORTANTE: ClipSource.automation se evalúa en ticks LOCALES al clip
     // (local = tick_global - clip.start_tick + clip.content_offset_tick).
-    if shared.write_clip_automation.load(Ordering::Relaxed) && shared.arranger_capture.load(Ordering::Relaxed) {
+    if shared.write_clip_automation.load(Ordering::Relaxed)
+        && shared.arranger_capture.load(Ordering::Relaxed)
+    {
         for track in &global_tracks {
             // buscar clip capturado activo en esta pista
             let mut clip_id = 0u64;
             for sc in 0..lanzadera_core::MAX_SCENES {
-                let id = shared.active_capture[*track * lanzadera_core::MAX_SCENES + sc].load(Ordering::Relaxed);
-                if id != 0 { clip_id = id; break; }
+                let id = shared.active_capture[*track * lanzadera_core::MAX_SCENES + sc]
+                    .load(Ordering::Relaxed);
+                if id != 0 {
+                    clip_id = id;
+                    break;
+                }
             }
-            if clip_id == 0 { continue; }
-            let Some(arr_clip) = st.arrangement.clip(clip_id).cloned() else { continue; };
+            if clip_id == 0 {
+                continue;
+            }
+            let Some(arr_clip) = st.arrangement.clip(clip_id).cloned() else {
+                continue;
+            };
             let local_tick = tick
                 .saturating_sub(arr_clip.start_tick)
                 .saturating_add(arr_clip.content_offset_tick);
             let local_snapped = st.arrangement.snap_tick(local_tick);
-            let Some(src) = st.arrangement.source_mut(arr_clip.source_id) else { continue; };
+            let Some(src) = st.arrangement.source_mut(arr_clip.source_id) else {
+                continue;
+            };
             // asegurar lane
             if !src.automation.iter().any(|l| l.target == target) {
                 let mut lane = lanzadera_core::AutomationLane::new(target.clone());
@@ -2522,11 +2702,19 @@ fn record_automation(shared: &SessionShared, st: &mut lanzadera_core::SessionSta
                 src.automation.push(lane);
             }
             for lane in &mut src.automation {
-                if lane.target != target { continue; }
+                if lane.target != target {
+                    continue;
+                }
                 match lane.mode {
                     AutomationMode::Write => add_point(lane, local_snapped, value, Curve::Linear),
-                    AutomationMode::Touch => { lane.touching = true; add_point(lane, local_snapped, value, Curve::Linear); }
-                    AutomationMode::Latch => { lane.latch_active = true; add_point(lane, local_snapped, value, Curve::Linear); }
+                    AutomationMode::Touch => {
+                        lane.touching = true;
+                        add_point(lane, local_snapped, value, Curve::Linear);
+                    }
+                    AutomationMode::Latch => {
+                        lane.latch_active = true;
+                        add_point(lane, local_snapped, value, Curve::Linear);
+                    }
                     _ => continue,
                 }
             }
@@ -2677,7 +2865,14 @@ mod gm4_arranger_capture_tests {
         let pattern_id = shared.edit(|st| {
             st.tracks[0].name = "Groove".into();
             let id = st.groove_pattern_bank.alloc_pattern("Snare");
-            st.groove_pattern_bank.patterns[0].set_cell(3, 4, GrooveCell { vel: 90, ghost: true });
+            st.groove_pattern_bank.patterns[0].set_cell(
+                3,
+                4,
+                GrooveCell {
+                    vel: 90,
+                    ghost: true,
+                },
+            );
             let mut clip = lanzadera_core::Clip::default();
             clip.name = "groove".into();
             clip.groove_sequence = Some(PatternSequenceClip {
@@ -2709,7 +2904,10 @@ mod gm4_arranger_capture_tests {
         assert_eq!(c.length_tick, lanzadera_core::TICKS_PER_BAR);
         let src = st.arrangement.source(c.source_id).unwrap();
         match &src.kind {
-            lanzadera_core::ClipSourceKind::GroovePatternSequence { sequence, length_tick } => {
+            lanzadera_core::ClipSourceKind::GroovePatternSequence {
+                sequence,
+                length_tick,
+            } => {
                 assert_eq!(*length_tick, lanzadera_core::TICKS_PER_BAR);
                 assert_eq!(sequence.blocks[0].pattern_id, pattern_id);
                 assert_eq!(sequence.origin, PatternOrigin::FromScene);
@@ -2767,7 +2965,12 @@ mod gm4_arranger_capture_tests {
             let st = shared.state.lock().unwrap();
             assert_eq!(st.tracks[0].source_mode, TrackSourceMode::Launcher);
             assert_eq!(st.arrangement.clips.len(), 2);
-            let first = st.arrangement.clips.iter().find(|c| c.start_tick == 1920).unwrap();
+            let first = st
+                .arrangement
+                .clips
+                .iter()
+                .find(|c| c.start_tick == 1920)
+                .unwrap();
             assert_eq!(first.length_tick, 1920);
         }
         // Stop/desarmar: cierra el clip abierto con el último tick publicado. Como en Bitwig,
@@ -2775,7 +2978,12 @@ mod gm4_arranger_capture_tests {
         shared.capture_tick.store(7680, Ordering::Relaxed);
         shared.finish_arranger_capture();
         let st = shared.state.lock().unwrap();
-        let second = st.arrangement.clips.iter().find(|c| c.start_tick == 3840).unwrap();
+        let second = st
+            .arrangement
+            .clips
+            .iter()
+            .find(|c| c.start_tick == 3840)
+            .unwrap();
         assert_eq!(second.length_tick, 3840);
         assert_eq!(st.tracks[0].source_mode, TrackSourceMode::Launcher);
     }
@@ -2788,10 +2996,14 @@ mod gm6_groove_arm_record_tests {
     #[test]
     fn control_record_arm_groove_emits_pattern_sequence_clip() {
         let shared = SessionShared::new();
-        shared.edit(|st| { st.tracks[0].name = "Groove".into(); });
+        shared.edit(|st| {
+            st.tracks[0].name = "Groove".into();
+        });
         shared.apply_control(ControlCmd::ToggleArm { track: 0 });
         shared.apply_control(ControlCmd::Record);
-        shared.transport_ticks.store(lanzadera_core::TICKS_PER_BAR * 4, Ordering::Relaxed);
+        shared
+            .transport_ticks
+            .store(lanzadera_core::TICKS_PER_BAR * 4, Ordering::Relaxed);
         shared.groove.select_pattern(2);
         shared.apply_control(ControlCmd::SetGrooveFxPitch { value: 0.8 });
         shared.apply_control(ControlCmd::Record);
@@ -2802,8 +3014,14 @@ mod gm6_groove_arm_record_tests {
         assert_eq!(clip.state, lanzadera_core::ClipState::Playing);
         assert!(!st.recording);
         assert!(!seq.blocks.is_empty());
-        assert!(seq.automation.iter().any(|l| l.target == lanzadera_core::AutomationTarget::GrooveFxPitch));
-        assert!(seq.events.iter().any(|e| matches!(e, lanzadera_core::groove::GrooveEvent::PatternBoundary { .. })));
+        assert!(seq
+            .automation
+            .iter()
+            .any(|l| l.target == lanzadera_core::AutomationTarget::GrooveFxPitch));
+        assert!(seq.events.iter().any(|e| matches!(
+            e,
+            lanzadera_core::groove::GrooveEvent::PatternBoundary { .. }
+        )));
         assert!(!st.groove_pattern_bank.patterns.is_empty());
     }
 
@@ -2818,7 +3036,10 @@ mod gm6_groove_arm_record_tests {
         // The scene launch arms recording through the core reducer, not through
         // a direct `Record` command.
         shared.apply_control(ControlCmd::LaunchScene { scene: 1 });
-        assert!(shared.groove.is_recording(), "LaunchScene must start Groove recording");
+        assert!(
+            shared.groove.is_recording(),
+            "LaunchScene must start Groove recording"
+        );
         assert_eq!(shared.groove.recording_target(), Some((0, 1)));
         {
             let st = shared.state.lock().unwrap();
@@ -2829,24 +3050,40 @@ mod gm6_groove_arm_record_tests {
             );
         }
 
-        shared.transport_ticks.store(2 * lanzadera_core::TICKS_PER_BAR, Ordering::Relaxed);
+        shared
+            .transport_ticks
+            .store(2 * lanzadera_core::TICKS_PER_BAR, Ordering::Relaxed);
         shared.apply_control(ControlCmd::SetMasterVol { value: 0.5 }); // syncs tick
         shared.groove.select_pattern(2);
-        shared.transport_ticks.store(4 * lanzadera_core::TICKS_PER_BAR, Ordering::Relaxed);
+        shared
+            .transport_ticks
+            .store(4 * lanzadera_core::TICKS_PER_BAR, Ordering::Relaxed);
         shared.apply_control(ControlCmd::Record);
         assert!(!shared.groove.is_recording());
 
         let st = shared.state.lock().unwrap();
         assert!(!st.recording);
-        let clip = st.tracks[0].clips[1].as_ref().expect("recorded clip in slot");
+        let clip = st.tracks[0].clips[1]
+            .as_ref()
+            .expect("recorded clip in slot");
         assert_eq!(clip.state, lanzadera_core::ClipState::Playing);
-        let seq = clip.groove_sequence.as_ref().expect("PatternSequenceClip stored");
+        let seq = clip
+            .groove_sequence
+            .as_ref()
+            .expect("PatternSequenceClip stored");
         assert!(seq.loop_);
         assert_eq!(seq.length_ticks, 8 * lanzadera_core::TICKS_PER_BAR);
         let ids: Vec<_> = seq.blocks.iter().map(|b| b.pattern_id).collect();
         assert!(ids.len() >= 2, "pattern variation blocks: {ids:?}");
-        assert!(ids.windows(2).any(|w| w[0] != w[1]), "pattern actually switched: {ids:?}");
-        assert!(st.groove_pattern_bank.patterns.iter().any(|p| ids.contains(&p.id)));
+        assert!(
+            ids.windows(2).any(|w| w[0] != w[1]),
+            "pattern actually switched: {ids:?}"
+        );
+        assert!(st
+            .groove_pattern_bank
+            .patterns
+            .iter()
+            .any(|p| ids.contains(&p.id)));
         assert!(st
             .tracks
             .iter()
@@ -2886,15 +3123,13 @@ mod gm6_groove_arm_record_tests {
         shared.select_groove_pattern(0);
 
         shared.apply_control(ControlCmd::LaunchScene { scene: 0 });
-        shared.transport_ticks.store(
-            4 * lanzadera_core::TICKS_PER_BAR,
-            Ordering::Relaxed,
-        );
+        shared
+            .transport_ticks
+            .store(4 * lanzadera_core::TICKS_PER_BAR, Ordering::Relaxed);
         shared.select_groove_pattern(1);
-        shared.transport_ticks.store(
-            8 * lanzadera_core::TICKS_PER_BAR,
-            Ordering::Relaxed,
-        );
+        shared
+            .transport_ticks
+            .store(8 * lanzadera_core::TICKS_PER_BAR, Ordering::Relaxed);
         shared.apply_control(ControlCmd::Record);
 
         let sch = shared
@@ -2903,8 +3138,14 @@ mod gm6_groove_arm_record_tests {
             .expect("calendario de la ranura grabada");
         let bar = lanzadera_core::TICKS_PER_BAR as u16;
         let hits = sch.hits();
-        assert!(hits.iter().any(|h| h.tick < 4 * bar), "el patrón 1 suena al inicio");
-        assert!(hits.iter().any(|h| h.tick >= 4 * bar), "el patrón 2 suena tras el cambio");
+        assert!(
+            hits.iter().any(|h| h.tick < 4 * bar),
+            "el patrón 1 suena al inicio"
+        );
+        assert!(
+            hits.iter().any(|h| h.tick >= 4 * bar),
+            "el patrón 2 suena tras el cambio"
+        );
         let step15 = (15 * lanzadera_core::groove::GROOVE_TICKS_PER_STEP as u16) as u16;
         for h in hits.iter().filter(|h| h.tick >= 4 * bar) {
             assert_eq!(
@@ -2941,15 +3182,24 @@ mod gm6_groove_arm_record_tests {
         shared.sync_groove_bank();
         {
             let st = shared.state.lock().unwrap();
-            let pat = st.groove_pattern_bank.pattern(pattern_id).expect("shared bank pattern");
-            assert_eq!(pat.cell_at(pad, step).on(), !was_on, "edit lands in the shared bank");
+            let pat = st
+                .groove_pattern_bank
+                .pattern(pattern_id)
+                .expect("shared bank pattern");
+            assert_eq!(
+                pat.cell_at(pad, step).on(),
+                !was_on,
+                "edit lands in the shared bank"
+            );
         }
         let sch = shared
             .caja_sched
             .slot_schedule(0, 0)
             .expect("slot schedule republished");
         assert_eq!(
-            sch.hits().iter().any(|h| h.tick == (step as u64 * 120) as u16),
+            sch.hits()
+                .iter()
+                .any(|h| h.tick == (step as u64 * 120) as u16),
             !was_on,
             "edited clip schedule follows the shared pattern"
         );
@@ -2981,9 +3231,13 @@ mod gm6_groove_arm_record_tests {
         shared.groove.select_pattern(0);
 
         shared.apply_control(ControlCmd::LaunchScene { scene: 0 });
-        shared.transport_ticks.store(2 * lanzadera_core::TICKS_PER_BAR, Ordering::Relaxed);
+        shared
+            .transport_ticks
+            .store(2 * lanzadera_core::TICKS_PER_BAR, Ordering::Relaxed);
         shared.select_groove_pattern(1); // recorded boundary at bar 2
-        shared.transport_ticks.store(4 * lanzadera_core::TICKS_PER_BAR, Ordering::Relaxed);
+        shared
+            .transport_ticks
+            .store(4 * lanzadera_core::TICKS_PER_BAR, Ordering::Relaxed);
         shared.apply_control(ControlCmd::Record);
 
         let audio = {
@@ -3006,22 +3260,37 @@ mod gm6_groove_arm_record_tests {
         let triggers_at = |sched: &mut CajaScheduler, bars: u64| {
             let song_beats = bars as f64 * bar_beats;
             let trigs = sched.process_with_slot(64, true, 120.0, song_beats, Some((0, 0)));
-            trigs.iter().filter(|t| t.2 > 0.0).map(|t| t.1).collect::<Vec<_>>()
+            trigs
+                .iter()
+                .filter(|t| t.2 > 0.0)
+                .map(|t| t.1)
+                .collect::<Vec<_>>()
         };
-        assert_eq!(triggers_at(&mut sched, 0), vec![3], "bar 1 = pattern 1 (pad 3)");
+        assert_eq!(
+            triggers_at(&mut sched, 0),
+            vec![3],
+            "bar 1 = pattern 1 (pad 3)"
+        );
         assert!(
             !triggers_at(&mut sched, 1).contains(&3),
             "pattern 1 must not keep sounding once the clip moves on"
         );
-        assert_eq!(triggers_at(&mut sched, 2), vec![7], "bar 3 = pattern 2 (pad 7)");
-        assert_eq!(triggers_at(&mut sched, 4), vec![7], "pattern 2 keeps looping");
+        assert_eq!(
+            triggers_at(&mut sched, 2),
+            vec![7],
+            "bar 3 = pattern 2 (pad 7)"
+        );
+        assert_eq!(
+            triggers_at(&mut sched, 4),
+            vec![7],
+            "pattern 2 keeps looping"
+        );
         assert!(
             !triggers_at(&mut sched, 6).contains(&3),
             "no pattern 1 overlap in the second half of the clip"
         );
     }
 }
-
 
 #[cfg(test)]
 mod gm6_origin_tests {
@@ -3044,9 +3313,13 @@ mod gm6_origin_tests {
         shared.transport_ticks.store(500, Ordering::Relaxed);
         shared.apply_control(ControlCmd::LaunchScene { scene: 0 });
         // Cambio de patrón en el downbeat del compás 3.
-        shared.transport_ticks.store(3 * TICKS_PER_BAR, Ordering::Relaxed);
+        shared
+            .transport_ticks
+            .store(3 * TICKS_PER_BAR, Ordering::Relaxed);
         shared.select_groove_pattern(1);
-        shared.transport_ticks.store(5 * TICKS_PER_BAR, Ordering::Relaxed);
+        shared
+            .transport_ticks
+            .store(5 * TICKS_PER_BAR, Ordering::Relaxed);
         shared.apply_control(ControlCmd::Record);
 
         let st = shared.state.lock().unwrap();
@@ -3081,7 +3354,9 @@ mod gm6_origin_tests {
         // Todavía dentro de la cuenta atrás (captura abre en 1920).
         shared.transport_ticks.store(700, Ordering::Relaxed);
         shared.select_groove_pattern(1);
-        shared.transport_ticks.store(4 * TICKS_PER_BAR, Ordering::Relaxed);
+        shared
+            .transport_ticks
+            .store(4 * TICKS_PER_BAR, Ordering::Relaxed);
         shared.apply_control(ControlCmd::Record);
 
         let st = shared.state.lock().unwrap();
@@ -3089,7 +3364,12 @@ mod gm6_origin_tests {
             .as_ref()
             .and_then(|c| c.groove_sequence.as_ref())
             .expect("clip de Groove grabado");
-        assert_eq!(seq.blocks.len(), 1, "sin bloque duplicado: {:?}", seq.blocks);
+        assert_eq!(
+            seq.blocks.len(),
+            1,
+            "sin bloque duplicado: {:?}",
+            seq.blocks
+        );
         assert_eq!(seq.blocks[0].start_tick, 0);
         assert_eq!(seq.blocks[0].length_ticks, 8 * TICKS_PER_BAR);
     }

@@ -99,7 +99,12 @@ impl RecordEngine {
             return;
         }
         self.buf.clear();
-        self.active = Some(Active { track, scene, channels, sample_rate });
+        self.active = Some(Active {
+            track,
+            scene,
+            channels,
+            sample_rate,
+        });
     }
 
     /// Detiene y entrega el audio. Intercambia el buffer por el spare para

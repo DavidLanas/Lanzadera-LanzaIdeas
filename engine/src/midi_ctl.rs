@@ -5,14 +5,27 @@
 use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MidiProfile { KeyLab, Mk3, Generic }
+pub enum MidiProfile {
+    KeyLab,
+    Mk3,
+    Generic,
+}
 
 impl MidiProfile {
     pub fn id(self) -> &'static str {
-        match self { MidiProfile::KeyLab => "keylab", MidiProfile::Mk3 => "mk3", MidiProfile::Generic => "generic" }
+        match self {
+            MidiProfile::KeyLab => "keylab",
+            MidiProfile::Mk3 => "mk3",
+            MidiProfile::Generic => "generic",
+        }
     }
     pub fn from_id(s: &str) -> Option<Self> {
-        match s { "keylab" => Some(MidiProfile::KeyLab), "mk3" => Some(MidiProfile::Mk3), "generic" => Some(MidiProfile::Generic), _ => None }
+        match s {
+            "keylab" => Some(MidiProfile::KeyLab),
+            "mk3" => Some(MidiProfile::Mk3),
+            "generic" => Some(MidiProfile::Generic),
+            _ => None,
+        }
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -27,8 +40,14 @@ impl MidiProfile {
 pub enum MidiRequest {
     /// Vuelve a listar los puertos (y reconecta los marcados como automáticos).
     Rescan,
-    Connect { profile: MidiProfile, port: String },
-    Disconnect { profile: MidiProfile, port: String },
+    Connect {
+        profile: MidiProfile,
+        port: String,
+    },
+    Disconnect {
+        profile: MidiProfile,
+        port: String,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -52,9 +71,22 @@ fn stat() -> &'static Mutex<MidiStatus> {
 }
 
 /// La UI pide algo; la app lo atiende en su siguiente frame.
-pub fn request(r: MidiRequest) { if let Ok(mut v) = reqs().lock() { v.push(r); } }
-pub fn take_requests() -> Vec<MidiRequest> {
-    reqs().lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+pub fn request(r: MidiRequest) {
+    if let Ok(mut v) = reqs().lock() {
+        v.push(r);
+    }
 }
-pub fn status() -> MidiStatus { stat().lock().map(|s| s.clone()).unwrap_or_default() }
-pub fn set_status(s: MidiStatus) { if let Ok(mut g) = stat().lock() { *g = s; } }
+pub fn take_requests() -> Vec<MidiRequest> {
+    reqs()
+        .lock()
+        .map(|mut v| std::mem::take(&mut *v))
+        .unwrap_or_default()
+}
+pub fn status() -> MidiStatus {
+    stat().lock().map(|s| s.clone()).unwrap_or_default()
+}
+pub fn set_status(s: MidiStatus) {
+    if let Ok(mut g) = stat().lock() {
+        *g = s;
+    }
+}

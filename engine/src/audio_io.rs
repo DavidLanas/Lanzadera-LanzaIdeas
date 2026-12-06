@@ -159,6 +159,8 @@ pub struct AudioHandle {
     loaded: Vec<(usize, u8, usize, String)>,
     #[allow(dead_code)] // mantiene vivo el stream de entrada
     in_stream: Option<crate::audio_input::AudioInputStream>,
+    master_rec_writer: Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>>,
+    master_rec_path: String,
 }
 
 impl AudioHandle {
@@ -398,6 +400,64 @@ impl AudioHandle {
 }
 
 #[cfg(feature = "clap")]
+impl AudioHandle {
+    /// No-RT: abre/cierra WAV y drena ring buffer (llamar desde hilo UI).
+    pub fn poll_master_rec_io(&mut self, shared: &SessionShared) {
+        use std::sync::atomic::Ordering as O;
+        if shared.master_rec_stop.swap(false, O::Relaxed) {
+            while let Some(v) = shared.master_rec_rb.pop() {
+                if let Some(w) = &mut self.master_rec_writer { let _ = w.write_sample(v); }
+            }
+            if let Some(w) = self.master_rec_writer.take() {
+                let done = shared.master_rec_frames.load(O::Relaxed);
+                let secs = done as f64 / self.sample_rate.max(1) as f64;
+                let path = self.master_rec_path.clone();
+                let msg = match w.finalize() {
+                    Ok(_) => format!("REC guardado · {} · {:.1}s", path, secs),
+                    Err(e) => format!("REC: no se pudo cerrar el WAV: {e}"),
+                };
+                if let Ok(mut i) = shared.master_rec_info.lock() { *i = msg; }
+            }
+            shared.master_rec_active.store(false, O::Relaxed);
+        }
+        if shared.master_rec_start.swap(false, O::Relaxed) {
+            if let Some(w) = self.master_rec_writer.take() { let _ = w.finalize(); }
+            shared.master_rec_rb.clear();
+            let path = shared.master_rec_path.try_lock().map(|p| p.clone()).unwrap_or_default();
+            self.master_rec_path = path.clone();
+            if !path.is_empty() {
+                let file = std::path::Path::new(&path);
+                if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
+                let spec = hound::WavSpec { channels: 2, sample_rate: self.sample_rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+                match std::fs::File::create(file).and_then(|f| {
+                    let buf = std::io::BufWriter::with_capacity(1 << 19, f);
+                    hound::WavWriter::new(buf, spec).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+                }) {
+                    Ok(w) => {
+                        self.master_rec_writer = Some(w);
+                        shared.master_rec_frames.store(0, O::Relaxed);
+                        shared.master_rec_active.store(true, O::Relaxed);
+                        if let Ok(mut i) = shared.master_rec_info.lock() { *i = "REC grabando…".into(); }
+                    }
+                    Err(e) => {
+                        let msg = format!("REC: no se pudo crear {}: {e}", path);
+                        if let Ok(mut i) = shared.master_rec_info.lock() { *i = msg; }
+                    }
+                }
+            }
+        }
+        if self.master_rec_writer.is_some() {
+            let mut n = 0usize;
+            while let Some(v) = shared.master_rec_rb.pop() {
+                if let Some(w) = &mut self.master_rec_writer { let _ = w.write_sample(v); }
+                n += 1;
+                if n > 96000 { break; }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "clap")]
 impl Drop for AudioHandle {
     fn drop(&mut self) {
         // 0) Cerrar las GUI abiertas ANTES de soltar nada: la ventana del
@@ -497,6 +557,17 @@ struct Renderer {
     mod_rt: crate::modulation_rt::ModRuntime,
     peaks: [f32; MAX_TRACKS + 1],
     groove_peak: f32,
+    // PDC por pista (delay lines preasignadas, sin alloc en RT)
+    pdc_l: Vec<f32>,
+    pdc_r: Vec<f32>,
+    pdc_len: usize,
+    pdc_pos: usize,
+    pdc_delay: [usize; MAX_TRACKS],
+    // Sidechain (primer FX): fuente por pista (255 = none)
+    sc_source: [u8; MAX_TRACKS],
+    sc_in: Box<[[f32; MAX_BLOCK]; 2]>,
+    sc_error: [bool; MAX_TRACKS],
+    sc_supported: [bool; MAX_TRACKS],
     was_playing: bool,
     /// Notas en vivo pendientes de cerrar (grabación).
     rec_pending: [Option<RecPendingNote>; 32],
@@ -517,8 +588,6 @@ struct Renderer {
     rec_origin_ticks: u64,
     /// Pista donde se está grabando MIDI libre (overdub OFF); se finaliza en la UI al soltar Rec.
     rec_free_midi: Option<(usize, usize)>,
-    /// Grabador de la mezcla final (REC global) a WAV estéreo.
-    master_rec: Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>>,
     /// Último global_ticks visto: si retrocede (escena relanzada en play), Groove se reinicia.
     last_global_ticks: u64,
     channels: usize,
@@ -2270,9 +2339,13 @@ impl Renderer {
             let mut mr = 0.0f32;
             let mut send_l = 0.0f32;
             let mut send_r = 0.0f32;
+            let pdc_pos = self.pdc_pos;
             for t in 0..n {
                 let (gl, gr, audible) = self.gains[t];
                 if !audible {
+                    // aún avanzamos delay con silencio para mantener estado estable
+                    let idx = t * self.pdc_len + pdc_pos;
+                    if idx < self.pdc_l.len() { self.pdc_l[idx] = 0.0; self.pdc_r[idx] = 0.0; }
                     continue;
                 }
                 // Mono: suma L+R (potencia constante) en ambos lados, para una entrada mono
@@ -2284,8 +2357,18 @@ impl Renderer {
                 } else {
                     (self.bufs[t][0][f], self.bufs[t][1][f])
                 };
-                let l = self.eq.bands[t].process(0, in_l);
-                let r = self.eq.bands[t].process(1, in_r);
+                let mut l = self.eq.bands[t].process(0, in_l);
+                let mut r = self.eq.bands[t].process(1, in_r);
+                // PDC por pista (delay line preasignada)
+                let d = self.pdc_delay[t].min(self.pdc_len.saturating_sub(1));
+                let widx = t * self.pdc_len + pdc_pos;
+                if widx < self.pdc_l.len() {
+                    self.pdc_l[widx] = l;
+                    self.pdc_r[widx] = r;
+                    let ridx = t * self.pdc_len + ((pdc_pos + self.pdc_len - d) % self.pdc_len);
+                    l = self.pdc_l[ridx];
+                    r = self.pdc_r[ridx];
+                }
                 ml += l * gl;
                 mr += r * gr;
                 // Sends post-fader (pre-master) hacia el retorno compartido.
@@ -2377,6 +2460,7 @@ impl Renderer {
 
             self.fx_send_l[f] = send_l;
             self.fx_send_r[f] = send_r;
+            self.pdc_pos = (self.pdc_pos + 1) % self.pdc_len.max(1);
             // Se escribe premaster: el retorno se suma en el segundo pasaje.
             let base = f * channels;
             if channels == 1 {
@@ -2611,6 +2695,7 @@ impl Renderer {
     /// Captura la salida final a un WAV estéreo 16-bit mientras el usuario
     /// mantiene pulsado REC global. Abre/cierra el archivo al vuelo; el
     /// BufWriter evita golpear el disco en cada muestra.
+    /// RT: solo empuja muestras al ring buffer SPSC. Sin I/O, sin locks.
     fn service_master_rec(
         &mut self,
         shared: &SessionShared,
@@ -2619,96 +2704,22 @@ impl Renderer {
         channels: usize,
     ) {
         use std::sync::atomic::Ordering as O;
-
-        if shared.master_rec_stop.swap(false, O::Relaxed) {
-            if let Some(w) = self.master_rec.take() {
-                let done = shared.master_rec_frames.load(O::Relaxed);
-                let secs = done as f64 / self.sample_rate.max(1) as f64;
-                let path = shared
-                    .master_rec_path
-                    .lock()
-                    .map(|p| p.clone())
-                    .unwrap_or_default();
-                let msg = match w.finalize() {
-                    Ok(_) => format!("REC guardado · {} · {:.1}s", path, secs),
-                    Err(e) => format!("REC: no se pudo cerrar el WAV: {e}"),
-                };
-                println!("[master-rec] {msg}");
-                if let Ok(mut i) = shared.master_rec_info.lock() {
-                    *i = msg;
-                }
-                shared.master_rec_active.store(false, O::Relaxed);
-            }
+        if !shared.master_rec_active.load(O::Relaxed) {
+            return;
         }
-
-        if shared.master_rec_start.swap(false, O::Relaxed) {
-            // Si había una toma abierta (reinicio raro), ciérrala antes.
-            if let Some(w) = self.master_rec.take() {
-                let _ = w.finalize();
-            }
-            let path = shared
-                .master_rec_path
-                .lock()
-                .map(|p| p.clone())
-                .unwrap_or_default();
-            if !path.is_empty() {
-                let file = std::path::Path::new(&path);
-                if let Some(dir) = file.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let spec = hound::WavSpec {
-                    channels: 2,
-                    sample_rate: self.sample_rate,
-                    bits_per_sample: 16,
-                    sample_format: hound::SampleFormat::Int,
-                };
-                match std::fs::File::create(file) {
-                    Ok(f) => {
-                        let buf = std::io::BufWriter::with_capacity(1 << 19, f);
-                        match hound::WavWriter::new(buf, spec) {
-                            Ok(w) => {
-                                self.master_rec = Some(w);
-                                shared.master_rec_frames.store(0, O::Relaxed);
-                                shared.master_rec_active.store(true, O::Relaxed);
-                                if let Ok(mut i) = shared.master_rec_info.lock() {
-                                    *i = "REC grabando…".into();
-                                }
-                                println!("[master-rec] grabando en {path}");
-                            }
-                            Err(e) => {
-                                let msg = format!("REC: no se pudo crear el WAV: {e}");
-                                eprintln!("[master-rec] {msg}");
-                                if let Ok(mut i) = shared.master_rec_info.lock() {
-                                    *i = msg;
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let msg = format!("REC: no se pudo crear {}: {e}", path);
-                        eprintln!("[master-rec] {msg}");
-                        if let Ok(mut i) = shared.master_rec_info.lock() {
-                            *i = msg;
-                        }
-                    }
-                }
-            }
+        for f in 0..frames {
+            let base = f * channels;
+            let (l, r) = if channels >= 2 {
+                (out[base], out[base + 1])
+            } else {
+                (out[base], out[base])
+            };
+            let li = (l.clamp(-1.0, 1.0) * 32767.0) as i16;
+            let ri = (r.clamp(-1.0, 1.0) * 32767.0) as i16;
+            if !shared.master_rec_rb.push(li) { break; }
+            if !shared.master_rec_rb.push(ri) { break; }
         }
-
-        if let Some(w) = self.master_rec.as_mut() {
-            for f in 0..frames {
-                let base = f * channels;
-                let (l, r) = if channels == 1 {
-                    (out[base], out[base])
-                } else {
-                    (out[base], out.get(base + 1).copied().unwrap_or(0.0))
-                };
-                let _ = w.write_sample(l.clamp(-1.0, 1.0));
-                let _ = w.write_sample(r.clamp(-1.0, 1.0));
-            }
-            let total = shared.master_rec_frames.load(O::Relaxed) + frames as u64;
-            shared.master_rec_frames.store(total, O::Relaxed);
-        }
+        shared.master_rec_frames.fetch_add(frames as u64, O::Relaxed);
     }
 }
 
@@ -2861,7 +2872,9 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                 continue;
             } // lo carga el bloque VST3
             match clap_host::load(&path, id.as_deref(), sample_rate, MAX_BLOCK as u32, t) {
-                Ok((mut inst, proc, name, params)) => {
+                Ok((mut inst, proc, name, params, latency, supports_sc)) => {
+                    shared.track_latency_samples[t].store(latency, std::sync::atomic::Ordering::Relaxed);
+                    shared.track_fx_sidechain_supported[t].store(supports_sc, std::sync::atomic::Ordering::Relaxed);
                     println!(
                         "[lanzadera] CLAP pista {}: {} · {} parámetros",
                         t + 1,
@@ -3056,7 +3069,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                         MAX_BLOCK as u32,
                         gui_id,
                     ) {
-                        Ok((mut inst, proc, name, _params)) => {
+                        Ok((mut inst, proc, name, _params, _latency, _supports_sc)) => {
                             println!("[lanzadera] Note FX {} pista {}: {}", i + 1, t + 1, name);
                             crate::clap_gui::probe(&mut inst, gui_id);
                             if let Some(bytes) =
@@ -3143,7 +3156,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                         MAX_BLOCK as u32,
                         gui_id,
                     ) {
-                        Ok((mut inst, proc, name, _params)) => {
+                        Ok((mut inst, proc, name, _params, _latency, _supports_sc)) => {
                             println!(
                                 "[lanzadera] FX CLAP {} en {}: {}",
                                 i + 1,
@@ -3211,6 +3224,26 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         std::sync::atomic::Ordering::Relaxed,
     );
 
+    let mut pdc_max = 0u32;
+    for i in 0..MAX_TRACKS {
+        let v = shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed);
+        if v > pdc_max { pdc_max = v; }
+    }
+    shared.pdc_samples.store(pdc_max, std::sync::atomic::Ordering::Relaxed);
+    let pdc_len = (pdc_max as usize).max(1);
+    let mut pdc_delay = [0usize; MAX_TRACKS];
+    let mut sc_source = [255u8; MAX_TRACKS];
+    let mut sc_supported = [false; MAX_TRACKS];
+    {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        for i in 0..MAX_TRACKS {
+            let v = shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed) as usize;
+            pdc_delay[i] = (pdc_max as usize).saturating_sub(v);
+            sc_source[i] = st.tracks.get(i).and_then(|tr| tr.fx_chain.first()).and_then(|sl| sl.sidechain_source).unwrap_or(255);
+            shared.track_fx_sidechain_source[i].store(sc_source[i], std::sync::atomic::Ordering::Relaxed);
+            sc_supported[i] = shared.track_fx_sidechain_supported[i].load(std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     let mut renderer = Renderer {
         engine: ClipEngine::new(sample_rate as f64),
         arrange: crate::arrange_engine::ArrangeEngine::new(),
@@ -3227,6 +3260,15 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         mod_rt: crate::modulation_rt::ModRuntime::default(),
         peaks: [0.0; MAX_TRACKS + 1],
         groove_peak: 0.0,
+        pdc_l: vec![0.0f32; MAX_TRACKS * pdc_len],
+        pdc_r: vec![0.0f32; MAX_TRACKS * pdc_len],
+        pdc_len,
+        pdc_pos: 0,
+        pdc_delay,
+        sc_source,
+        sc_in: Box::new([[0.0; MAX_BLOCK]; 2]),
+        sc_error: [false; MAX_TRACKS],
+        sc_supported,
         was_playing: false,
         rec_pending: [None; 32],
         sustain_down: [false; MAX_TRACKS],
@@ -3237,7 +3279,6 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         rec_audio_slot: None,
         rec_origin_ticks: 0,
         rec_free_midi: None,
-        master_rec: None,
         last_global_ticks: 0,
         channels,
         sample_rate,
@@ -3308,6 +3349,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     let _ = &mut renderer;
 
     let cb_shared = shared.clone();
+    let cb_shared2 = shared.clone();
     let stream = device
         .build_output_stream(
             &cfg,
@@ -3321,12 +3363,24 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                 #[cfg(feature = "clap")]
                 crate::clap_services::mark_audio_thread();
 
+                let t0 = std::time::Instant::now();
                 let chunk = MAX_BLOCK * channels.max(1);
                 for piece in out.chunks_mut(chunk) {
                     renderer.render(piece, &cb_shared);
                 }
+                let frames = (out.len() / channels.max(1)) as u32;
+                let sr = sample_rate.max(1);
+                let budget_us = (frames as u64 * 1_000_000) / sr as u64;
+                let used_us = t0.elapsed().as_micros() as u64;
+                let permille = ((used_us.saturating_mul(1000)) / budget_us.max(1)).min(9999) as u32;
+                cb_shared.dsp_load_permille.store(permille, std::sync::atomic::Ordering::Relaxed);
+                if used_us > budget_us {
+                    cb_shared.xruns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
             },
-            |e| eprintln!("[lanzadera] error de audio: {}", e),
+            move |_e| {
+                cb_shared2.xruns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            },
             None,
         )
         .map_err(|e| e.to_string())?;
@@ -3352,6 +3406,8 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         #[cfg(feature = "vst3")]
         vst3_gui: crate::vst3_slot::Vst3Gui::default(),
         in_stream: audio_in_stream,
+        master_rec_writer: None,
+        master_rec_path: String::new(),
     })
 }
 

@@ -13,8 +13,16 @@ pub fn encode(data: &[u8]) -> String {
         let n = ((chunk[0] as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
         out.push(ALPHA[((n >> 18) & 63) as usize] as char);
         out.push(ALPHA[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { ALPHA[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { ALPHA[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            ALPHA[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHA[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -35,7 +43,9 @@ pub fn decode(s: &str) -> Option<Vec<u8>> {
         };
         vals.push(v);
     }
-    if vals.len() % 4 == 1 { return None; }
+    if vals.len() % 4 == 1 {
+        return None;
+    }
     let mut out = Vec::with_capacity(vals.len() * 3 / 4);
     for ch in vals.chunks(4) {
         let mut n = 0u32;
@@ -43,8 +53,12 @@ pub fn decode(s: &str) -> Option<Vec<u8>> {
             n |= (*v as u32) << (18 - 6 * i as u32);
         }
         out.push((n >> 16) as u8);
-        if ch.len() > 2 { out.push((n >> 8) as u8); }
-        if ch.len() > 3 { out.push(n as u8); }
+        if ch.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if ch.len() > 3 {
+            out.push(n as u8);
+        }
     }
     Some(out)
 }

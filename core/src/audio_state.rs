@@ -4,8 +4,11 @@
 //! Sin String, sin Vec: arrays fijos copiables por TripleBuffer.
 //! Extensión de Fase 1: tabla ClipMeta (quantize/launch/follow/probability por
 //! clip) para que el ClipEngine no necesite tocar SessionState ni hacer lock.
-use crate::{ClipState, FollowAction, LaunchMode, Quantize, SessionState, TrackKind, MAX_SCENES, MAX_TRACKS, TICKS_PER_BAR};
 use crate::modulation::{compile_mod_snapshot, ModSnapshotRt};
+use crate::{
+    ClipState, FollowAction, LaunchMode, Quantize, SessionState, TrackKind, MAX_SCENES, MAX_TRACKS,
+    TICKS_PER_BAR,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ClipAudioRef {
@@ -48,15 +51,35 @@ pub struct TrackAudio {
 
 impl TrackAudio {
     pub const EMPTY: Self = TrackAudio {
-        id: 0, kind: TrackKind::Instrument, output: None,
-        volume: 0.0, pan: 0.0, mute: false, solo: false,
-        eq_low: 0.0, eq_mid: 0.0, eq_high: 0.0,
-        eq_mid_f: 1000.0, eq_mid_q: 0.7,
-        hpf_on: false, lpf_on: false,
-        hpf_hz: 20.0, lpf_hz: 20000.0, sends: [0.0; 4], mono: false, input_ch: 0, arm: false, source_mode: 0, active_clip: None,
+        id: 0,
+        kind: TrackKind::Instrument,
+        output: None,
+        volume: 0.0,
+        pan: 0.0,
+        mute: false,
+        solo: false,
+        eq_low: 0.0,
+        eq_mid: 0.0,
+        eq_high: 0.0,
+        eq_mid_f: 1000.0,
+        eq_mid_q: 0.7,
+        hpf_on: false,
+        lpf_on: false,
+        hpf_hz: 20.0,
+        lpf_hz: 20000.0,
+        sends: [0.0; 4],
+        mono: false,
+        input_ch: 0,
+        arm: false,
+        source_mode: 0,
+        active_clip: None,
     };
 }
-impl Default for TrackAudio { fn default() -> Self { Self::EMPTY } }
+impl Default for TrackAudio {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
 
 /// Metadatos POD de un clip (lo que el motor necesita para decidir sin locks).
 #[derive(Clone, Copy, Debug)]
@@ -78,13 +101,19 @@ pub struct ClipMeta {
     pub groove_loop_ticks: u32,
     pub groove_content_offset_tick: u32,
     pub groove_pattern_id: u64,
+    pub playback_rate: f32,
 }
 
 impl ClipMeta {
     pub const EMPTY: Self = ClipMeta {
-        exists: false, launch_mode: LaunchMode::Trigger, quantize: Quantize::One,
-        follow_action: FollowAction::None, follow_bars: 0, loop_bars: 1,
-        loop_count: 0, probability: 1.0,
+        exists: false,
+        launch_mode: LaunchMode::Trigger,
+        quantize: Quantize::One,
+        follow_action: FollowAction::None,
+        follow_bars: 0,
+        loop_bars: 1,
+        loop_count: 0,
+        probability: 1.0,
         loop_start_sec: 0.0,
         muted: false,
         seed: 0,
@@ -92,15 +121,24 @@ impl ClipMeta {
         groove_loop_ticks: 0,
         groove_content_offset_tick: 0,
         groove_pattern_id: 0,
+        playback_rate: 1.0,
     };
 }
 impl ClipMeta {
     pub fn effective_loop_ticks(&self) -> u64 {
-        if self.groove { self.groove_loop_ticks.max(1) as u64 } else { self.loop_bars.max(1) as u64 * TICKS_PER_BAR }
+        if self.groove {
+            self.groove_loop_ticks.max(1) as u64
+        } else {
+            self.loop_bars.max(1) as u64 * TICKS_PER_BAR
+        }
     }
 }
 
-impl Default for ClipMeta { fn default() -> Self { Self::EMPTY } }
+impl Default for ClipMeta {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct SessionAudio {
@@ -148,16 +186,31 @@ pub struct SessionAudio {
 impl Default for SessionAudio {
     fn default() -> Self {
         SessionAudio {
-            tracks: [TrackAudio::EMPTY; MAX_TRACKS], track_count: 0, any_solo: false,
-            tempo: 120.0, playing: false, master_volume: 0.8, groove_master: 1.0,
-            groove_fx_pitch: 0.5, groove_fx_filter: 0.5, groove_fx_perform: 0.0,
+            tracks: [TrackAudio::EMPTY; MAX_TRACKS],
+            track_count: 0,
+            any_solo: false,
+            tempo: 120.0,
+            playing: false,
+            master_volume: 0.8,
+            groove_master: 1.0,
+            groove_fx_pitch: 0.5,
+            groove_fx_filter: 0.5,
+            groove_fx_perform: 0.0,
             fx_return_mode: crate::session::FX_RETURN_REVERB,
-            fx_return_level: 0.6, fx_return_time: 0.5, fx_return_tone: 0.5,
+            fx_return_level: 0.6,
+            fx_return_time: 0.5,
+            fx_return_tone: 0.5,
             rec_seq: 0,
             mod_snapshot: ModSnapshotRt::default(),
-            quantize: Quantize::One, fill_mode: false, metronome: false,
-            metronome_mode: 0, metronome_subdiv: 1,
-            recording: false, rec_track: 0, rec_scene: 0, rec_loop_ticks: 3840,
+            quantize: Quantize::One,
+            fill_mode: false,
+            metronome: false,
+            metronome_mode: 0,
+            metronome_subdiv: 1,
+            recording: false,
+            rec_track: 0,
+            rec_scene: 0,
+            rec_loop_ticks: 3840,
             rec_q_ticks: 0,
             overdub: false,
             groove_loop_ticks: 0,
@@ -171,10 +224,15 @@ impl SessionAudio {
         let (rt, rs, rl) = s.record_target();
         let mut out = SessionAudio {
             track_count: s.tracks.len().min(MAX_TRACKS) as u8,
-            recording: s.recording, rec_track: rt as u8, rec_scene: rs as u8, rec_loop_ticks: rl,
+            recording: s.recording,
+            rec_track: rt as u8,
+            rec_scene: rs as u8,
+            rec_loop_ticks: rl,
             rec_q_ticks: s.quantize.ticks() as u32,
             overdub: s.overdub,
-            tempo: s.tempo, playing: s.playing, master_volume: s.master_volume,
+            tempo: s.tempo,
+            playing: s.playing,
+            master_volume: s.master_volume,
             groove_master: s.groove_master,
             groove_fx_pitch: s.groove_fx_pitch,
             groove_fx_filter: s.groove_fx_filter,
@@ -184,8 +242,11 @@ impl SessionAudio {
             fx_return_time: s.fx_return_time,
             fx_return_tone: s.fx_return_tone,
             rec_seq: s.rec_seq,
-            quantize: s.quantize, fill_mode: s.fill_mode, metronome: s.metronome,
-            metronome_mode: s.metronome_mode, metronome_subdiv: s.metronome_subdiv,
+            quantize: s.quantize,
+            fill_mode: s.fill_mode,
+            metronome: s.metronome,
+            metronome_mode: s.metronome_mode,
+            metronome_subdiv: s.metronome_subdiv,
             ..Default::default()
         };
         for (ti, tr) in s.tracks.iter().enumerate().take(MAX_TRACKS) {
@@ -193,25 +254,50 @@ impl SessionAudio {
             for (si, slot) in tr.clips.iter().enumerate() {
                 if let Some(c) = slot {
                     out.clips[ti * MAX_SCENES + si] = ClipMeta {
-                        exists: !matches!(c.state, ClipState::Recording | ClipState::RecQueued | ClipState::Overdubbing)
-                            && !c.muted,
-                        launch_mode: c.launch_mode, quantize: c.quantize,
-                        follow_action: c.follow_action, follow_bars: c.follow_bars,
-                        loop_bars: c.loop_bars.max(1), loop_count: c.loop_count,
+                        exists: !matches!(
+                            c.state,
+                            ClipState::Recording | ClipState::RecQueued | ClipState::Overdubbing
+                        ) && !c.muted,
+                        launch_mode: c.launch_mode,
+                        quantize: c.quantize,
+                        follow_action: c.follow_action,
+                        follow_bars: c.follow_bars,
+                        loop_bars: c.loop_bars.max(1),
+                        loop_count: c.loop_count,
                         probability: c.probability,
                         loop_start_sec: c.loop_start_sec,
                         muted: c.muted,
                         seed: c.seed,
                         groove: c.groove_sequence.is_some() && crate::track::is_groove_track(tr),
                         groove_loop_ticks: c.groove_loop_ticks(),
-                        groove_content_offset_tick: c.groove_sequence.as_ref().map(|g| g.content_offset_tick).unwrap_or(0).min(u32::MAX as u64) as u32,
-                        groove_pattern_id: c.groove_sequence.as_ref().and_then(|g| g.blocks.first()).map(|b| b.pattern_id).unwrap_or(0),
+                        groove_content_offset_tick: c
+                            .groove_sequence
+                            .as_ref()
+                            .map(|g| g.content_offset_tick)
+                            .unwrap_or(0)
+                            .min(u32::MAX as u64)
+                            as u32,
+                        groove_pattern_id: c
+                            .groove_sequence
+                            .as_ref()
+                            .and_then(|g| g.blocks.first())
+                            .map(|b| b.pattern_id)
+                            .unwrap_or(0),
+                        playback_rate: c.playback_rate,
                     };
                     if active.is_none()
-                        && matches!(c.state, ClipState::Playing | ClipState::Triggered | ClipState::Recording | ClipState::Overdubbing)
+                        && matches!(
+                            c.state,
+                            ClipState::Playing
+                                | ClipState::Triggered
+                                | ClipState::Recording
+                                | ClipState::Overdubbing
+                        )
                     {
                         active = Some(ClipAudioRef {
-                            track_idx: ti as u8, scene_idx: si as u8, state: c.state,
+                            track_idx: ti as u8,
+                            scene_idx: si as u8,
+                            state: c.state,
                             playhead: 0,
                             // Groove: la longitud real es la de la secuencia, no
                             // `loop_bars`. Si difieren, la fase publicada para el
@@ -222,13 +308,30 @@ impl SessionAudio {
                 }
             }
             out.tracks[ti] = TrackAudio {
-                id: tr.id, kind: tr.kind, output: tr.output,
-                volume: tr.volume, pan: tr.pan, mute: tr.mute, solo: tr.solo,
-                eq_low: tr.eq_low, eq_mid: tr.eq_mid, eq_high: tr.eq_high,
-                eq_mid_f: tr.eq_mid_f, eq_mid_q: tr.eq_mid_q,
-                hpf_on: tr.hpf_on, lpf_on: tr.lpf_on, hpf_hz: tr.hpf_hz, lpf_hz: tr.lpf_hz,
-                sends: tr.sends, mono: tr.mono, input_ch: tr.input_channel, arm: tr.arm,
-                source_mode: match tr.source_mode { crate::arrangement::TrackSourceMode::Arranger => 1, _ => 0 },
+                id: tr.id,
+                kind: tr.kind,
+                output: tr.output,
+                volume: tr.volume,
+                pan: tr.pan,
+                mute: tr.mute,
+                solo: tr.solo,
+                eq_low: tr.eq_low,
+                eq_mid: tr.eq_mid,
+                eq_high: tr.eq_high,
+                eq_mid_f: tr.eq_mid_f,
+                eq_mid_q: tr.eq_mid_q,
+                hpf_on: tr.hpf_on,
+                lpf_on: tr.lpf_on,
+                hpf_hz: tr.hpf_hz,
+                lpf_hz: tr.lpf_hz,
+                sends: tr.sends,
+                mono: tr.mono,
+                input_ch: tr.input_channel,
+                arm: tr.arm,
+                source_mode: match tr.source_mode {
+                    crate::arrangement::TrackSourceMode::Arranger => 1,
+                    _ => 0,
+                },
                 active_clip: active,
             };
             out.any_solo |= tr.solo;
@@ -257,10 +360,16 @@ mod rec_clip_no_launch_tests {
         let (t, s, _) = st.record_target();
         let audio = SessionAudio::from_state(&st);
         assert!(audio.recording);
-        assert!(!audio.clip_meta(t, s).exists, "RecQueued no debe lanzarse como reproduccion");
+        assert!(
+            !audio.clip_meta(t, s).exists,
+            "RecQueued no debe lanzarse como reproduccion"
+        );
         st.apply_control(ControlCmd::Record);
         let audio2 = SessionAudio::from_state(&st);
-        assert!(audio2.clip_meta(t, s).exists, "al desarmar vuelve a ser lanzable");
+        assert!(
+            audio2.clip_meta(t, s).exists,
+            "al desarmar vuelve a ser lanzable"
+        );
     }
 
     #[test]

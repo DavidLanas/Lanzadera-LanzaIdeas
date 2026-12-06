@@ -220,14 +220,18 @@ impl GroovePatternBank {
 
     /// Nombre editable; `PatternId` no cambia.
     pub fn rename(&mut self, id: PatternId, name: impl Into<String>) -> bool {
-        let Some(p) = self.pattern_mut(id) else { return false; };
+        let Some(p) = self.pattern_mut(id) else {
+            return false;
+        };
         p.name = name.into();
         true
     }
 
     /// Reorderable bank. `PatternId`, references in `PatternBlock`, stay stable.
     pub fn move_pattern(&mut self, from: usize, to: usize) -> bool {
-        if from >= self.patterns.len() || self.patterns.is_empty() { return false; }
+        if from >= self.patterns.len() || self.patterns.is_empty() {
+            return false;
+        }
         let to = to.min(self.patterns.len() - 1);
         let p = self.patterns.remove(from);
         self.patterns.insert(to, p);
@@ -236,7 +240,11 @@ impl GroovePatternBank {
 
     /// Count `PatternId` uses across global patterns and clip mini-arranges.
     pub fn use_count_in(&self, id: PatternId, sequences: &[PatternSequenceClip]) -> usize {
-        sequences.iter().flat_map(|s| s.blocks.iter()).filter(|b| b.pattern_id == id).count()
+        sequences
+            .iter()
+            .flat_map(|s| s.blocks.iter())
+            .filter(|b| b.pattern_id == id)
+            .count()
     }
 
     fn clone_unique(&mut self, id: PatternId) -> Option<PatternId> {
@@ -251,25 +259,38 @@ impl GroovePatternBank {
 
     /// Make unique at **block** level: clone pattern and rewire only `block_index`.
     pub fn make_unique_block(
-        &mut self, id: PatternId, sequence: &mut PatternSequenceClip, block_index: usize,
+        &mut self,
+        id: PatternId,
+        sequence: &mut PatternSequenceClip,
+        block_index: usize,
     ) -> Option<PatternId> {
-        if sequence.blocks.get(block_index).map(|b| b.pattern_id) != Some(id) { return None; }
+        if sequence.blocks.get(block_index).map(|b| b.pattern_id) != Some(id) {
+            return None;
+        }
         let new_id = self.clone_unique(id)?;
         sequence.blocks[block_index].pattern_id = new_id;
         Some(new_id)
     }
 
     /// Make unique at **clip** level: clone once and rewire every matching block in this clip.
-    pub fn make_unique_clip(&mut self, id: PatternId, sequence: &mut PatternSequenceClip) -> Option<PatternId> {
+    pub fn make_unique_clip(
+        &mut self,
+        id: PatternId,
+        sequence: &mut PatternSequenceClip,
+    ) -> Option<PatternId> {
         let new_id = self.clone_unique(id)?;
         for block in &mut sequence.blocks {
-            if block.pattern_id == id { block.pattern_id = new_id; }
+            if block.pattern_id == id {
+                block.pattern_id = new_id;
+            }
         }
         Some(new_id)
     }
 
     /// FL-style shared pattern clone without rewiring anything.
-    pub fn duplicate_shared(&mut self, id: PatternId) -> Option<PatternId> { self.duplicate(id) }
+    pub fn duplicate_shared(&mut self, id: PatternId) -> Option<PatternId> {
+        self.duplicate(id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -356,7 +377,10 @@ impl PatternSequenceClip {
         self.length_ticks.max(1)
     }
     pub fn to_midi_notes(&self, bank: &GroovePatternBank, note_base: u8) -> Vec<MidiNote> {
-        self.to_groove_notes(bank, note_base).into_iter().map(|n| n.midi).collect()
+        self.to_groove_notes(bank, note_base)
+            .into_iter()
+            .map(|n| n.midi)
+            .collect()
     }
 
     /// Same expansion as [`PatternSequenceClip::to_midi_notes`] but keeps, for
@@ -482,13 +506,43 @@ mod groove_note_tests {
         let mut bank = GroovePatternBank::default();
         let id1 = bank.alloc_pattern("A");
         let id2 = bank.alloc_pattern("B");
-        bank.pattern_mut(id1).unwrap().set_cell(0, 0, GrooveCell { vel: 100, ghost: false });
-        bank.pattern_mut(id2).unwrap().set_cell(1, 4, GrooveCell { vel: 90, ghost: false });
+        bank.pattern_mut(id1).unwrap().set_cell(
+            0,
+            0,
+            GrooveCell {
+                vel: 100,
+                ghost: false,
+            },
+        );
+        bank.pattern_mut(id2).unwrap().set_cell(
+            1,
+            4,
+            GrooveCell {
+                vel: 90,
+                ghost: false,
+            },
+        );
         let seq = PatternSequenceClip {
             length_ticks: 2 * crate::TICKS_PER_BAR,
             blocks: vec![
-                PatternBlock { pattern_id: id1, start_tick: 0, length_ticks: crate::TICKS_PER_BAR, repeats: 1, transpose: 0, muted: false, content_offset_tick: 0 },
-                PatternBlock { pattern_id: id2, start_tick: crate::TICKS_PER_BAR, length_ticks: crate::TICKS_PER_BAR, repeats: 1, transpose: 0, muted: false, content_offset_tick: 0 },
+                PatternBlock {
+                    pattern_id: id1,
+                    start_tick: 0,
+                    length_ticks: crate::TICKS_PER_BAR,
+                    repeats: 1,
+                    transpose: 0,
+                    muted: false,
+                    content_offset_tick: 0,
+                },
+                PatternBlock {
+                    pattern_id: id2,
+                    start_tick: crate::TICKS_PER_BAR,
+                    length_ticks: crate::TICKS_PER_BAR,
+                    repeats: 1,
+                    transpose: 0,
+                    muted: false,
+                    content_offset_tick: 0,
+                },
             ],
             ..Default::default()
         };
@@ -496,10 +550,20 @@ mod groove_note_tests {
         let gn = seq.to_groove_notes(&bank, 36);
         assert_eq!(midi.len(), gn.len());
         let ids: std::collections::HashSet<u64> = gn.iter().map(|n| n.pattern_id).collect();
-        assert!(ids.contains(&id1) && ids.contains(&id2), "per-pattern provenance: {ids:?}");
-        assert!(gn.iter().any(|n| n.pattern_id == id1 && n.block_index == 0 && n.pad == 0 && n.step == 0));
-        assert!(gn.iter().any(|n| n.pattern_id == id2 && n.block_index == 1 && n.pad == 1 && n.step == 4));
-        assert!(gn.iter().any(|n| n.midi.tick_start == crate::TICKS_PER_BAR as u32 + 4 * GROOVE_TICKS_PER_STEP as u32));
+        assert!(
+            ids.contains(&id1) && ids.contains(&id2),
+            "per-pattern provenance: {ids:?}"
+        );
+        assert!(gn
+            .iter()
+            .any(|n| n.pattern_id == id1 && n.block_index == 0 && n.pad == 0 && n.step == 0));
+        assert!(gn
+            .iter()
+            .any(|n| n.pattern_id == id2 && n.block_index == 1 && n.pad == 1 && n.step == 4));
+        assert!(gn
+            .iter()
+            .any(|n| n.midi.tick_start
+                == crate::TICKS_PER_BAR as u32 + 4 * GROOVE_TICKS_PER_STEP as u32));
     }
 }
 
@@ -513,22 +577,48 @@ mod sparse_cells_tests {
     fn groove_cells_roundtrip_is_sparse_and_backwards_compatible() {
         let mut p = GroovePattern::default();
         p.bars = 2;
-        p.set_cell(3, 5, GrooveCell { vel: 111, ghost: true });
+        p.set_cell(
+            3,
+            5,
+            GrooveCell {
+                vel: 111,
+                ghost: true,
+            },
+        );
         let json = serde_json::to_string(&p).unwrap();
-        assert!(json.len() < 2000, "JSON disperso demasiado grande: {}", json.len());
+        assert!(
+            json.len() < 2000,
+            "JSON disperso demasiado grande: {}",
+            json.len()
+        );
         let back: GroovePattern = serde_json::from_str(&json).unwrap();
         assert_eq!(back.bars, 2);
         assert_eq!(back.cell.len(), 25 * GROOVE_STEPS_PER_BAR * GROOVE_MAX_BARS);
-        assert_eq!(back.cell_at(3, 5), GrooveCell { vel: 111, ghost: true });
+        assert_eq!(
+            back.cell_at(3, 5),
+            GrooveCell {
+                vel: 111,
+                ghost: true
+            }
+        );
         assert_eq!(back.cell_at(0, 0), GrooveCell::default());
 
         // Formato antiguo: array completo de objetos.
         let legacy = format!(
             r#"{{"id":1,"name":"P","color":[1,2,3],"bars":1,"cell":[{},{{"vel":20,"ghost":false}}]}}"#,
-            (0..1277).map(|_| r#"{"vel":0,"ghost":false}"#).collect::<Vec<_>>().join(",")
+            (0..1277)
+                .map(|_| r#"{"vel":0,"ghost":false}"#)
+                .collect::<Vec<_>>()
+                .join(",")
         );
         let old: GroovePattern = serde_json::from_str(&legacy).unwrap();
-        assert_eq!(old.cell_at(0, 1277), GrooveCell { vel: 20, ghost: false });
+        assert_eq!(
+            old.cell_at(0, 1277),
+            GrooveCell {
+                vel: 20,
+                ghost: false
+            }
+        );
         assert_eq!(old.cell.len(), 25 * GROOVE_STEPS_PER_BAR * GROOVE_MAX_BARS);
     }
 }

@@ -13,9 +13,9 @@
 //! (MIT/Apache-2.0). En modo flotante (`is_floating = true`), el plugin crea su
 //! propia ventana OS sin necesitar un XID de padre — compatible con X11 y Wayland.
 
+use crate::theme::T;
 use egui::{Color32, FontId, RichText, Slider, Stroke};
 use lanzadera_engine::shared::SessionShared;
-use crate::theme::T;
 
 /// Estado de la ventana de plugin para una pista concreta.
 #[derive(Default)]
@@ -28,7 +28,12 @@ pub struct PluginParamWindow {
 
 impl PluginParamWindow {
     pub fn new(track: usize) -> Self {
-        Self { track, open: false, search: String::new(), native_requested: false }
+        Self {
+            track,
+            open: false,
+            search: String::new(),
+            native_requested: false,
+        }
     }
 }
 
@@ -38,13 +43,18 @@ pub struct PluginWindows {
 }
 
 impl Default for PluginWindows {
-    fn default() -> Self { Self { windows: Vec::new() } }
+    fn default() -> Self {
+        Self {
+            windows: Vec::new(),
+        }
+    }
 }
 
 impl PluginWindows {
     pub fn open(&mut self, t: usize) {
         while self.windows.len() <= t {
-            self.windows.push(PluginParamWindow::new(self.windows.len()));
+            self.windows
+                .push(PluginParamWindow::new(self.windows.len()));
         }
         self.windows[t].open = true;
         self.windows[t].native_requested = false;
@@ -53,7 +63,9 @@ impl PluginWindows {
     pub fn show(&mut self, ctx: &egui::Context, shared: &SessionShared) -> Vec<usize> {
         let mut native_requests = Vec::new();
         for w in self.windows.iter_mut() {
-            if !w.open { continue; }
+            if !w.open {
+                continue;
+            }
             if let Some(r) = show_one(ctx, w, shared) {
                 native_requests.push(r);
             }
@@ -62,13 +74,19 @@ impl PluginWindows {
     }
 }
 
-fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShared) -> Option<usize> {
+fn show_one(
+    ctx: &egui::Context,
+    w: &mut PluginParamWindow,
+    shared: &SessionShared,
+) -> Option<usize> {
     let t = w.track;
 
     let (plugin_name, plugin_path, params) = {
         let st = shared.state.lock().unwrap();
         let tr = st.tracks.get(t)?;
-        let name = tr.plugin_path.as_deref()
+        let name = tr
+            .plugin_path
+            .as_deref()
             .and_then(|p| p.rsplit('/').next())
             .unwrap_or("Plugin")
             .trim_end_matches(".clap")
@@ -79,7 +97,10 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
         (name, path, params)
     };
 
-    if plugin_path.is_empty() { w.open = false; return None; }
+    if plugin_path.is_empty() {
+        w.open = false;
+        return None;
+    }
 
     let title = format!("{} — Pista {}", plugin_name, t + 1);
     let mut native_requested = None;
@@ -94,8 +115,13 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
         .collapsible(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&plugin_name).strong().size(13.0).color(T.accent))
-                    .on_hover_text(&plugin_path);
+                ui.label(
+                    RichText::new(&plugin_name)
+                        .strong()
+                        .size(13.0)
+                        .color(T.accent),
+                )
+                .on_hover_text(&plugin_path);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if lanzadera_engine::CLAP_ENABLED {
                         let btn = egui::Button::new("🖥 GUI nativa")
@@ -105,10 +131,14 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
                                 T.panel.b().saturating_add(24),
                             ))
                             .stroke(Stroke::new(1.0, T.accent.gamma_multiply(0.6)));
-                        if ui.add(btn).on_hover_text(
-                            "Abre la interfaz gráfica propia del plugin (ventana flotante).\n\
-                             Requiere que el plugin soporte el modo flotante CLAP GUI."
-                        ).clicked() {
+                        if ui
+                            .add(btn)
+                            .on_hover_text(
+                                "Abre la interfaz gráfica propia del plugin (ventana flotante).\n\
+                             Requiere que el plugin soporte el modo flotante CLAP GUI.",
+                            )
+                            .clicked()
+                        {
                             native_requested = Some(t);
                         }
                     }
@@ -117,21 +147,34 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
             ui.separator();
 
             if params.is_empty() {
-                ui.label(RichText::new("Sin parámetros expuestos por este plugin.")
-                    .size(11.0).color(T.text_dim));
+                ui.label(
+                    RichText::new("Sin parámetros expuestos por este plugin.")
+                        .size(11.0)
+                        .color(T.text_dim),
+                );
                 return;
             }
 
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🔍").size(11.0));
                 ui.text_edit_singleline(&mut w.search);
-                if ui.small_button("✖").on_hover_text("Limpiar").clicked() { w.search.clear(); }
+                if ui.small_button("✖").on_hover_text("Limpiar").clicked() {
+                    w.search.clear();
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let visible = if w.search.is_empty() { params.len() } else {
-                        params.iter().filter(|(_, n, _)| filter_match(n, &w.search)).count()
+                    let visible = if w.search.is_empty() {
+                        params.len()
+                    } else {
+                        params
+                            .iter()
+                            .filter(|(_, n, _)| filter_match(n, &w.search))
+                            .count()
                     };
-                    ui.label(RichText::new(format!("{}/{}", visible, params.len()))
-                        .size(9.0).color(T.text_dim));
+                    ui.label(
+                        RichText::new(format!("{}/{}", visible, params.len()))
+                            .size(9.0)
+                            .color(T.text_dim),
+                    );
                 });
             });
             ui.add_space(2.0);
@@ -147,21 +190,38 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
                         .min_col_width(0.0)
                         .show(ui, |ui| {
                             for (_idx, (_id, name, value)) in params.iter().enumerate() {
-                                if !filter.is_empty() && !filter_match(name, &filter) { continue; }
-                                ui.label(RichText::new(trunc(name, 18)).size(10.0).color(T.text_dim));
+                                if !filter.is_empty() && !filter_match(name, &filter) {
+                                    continue;
+                                }
+                                ui.label(
+                                    RichText::new(trunc(name, 18)).size(10.0).color(T.text_dim),
+                                );
                                 let mut v = *value;
-                                let slider = Slider::new(&mut v, 0.0_f32..=1.0)
-                                    .show_value(false);
-                                    
+                                let slider = Slider::new(&mut v, 0.0_f32..=1.0).show_value(false);
+
                                 if ui.add_sized([160.0, 16.0], slider).changed() {
                                     let pid = _id.clone();
-                                    shared.set_remote_param_value(t, lanzadera_core::remote::DeviceRef::Instrument, pid, v);
+                                    shared.set_remote_param_value(
+                                        t,
+                                        lanzadera_core::remote::DeviceRef::Instrument,
+                                        pid,
+                                        v,
+                                    );
                                 }
-                                ui.label(RichText::new(format!("{:.3}", v))
-                                    .size(9.0).color(T.text_dim).font(FontId::monospace(9.0)));
+                                ui.label(
+                                    RichText::new(format!("{:.3}", v))
+                                        .size(9.0)
+                                        .color(T.text_dim)
+                                        .font(FontId::monospace(9.0)),
+                                );
                                 if ui.small_button("↺").on_hover_text("Resetear").clicked() {
                                     let pid = _id.clone();
-                                    shared.set_remote_param_value(t, lanzadera_core::remote::DeviceRef::Instrument, pid, 0.5);
+                                    shared.set_remote_param_value(
+                                        t,
+                                        lanzadera_core::remote::DeviceRef::Instrument,
+                                        pid,
+                                        0.5,
+                                    );
                                 }
                                 ui.end_row();
                             }
@@ -174,14 +234,18 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
                 let (badge_text, badge_color) = match ext {
                     "clap" => ("CLAP", Color32::from_rgb(80, 160, 230)),
                     "vst3" => ("VST3", Color32::from_rgb(200, 120, 60)),
-                    _      => ("PLUGIN", T.text_dim),
+                    _ => ("PLUGIN", T.text_dim),
                 };
                 let badge = RichText::new(badge_text)
-                    .size(9.0).color(badge_color)
+                    .size(9.0)
+                    .color(badge_color)
                     .background_color(badge_color.gamma_multiply(0.18));
                 ui.label(badge);
-                ui.label(RichText::new(format!("{} parámetros", params.len()))
-                    .size(9.0).color(T.text_dim));
+                ui.label(
+                    RichText::new(format!("{} parámetros", params.len()))
+                        .size(9.0)
+                        .color(T.text_dim),
+                );
             });
         });
 
@@ -190,8 +254,18 @@ fn show_one(ctx: &egui::Context, w: &mut PluginParamWindow, shared: &SessionShar
 }
 
 fn trunc(s: &str, max: usize) -> String {
-    if s.chars().count() <= max { s.to_string() }
-    else { format!("{}…", &s[..s.char_indices().nth(max.saturating_sub(1)).map(|(i,_)|i).unwrap_or(s.len())]) }
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!(
+            "{}…",
+            &s[..s
+                .char_indices()
+                .nth(max.saturating_sub(1))
+                .map(|(i, _)| i)
+                .unwrap_or(s.len())]
+        )
+    }
 }
 
 fn filter_match(name: &str, filter: &str) -> bool {

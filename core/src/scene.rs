@@ -12,6 +12,10 @@ pub struct Scene {
 
 impl Default for Scene {
     fn default() -> Self {
-        Scene { name: String::new(), color: [150, 150, 150], tempo: None }
+        Scene {
+            name: String::new(),
+            color: [150, 150, 150],
+            tempo: None,
+        }
     }
 }

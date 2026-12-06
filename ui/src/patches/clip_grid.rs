@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 David Lanas
-use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
-use super::theme_tokens as theme;
 use super::session_snapshot::*;
+use super::theme_tokens as theme;
+use egui::{
+    pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
+};
 
 /// Payload para arrastrar un clip entre celdas del grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,62 +68,85 @@ pub fn render_session_matrix(ui: &mut Ui, s: &SessionSnapshot, a: &mut ClipGridA
     let header_w = 140.0;
     let scene_header_h = 32.0;
 
-    let cell_w = ((avail.x - header_w - 40.0) / n_scenes as f32).clamp(theme::MIN_CELL_W, theme::MAX_CELL_W);
-    let cell_h = ((avail.y - scene_header_h - 40.0) / n_tracks as f32).clamp(theme::MIN_CELL_H, theme::MAX_CELL_H);
+    let cell_w =
+        ((avail.x - header_w - 40.0) / n_scenes as f32).clamp(theme::MIN_CELL_W, theme::MAX_CELL_W);
+    let cell_h = ((avail.y - scene_header_h - 40.0) / n_tracks as f32)
+        .clamp(theme::MIN_CELL_H, theme::MAX_CELL_H);
 
-    ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-        egui::Grid::new("clip_launcher_grid")
-            .spacing(vec2(4.0, 4.0))
-            .show(ui, |ui| {
-                // Vértice superior izquierdo: dos cuadrados con +/− para
-                // pistas (izquierda) y escenas (derecha).
-                corner_controls(ui, header_w, scene_header_h, a);
+    ScrollArea::both()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("clip_launcher_grid")
+                .spacing(vec2(4.0, 4.0))
+                .show(ui, |ui| {
+                    // Vértice superior izquierdo: dos cuadrados con +/− para
+                    // pistas (izquierda) y escenas (derecha).
+                    corner_controls(ui, header_w, scene_header_h, a);
 
-                for si in 0..n_scenes {
-                    let scene_name = s.scene_names.get(si).map(|n| n.as_str()).unwrap_or("");
-                    scene_header(ui, si, scene_name, cell_w, scene_header_h, a);
-                }
-                ui.end_row();
-
-                for (ti, track) in s.tracks.iter().enumerate() {
-                    let is_selected = ti == s.selected_track;
-                    track_header(ui, track, ti, header_w, cell_h, is_selected, a);
                     for si in 0..n_scenes {
-                        let clip = track.clips.get(si).and_then(|c| c.as_ref());
-                        clip_cell(ui, track, clip, ti, si, cell_w, cell_h, is_selected, a);
+                        let scene_name = s.scene_names.get(si).map(|n| n.as_str()).unwrap_or("");
+                        scene_header(ui, si, scene_name, cell_w, scene_header_h, a);
                     }
                     ui.end_row();
-                }
 
-                if let Some(g) = &s.groove {
-                    groove_track_header(ui, &g.name, header_w, cell_h, g.armed, a);
-                    for si in 0..n_scenes {
-                        groove_cell(ui, g.clips.get(si).and_then(|c| c.as_ref()), si, n_tracks - 1, cell_w, cell_h, a);
+                    for (ti, track) in s.tracks.iter().enumerate() {
+                        let is_selected = ti == s.selected_track;
+                        track_header(ui, track, ti, header_w, cell_h, is_selected, a);
+                        for si in 0..n_scenes {
+                            let clip = track.clips.get(si).and_then(|c| c.as_ref());
+                            clip_cell(ui, track, clip, ti, si, cell_w, cell_h, is_selected, a);
+                        }
+                        ui.end_row();
                     }
-                    ui.end_row();
-                }
-            });
-    });
+
+                    if let Some(g) = &s.groove {
+                        groove_track_header(ui, &g.name, header_w, cell_h, g.armed, a);
+                        for si in 0..n_scenes {
+                            groove_cell(
+                                ui,
+                                g.clips.get(si).and_then(|c| c.as_ref()),
+                                si,
+                                n_tracks - 1,
+                                cell_w,
+                                cell_h,
+                                a,
+                            );
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
 }
 
 fn render_top_bar(ui: &mut Ui, t: &TransportSnapshot, a: &mut ClipGridActions) {
     let bar_rect = ui.available_rect_before_wrap();
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{}.{}", t.bar_beat.0, t.bar_beat.1)).size(theme::FONT_LARGE).strong());
+        ui.label(
+            RichText::new(format!("{}.{}", t.bar_beat.0, t.bar_beat.1))
+                .size(theme::FONT_LARGE)
+                .strong(),
+        );
         ui.label(if t.metronome { "🔔" } else { "🔕" });
         ui.label(format!("BPM {:.1}", t.bpm));
         ui.separator();
         ui.label(format!("Q {}", t.quantize_bars));
-        if ui.small_button("Q4").clicked() { a.set_quantize = Some(4); }
-        if ui.small_button("Q1").clicked() { a.set_quantize = Some(1); }
+        if ui.small_button("Q4").clicked() {
+            a.set_quantize = Some(4);
+        }
+        if ui.small_button("Q1").clicked() {
+            a.set_quantize = Some(1);
+        }
 
         // Stop All centrado respecto a la barra completa, no pegado a la
         // izquierda: se avanza hasta la mitad exacta antes de dibujarlo.
         let btn_w = 92.0;
         let target_x = bar_rect.center().x - btn_w * 0.5;
         let cursor_x = ui.cursor().min.x;
-        if target_x > cursor_x { ui.add_space(target_x - cursor_x); }
-        if ui.add_sized(vec2(btn_w, 20.0), egui::Button::new("■ Stop All"))
+        if target_x > cursor_x {
+            ui.add_space(target_x - cursor_x);
+        }
+        if ui
+            .add_sized(vec2(btn_w, 20.0), egui::Button::new("■ Stop All"))
             .on_hover_text("Detener todos los clips y la grabación")
             .clicked()
         {
@@ -131,7 +156,11 @@ fn render_top_bar(ui: &mut Ui, t: &TransportSnapshot, a: &mut ClipGridActions) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if t.rec_queued {
                 let c = 4_i32 - (t.beat_in_bar as i32 % 4);
-                ui.label(RichText::new(format!("● REC {}", c)).color(theme::RED).strong());
+                ui.label(
+                    RichText::new(format!("● REC {}", c))
+                        .color(theme::RED)
+                        .strong(),
+                );
             }
         });
     });
@@ -146,18 +175,38 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
     let tracks_rect = Rect::from_min_size(Pos2::new(cell.left(), top), Vec2::splat(sq));
     let scenes_rect = tracks_rect.translate(Vec2::new(sq + 6.0, 0.0));
 
-    let tracks = ui.interact(tracks_rect, ui.id().with("clip_corner_tracks"), Sense::click());
-    let scenes = ui.interact(scenes_rect, ui.id().with("clip_corner_scenes"), Sense::click());
+    let tracks = ui.interact(
+        tracks_rect,
+        ui.id().with("clip_corner_tracks"),
+        Sense::click(),
+    );
+    let scenes = ui.interact(
+        scenes_rect,
+        ui.id().with("clip_corner_scenes"),
+        Sense::click(),
+    );
 
     let p = ui.painter();
     for (rect, top_lbl, bot_lbl, tip_top, tip_bot, resp, top_action, bot_action) in [
         (
-            tracks_rect, "+", "−", "Añadir pista al final", "Eliminar la pista seleccionada",
-            &tracks, 0u8, 1u8,
+            tracks_rect,
+            "+",
+            "−",
+            "Añadir pista al final",
+            "Eliminar la pista seleccionada",
+            &tracks,
+            0u8,
+            1u8,
         ),
         (
-            scenes_rect, "+", "−", "Añadir escena al final", "Eliminar la escena seleccionada",
-            &scenes, 2u8, 3u8,
+            scenes_rect,
+            "+",
+            "−",
+            "Añadir escena al final",
+            "Eliminar la escena seleccionada",
+            &scenes,
+            2u8,
+            3u8,
         ),
     ] {
         p.rect_filled(rect, 4.0, theme::TRACK_HEADER_BG);
@@ -167,23 +216,51 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
         let top_hover = hover.map(|pos| pos.y < mid).unwrap_or(false);
         let bot_hover = hover.map(|pos| pos.y >= mid).unwrap_or(false);
         if top_hover {
-            p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, mid)), 4.0,
-                Color32::from_rgba_unmultiplied(63, 212, 90, 26));
+            p.rect_filled(
+                Rect::from_min_max(rect.min, Pos2::new(rect.max.x, mid)),
+                4.0,
+                Color32::from_rgba_unmultiplied(63, 212, 90, 26),
+            );
         }
         if bot_hover {
-            p.rect_filled(Rect::from_min_max(Pos2::new(rect.min.x, mid), rect.max), 4.0,
-                Color32::from_rgba_unmultiplied(232, 92, 92, 26));
+            p.rect_filled(
+                Rect::from_min_max(Pos2::new(rect.min.x, mid), rect.max),
+                4.0,
+                Color32::from_rgba_unmultiplied(232, 92, 92, 26),
+            );
         }
-        p.line_segment([Pos2::new(rect.left() + 4.0, mid), Pos2::new(rect.right() - 4.0, mid)],
-            Stroke::new(1.0, theme::GRID_LINE));
-        p.text(Pos2::new(rect.center().x, rect.top() + rect.height() * 0.25), Align2::CENTER_CENTER,
-            top_lbl, FontId::proportional(13.0), theme::TEXT_COLOR);
-        p.text(Pos2::new(rect.center().x, rect.top() + rect.height() * 0.75), Align2::CENTER_CENTER,
-            bot_lbl, FontId::proportional(13.0), theme::TEXT_COLOR);
+        p.line_segment(
+            [
+                Pos2::new(rect.left() + 4.0, mid),
+                Pos2::new(rect.right() - 4.0, mid),
+            ],
+            Stroke::new(1.0, theme::GRID_LINE),
+        );
+        p.text(
+            Pos2::new(rect.center().x, rect.top() + rect.height() * 0.25),
+            Align2::CENTER_CENTER,
+            top_lbl,
+            FontId::proportional(13.0),
+            theme::TEXT_COLOR,
+        );
+        p.text(
+            Pos2::new(rect.center().x, rect.top() + rect.height() * 0.75),
+            Align2::CENTER_CENTER,
+            bot_lbl,
+            FontId::proportional(13.0),
+            theme::TEXT_COLOR,
+        );
 
-        let tip = if top_hover { tip_top } else if bot_hover { tip_bot } else { "" };
+        let tip = if top_hover {
+            tip_top
+        } else if bot_hover {
+            tip_bot
+        } else {
+            ""
+        };
         if !tip.is_empty() {
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), tip.to_string()));
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), tip.to_string()));
             resp.clone().on_hover_text(tip);
         }
         if resp.clicked() {
@@ -203,7 +280,8 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
 fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mut ClipGridActions) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     ui.painter().rect_filled(rect, 4.0, theme::SCENE_COL_BG);
-    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, theme::GRID_LINE));
+    ui.painter()
+        .rect_stroke(rect, 4.0, Stroke::new(1.0, theme::GRID_LINE));
 
     let label = if scene_name.trim().is_empty() {
         format!("Escena {}", si + 1)
@@ -218,10 +296,21 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
         theme::TEXT_COLOR,
     );
 
-    let btn_rect = Rect::from_min_size(rect.right_center() - Vec2::new(24.0, 10.0), Vec2::new(18.0, 18.0));
-    ui.painter().rect_filled(btn_rect, 3.0, Color32::from_rgb(52, 56, 66));
-    ui.painter().rect_stroke(btn_rect, 3.0, Stroke::new(1.0, theme::GRID_LINE));
-    ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, "▶", FontId::proportional(11.0), theme::TEXT_COLOR);
+    let btn_rect = Rect::from_min_size(
+        rect.right_center() - Vec2::new(24.0, 10.0),
+        Vec2::new(18.0, 18.0),
+    );
+    ui.painter()
+        .rect_filled(btn_rect, 3.0, Color32::from_rgb(52, 56, 66));
+    ui.painter()
+        .rect_stroke(btn_rect, 3.0, Stroke::new(1.0, theme::GRID_LINE));
+    ui.painter().text(
+        btn_rect.center(),
+        Align2::CENTER_CENTER,
+        "▶",
+        FontId::proportional(11.0),
+        theme::TEXT_COLOR,
+    );
 
     if resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -232,26 +321,67 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
     }
 
     if resp.hovered() {
-        ui.painter().rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(63, 212, 90, 18));
+        ui.painter()
+            .rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(63, 212, 90, 18));
     }
     resp.context_menu(|ui| {
-        let del = ui.button("🗑 Eliminar escena"); if del.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Eliminar esta escena".to_string())); } if del.clicked() { a.remove_scene = Some(si); ui.close_menu(); }
-        let add = ui.button("+ Añadir escena"); if add.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Añadir una nueva escena".to_string())); } if add.clicked() { a.add_scene = true; ui.close_menu(); }
+        let del = ui.button("🗑 Eliminar escena");
+        if del.hovered() {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("hover_hint"),
+                    "Eliminar esta escena".to_string(),
+                )
+            });
+        }
+        if del.clicked() {
+            a.remove_scene = Some(si);
+            ui.close_menu();
+        }
+        let add = ui.button("+ Añadir escena");
+        if add.hovered() {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("hover_hint"),
+                    "Añadir una nueva escena".to_string(),
+                )
+            });
+        }
+        if add.clicked() {
+            a.add_scene = true;
+            ui.close_menu();
+        }
     });
 }
 
-fn track_header(ui: &mut Ui, t: &TrackSnapshot, track_idx: usize, w: f32, h: f32, is_selected: bool, a: &mut ClipGridActions) {
+fn track_header(
+    ui: &mut Ui,
+    t: &TrackSnapshot,
+    track_idx: usize,
+    w: f32,
+    h: f32,
+    is_selected: bool,
+    a: &mut ClipGridActions,
+) {
     let (outer, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let p = ui.painter();
 
     p.rect_filled(outer, 2.0, theme::TRACK_HEADER_BG);
-    p.rect_filled(Rect::from_min_size(outer.min, Vec2::new(5.0, h)), 2.0, t.color);
+    p.rect_filled(
+        Rect::from_min_size(outer.min, Vec2::new(5.0, h)),
+        2.0,
+        t.color,
+    );
     p.rect_stroke(
         outer.shrink(0.5),
         2.0,
         Stroke::new(
             if is_selected { 1.5 } else { 1.0 },
-            if is_selected { crate::theme::T.accent_gold } else { theme::GRID_LINE },
+            if is_selected {
+                crate::theme::T.accent_gold
+            } else {
+                theme::GRID_LINE
+            },
         ),
     );
 
@@ -263,11 +393,22 @@ fn track_header(ui: &mut Ui, t: &TrackSnapshot, track_idx: usize, w: f32, h: f32
         theme::TEXT_COLOR,
     );
 
-    let m = Rect::from_min_size(Pos2::new(outer.left() + 10.0, outer.bottom() - 8.0), Vec2::new(w - 16.0, 4.0));
+    let m = Rect::from_min_size(
+        Pos2::new(outer.left() + 10.0, outer.bottom() - 8.0),
+        Vec2::new(w - 16.0, 4.0),
+    );
     p.rect_filled(m, 1.0, theme::METER_BG);
     let meter = t.meter_level.clamp(0.0, 1.0);
-    let meter_col = if meter > 0.85 { crate::theme::T.meter_high } else { theme::METER_FILL };
-    p.rect_filled(Rect::from_min_size(m.min, Vec2::new(m.width() * meter, 4.0)), 1.0, meter_col);
+    let meter_col = if meter > 0.85 {
+        crate::theme::T.meter_high
+    } else {
+        theme::METER_FILL
+    };
+    p.rect_filled(
+        Rect::from_min_size(m.min, Vec2::new(m.width() * meter, 4.0)),
+        1.0,
+        meter_col,
+    );
 
     let bw = 22.0;
     let bh = 18.0;
@@ -280,31 +421,58 @@ fn track_header(ui: &mut Ui, t: &TrackSnapshot, track_idx: usize, w: f32, h: f32
     let stop = solo.translate(Vec2::new(bw + 3.0, 0.0));
 
     for (r, label, active, col) in [
-        (arm,  "●", t.armed,  Color32::from_rgb(232, 92, 92)),
-        (mute, "M", t.muted,  Color32::from_rgb(240, 200, 70)),
+        (arm, "●", t.armed, Color32::from_rgb(232, 92, 92)),
+        (mute, "M", t.muted, Color32::from_rgb(240, 200, 70)),
         (solo, "S", t.soloed, Color32::from_rgb(240, 152, 72)),
     ] {
-        let fill = if active { col } else { Color32::from_rgb(52, 56, 66) };
-        let txt = if active && label == "M" { Color32::from_rgb(30, 30, 30) } else { theme::TEXT_COLOR };
+        let fill = if active {
+            col
+        } else {
+            Color32::from_rgb(52, 56, 66)
+        };
+        let txt = if active && label == "M" {
+            Color32::from_rgb(30, 30, 30)
+        } else {
+            theme::TEXT_COLOR
+        };
         p.rect_filled(r, 3.0, fill);
         p.rect_stroke(r, 3.0, Stroke::new(1.0, theme::GRID_LINE));
-        p.text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(10.0), txt);
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(10.0),
+            txt,
+        );
     }
     p.rect_filled(stop, 3.0, Color32::from_rgb(52, 56, 66));
     p.rect_stroke(stop, 3.0, Stroke::new(1.0, theme::GRID_LINE));
-    p.text(stop.center(), Align2::CENTER_CENTER, "■", FontId::proportional(10.0), theme::TEXT_COLOR);
+    p.text(
+        stop.center(),
+        Align2::CENTER_CENTER,
+        "■",
+        FontId::proportional(10.0),
+        theme::TEXT_COLOR,
+    );
 
     if resp.hovered() {
         // Al recorrer pistas con el ratón, el Inspector ya muestra los
         // parámetros de esa pista; no hace falta hacer click primero.
         a.hover_track = Some(track_idx);
         if let Some(pos) = ui.ctx().pointer_hover_pos() {
-            let tip = if arm.contains(pos) { "Armar pista para grabar" }
-                else if mute.contains(pos) { "Silenciar pista (Mute)" }
-                else if solo.contains(pos) { "Solo: escuchar solo esta pista" }
-                else if stop.contains(pos) { "Detener clips de esta pista" }
-                else { "Pista: clic para seleccionar (doble clic renombra)" };
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), tip.to_string()));
+            let tip = if arm.contains(pos) {
+                "Armar pista para grabar"
+            } else if mute.contains(pos) {
+                "Silenciar pista (Mute)"
+            } else if solo.contains(pos) {
+                "Solo: escuchar solo esta pista"
+            } else if stop.contains(pos) {
+                "Detener clips de esta pista"
+            } else {
+                "Pista: clic para seleccionar (doble clic renombra)"
+            };
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), tip.to_string()));
         }
     }
     if resp.clicked() {
@@ -312,20 +480,36 @@ fn track_header(ui: &mut Ui, t: &TrackSnapshot, track_idx: usize, w: f32, h: f32
         // cae sobre M/S/R/Stop), para que el Inspector muestre sus parámetros.
         a.select_track = Some(track_idx);
         if let Some(pos) = resp.interact_pointer_pos() {
-            if arm.contains(pos) { a.toggle_arm = Some(track_idx); }
-            else if mute.contains(pos) { a.toggle_mute = Some(track_idx); }
-            else if solo.contains(pos) { a.toggle_solo = Some(track_idx); }
-            else if stop.contains(pos) { a.stop_track = Some(track_idx); }
+            if arm.contains(pos) {
+                a.toggle_arm = Some(track_idx);
+            } else if mute.contains(pos) {
+                a.toggle_mute = Some(track_idx);
+            } else if solo.contains(pos) {
+                a.toggle_solo = Some(track_idx);
+            } else if stop.contains(pos) {
+                a.stop_track = Some(track_idx);
+            }
         }
     }
 }
 
-fn groove_track_header(ui: &mut Ui, name: &str, w: f32, h: f32, armed: bool, a: &mut ClipGridActions) {
+fn groove_track_header(
+    ui: &mut Ui,
+    name: &str,
+    w: f32,
+    h: f32,
+    armed: bool,
+    a: &mut ClipGridActions,
+) {
     let (outer, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let p = ui.painter();
     let accent = Color32::from_rgb(240, 170, 60);
     p.rect_filled(outer, 2.0, theme::TRACK_HEADER_BG);
-    p.rect_filled(Rect::from_min_size(outer.min, Vec2::new(5.0, h)), 2.0, accent);
+    p.rect_filled(
+        Rect::from_min_size(outer.min, Vec2::new(5.0, h)),
+        2.0,
+        accent,
+    );
     p.rect_stroke(outer.shrink(0.5), 2.0, Stroke::new(1.0, theme::GRID_LINE));
     p.text(
         Pos2::new(outer.left() + 10.0, outer.top() + 10.0),
@@ -344,23 +528,53 @@ fn groove_track_header(ui: &mut Ui, name: &str, w: f32, h: f32, armed: bool, a: 
 
     if resp.hovered() {
         a.hover_groove = true;
-        ui.painter().rect_stroke(outer.shrink(0.5), 2.0,
-            Stroke::new(1.2, crate::theme::T.accent_gold));
+        ui.painter().rect_stroke(
+            outer.shrink(0.5),
+            2.0,
+            Stroke::new(1.2, crate::theme::T.accent_gold),
+        );
     }
     // ARM button, same recording logic as normal tracks; no layout redesign.
-    let arm = Rect::from_min_size(Pos2::new(outer.left() + 10.0, outer.bottom() - 22.0), Vec2::new(22.0, 18.0));
-    p.rect_filled(arm, 3.0, if armed { Color32::from_rgb(232, 92, 92) } else { Color32::from_rgb(52, 56, 66) });
+    let arm = Rect::from_min_size(
+        Pos2::new(outer.left() + 10.0, outer.bottom() - 22.0),
+        Vec2::new(22.0, 18.0),
+    );
+    p.rect_filled(
+        arm,
+        3.0,
+        if armed {
+            Color32::from_rgb(232, 92, 92)
+        } else {
+            Color32::from_rgb(52, 56, 66)
+        },
+    );
     p.rect_stroke(arm, 3.0, Stroke::new(1.0, theme::GRID_LINE));
-    p.text(arm.center(), Align2::CENTER_CENTER, "●", FontId::proportional(10.0), theme::TEXT_COLOR);
+    p.text(
+        arm.center(),
+        Align2::CENTER_CENTER,
+        "●",
+        FontId::proportional(10.0),
+        theme::TEXT_COLOR,
+    );
     if resp.clicked() {
         a.select_groove = true;
         if let Some(pos) = resp.interact_pointer_pos() {
-            if arm.contains(pos) { a.toggle_arm_groove = true; }
+            if arm.contains(pos) {
+                a.toggle_arm_groove = true;
+            }
         }
     }
 }
 
-fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, track_idx: usize, w: f32, h: f32, a: &mut ClipGridActions) {
+fn groove_cell(
+    ui: &mut Ui,
+    c: Option<&ClipSnapshot>,
+    si: usize,
+    track_idx: usize,
+    w: f32,
+    h: f32,
+    a: &mut ClipGridActions,
+) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let state = c.map(|x| x.state).unwrap_or(ClipStateView::Empty);
     // Groove slots keep their amber identity but follow the same Clip Launch
@@ -375,8 +589,13 @@ fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, track_idx: usiz
     ui.painter().rect_filled(rect, 4.0, theme::CLIP_BORDER);
     ui.painter().rect_filled(rect.shrink(1.0), 4.0, bg);
     let label = c.map(|x| x.name.as_str()).unwrap_or("—");
-    ui.painter().text(rect.min + Vec2::new(6.0, 4.0), Align2::LEFT_TOP, label,
-        FontId::proportional(theme::FONT_SMALL), theme::TEXT_COLOR);
+    ui.painter().text(
+        rect.min + Vec2::new(6.0, 4.0),
+        Align2::LEFT_TOP,
+        label,
+        FontId::proportional(theme::FONT_SMALL),
+        theme::TEXT_COLOR,
+    );
     if let Some(x) = c {
         // Icono 4x4 pads
         let area = Rect::from_min_max(
@@ -384,7 +603,8 @@ fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, track_idx: usiz
             pos2(rect.right() - 6.0, rect.bottom() - 10.0),
         );
         let pad = 2.0;
-        let cols = 4.0; let rows = 4.0;
+        let cols = 4.0;
+        let rows = 4.0;
         let cell_w = ((area.width() - pad * (cols - 1.0)) / cols).max(3.0);
         let cell_h = ((area.height() - pad * (rows - 1.0)) / rows).max(3.0);
         let grid_w = cell_w * cols + pad * (cols - 1.0);
@@ -397,7 +617,11 @@ fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, track_idx: usiz
                 let y0 = oy + r as f32 * (cell_h + pad);
                 let cell = Rect::from_min_size(pos2(x0, y0), Vec2::new(cell_w, cell_h));
                 let on = (r + cc) % 2 == 0;
-                let col = if on { x.color.gamma_multiply(0.85) } else { Color32::from_rgb(55, 58, 66) };
+                let col = if on {
+                    x.color.gamma_multiply(0.85)
+                } else {
+                    Color32::from_rgb(55, 58, 66)
+                };
                 ui.painter().rect_filled(cell, 2.0, col);
             }
         }
@@ -412,7 +636,11 @@ fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, track_idx: usiz
         );
     }
     if resp.hovered() {
-        ui.painter().rect_filled(rect.shrink(0.5), 4.0, Color32::from_rgba_unmultiplied(240, 170, 60, 28));
+        ui.painter().rect_filled(
+            rect.shrink(0.5),
+            4.0,
+            Color32::from_rgba_unmultiplied(240, 170, 60, 28),
+        );
     }
     // Groove slots: doble clic abre editor groove (piano roll groove)
     let double_clicked = resp.double_clicked() && !resp.dragged();
@@ -433,17 +661,36 @@ fn groove_cell(ui: &mut Ui, c: Option<&ClipSnapshot>, si: usize, track_idx: usiz
         }
     }
     resp.context_menu(|ui| {
-        if c.is_some() && ui.button("Editor Groove").clicked() { a.open_groove_editor = Some((track_idx, si)); ui.close_menu(); }
-        if c.is_none() && ui.button("+ Crear clip").clicked() { a.create_and_record_clip = Some((track_idx, si)); ui.close_menu(); }
+        if c.is_some() && ui.button("Editor Groove").clicked() {
+            a.open_groove_editor = Some((track_idx, si));
+            ui.close_menu();
+        }
+        if c.is_none() && ui.button("+ Crear clip").clicked() {
+            a.create_and_record_clip = Some((track_idx, si));
+            ui.close_menu();
+        }
     });
 }
 
-fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize, si: usize, w: f32, h: f32, is_selected_track: bool, a: &mut ClipGridActions) {
+fn clip_cell(
+    ui: &mut Ui,
+    t: &TrackSnapshot,
+    c: Option<&ClipSnapshot>,
+    ti: usize,
+    si: usize,
+    w: f32,
+    h: f32,
+    is_selected_track: bool,
+    a: &mut ClipGridActions,
+) {
     let has_clip = c.is_some();
     let st = c.map(|x| x.state).unwrap_or(ClipStateView::Empty);
     let clip_muted = c.map(|x| x.muted).unwrap_or(false);
     let drag_id = egui::Id::new(("clip_drag", ti, si));
-    let payload = ClipDragPayload { track: ti, scene: si };
+    let payload = ClipDragPayload {
+        track: ti,
+        scene: si,
+    };
     let is_drag_source = ui.ctx().is_being_dragged(drag_id);
 
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
@@ -478,16 +725,30 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
     // Fondo/borde base (el contenido se atenúa si estamos arrastrando esta celda)
     let alpha_mul = if is_drag_source { 0.35 } else { 1.0 };
     let paint = |col: Color32| -> Color32 {
-        Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), ((col.a() as f32) * alpha_mul) as u8)
+        Color32::from_rgba_unmultiplied(
+            col.r(),
+            col.g(),
+            col.b(),
+            ((col.a() as f32) * alpha_mul) as u8,
+        )
     };
-    let border = if is_selected_track { crate::theme::T.accent_gold } else { track_tint.gamma_multiply(0.45) };
+    let border = if is_selected_track {
+        crate::theme::T.accent_gold
+    } else {
+        track_tint.gamma_multiply(0.45)
+    };
     let border_w = if is_selected_track { 1.5 } else { 1.0 };
     ui.painter().rect_filled(rect, 4.0, paint(border));
-    ui.painter().rect_filled(rect.shrink(border_w), 4.0, paint(bg));
+    ui.painter()
+        .rect_filled(rect.shrink(border_w), 4.0, paint(bg));
     // Banda fina de color de pista en el borde superior del clip.
     if has_clip {
-        let stripe = Rect::from_min_size(rect.shrink(border_w).min, Vec2::new(rect.width() - border_w * 2.0, 3.0));
-        ui.painter().rect_filled(stripe, 0.0, paint(track_tint.gamma_multiply(0.9)));
+        let stripe = Rect::from_min_size(
+            rect.shrink(border_w).min,
+            Vec2::new(rect.width() - border_w * 2.0, 3.0),
+        );
+        ui.painter()
+            .rect_filled(stripe, 0.0, paint(track_tint.gamma_multiply(0.9)));
     }
 
     let btn = Rect::from_min_size(rect.min + Vec2::new(4.0, 4.0), Vec2::new(18.0, 18.0));
@@ -500,7 +761,10 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
     let blink_on = (time * 5.0).sin() > 0.0;
     let blinking = has_clip && matches!(st, ClipStateView::Triggered | ClipStateView::RecQueued);
     let (sym, col) = if !has_clip {
-        (if t.armed { "●" } else { "■" }, if t.armed { REC_RED } else { IDLE })
+        (
+            if t.armed { "●" } else { "■" },
+            if t.armed { REC_RED } else { IDLE },
+        )
     } else {
         match st {
             ClipStateView::Empty => ("■", IDLE),
@@ -511,15 +775,30 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
             ClipStateView::Triggered => ("▶", if blink_on { YELLOW } else { YELLOW_DIM }),
         }
     };
-    if blinking { ui.ctx().request_repaint_after(std::time::Duration::from_millis(50)); }
+    if blinking {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    }
 
     // Botón de estado: indicador + control de transporte/grabación.
-    ui.painter().rect_filled(btn, 3.0, paint(Color32::from_rgb(46, 49, 58)));
-    ui.painter().rect_stroke(btn, 3.0, Stroke::new(1.0, paint(theme::GRID_LINE)));
-    ui.painter().text(btn.center(), Align2::CENTER_CENTER, sym, FontId::proportional(11.0), paint(col));
+    ui.painter()
+        .rect_filled(btn, 3.0, paint(Color32::from_rgb(46, 49, 58)));
+    ui.painter()
+        .rect_stroke(btn, 3.0, Stroke::new(1.0, paint(theme::GRID_LINE)));
+    ui.painter().text(
+        btn.center(),
+        Align2::CENTER_CENTER,
+        sym,
+        FontId::proportional(11.0),
+        paint(col),
+    );
 
     if let Some(x) = c {
-        let name_col = if x.muted { theme::TEXT_COLOR.gamma_multiply(0.55) } else { theme::TEXT_COLOR };
+        let name_col = if x.muted {
+            theme::TEXT_COLOR.gamma_multiply(0.55)
+        } else {
+            theme::TEXT_COLOR
+        };
         ui.painter().text(
             rect.min + Vec2::new(26.0, 5.0),
             Align2::LEFT_TOP,
@@ -554,7 +833,8 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
                 Pos2::new(rect.right() - 6.0, rect.bottom() - 12.0),
             );
             let pad = 2.0;
-            let cols = 4.0; let rows = 4.0;
+            let cols = 4.0;
+            let rows = 4.0;
             let cell_w = ((area.width() - pad * (cols - 1.0)) / cols).max(4.0);
             let cell_h = ((area.height() - pad * (rows - 1.0)) / rows).max(4.0);
             let grid_w = cell_w * cols + pad * (cols - 1.0);
@@ -567,7 +847,11 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
                     let y0 = oy + r as f32 * (cell_h + pad);
                     let cell = Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(cell_w, cell_h));
                     let on = (r + c) % 2 == 0;
-                    let col = if on { x.color.gamma_multiply(0.85) } else { Color32::from_rgb(55, 58, 66) };
+                    let col = if on {
+                        x.color.gamma_multiply(0.85)
+                    } else {
+                        Color32::from_rgb(55, 58, 66)
+                    };
                     ui.painter().rect_filled(cell, 2.0, paint(col));
                 }
             }
@@ -582,15 +866,26 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
                 x.color.g().saturating_add(90),
                 x.color.b().saturating_add(90),
             );
-            let head = if x.progress > 0.0 { Some(x.progress) } else { None };
+            let head = if x.progress > 0.0 {
+                Some(x.progress)
+            } else {
+                None
+            };
             crate::waveform::paint_cell(ui.painter(), wv, &x.peaks, head, paint(wc));
         }
 
-        let pr = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.bottom() - 10.0), Vec2::new(rect.width() - 8.0, 4.0));
+        let pr = Rect::from_min_size(
+            Pos2::new(rect.left() + 4.0, rect.bottom() - 10.0),
+            Vec2::new(rect.width() - 8.0, 4.0),
+        );
         ui.painter().rect_filled(pr, 2.0, paint(theme::GRID_LINE));
         ui.painter().rect_filled(
-            Rect::from_min_size(pr.min, Vec2::new(pr.width() * x.progress.clamp(0.0, 1.0), 4.0)),
-            2.0, paint(theme::PROGRESS_FILL),
+            Rect::from_min_size(
+                pr.min,
+                Vec2::new(pr.width() * x.progress.clamp(0.0, 1.0), 4.0),
+            ),
+            2.0,
+            paint(theme::PROGRESS_FILL),
         );
 
         ui.painter().text(
@@ -625,10 +920,15 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
         egui::DragAndDrop::set_payload(ui.ctx(), payload);
     }
     let dragging_clip = egui::DragAndDrop::has_payload_of_type::<ClipDragPayload>(ui.ctx());
-    let dragging_file = egui::DragAndDrop::has_payload_of_type::<crate::view::BrowserFile>(ui.ctx());
+    let dragging_file =
+        egui::DragAndDrop::has_payload_of_type::<crate::view::BrowserFile>(ui.ctx());
 
     if resp.hovered() && !dragging_clip && !dragging_file {
-        ui.painter().rect_filled(rect.shrink(0.5), 4.0, Color32::from_rgba_unmultiplied(63, 212, 90, 14));
+        ui.painter().rect_filled(
+            rect.shrink(0.5),
+            4.0,
+            Color32::from_rgba_unmultiplied(63, 212, 90, 14),
+        );
     }
 
     // Destino de drop de clip interno
@@ -636,10 +936,21 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
         let can_drop = ui.rect_contains_pointer(rect);
         if can_drop {
             let copy_mode = ui.input(|i| i.modifiers.alt);
-            let stroke_col = if copy_mode { theme::PROGRESS_FILL } else { theme::TEXT_COLOR };
-            ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, stroke_col));
+            let stroke_col = if copy_mode {
+                theme::PROGRESS_FILL
+            } else {
+                theme::TEXT_COLOR
+            };
+            ui.painter()
+                .rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, stroke_col));
             if copy_mode {
-                ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Copiar", FontId::proportional(theme::FONT_SMALL), stroke_col);
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Copiar",
+                    FontId::proportional(theme::FONT_SMALL),
+                    stroke_col,
+                );
             }
             if ui.input(|i| i.pointer.any_released()) {
                 if let Some(src) = egui::DragAndDrop::take_payload::<ClipDragPayload>(ui.ctx()) {
@@ -664,7 +975,11 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
             a.create_clip = Some((ti, si));
         }
     } else if clicked {
-        ui.ctx().memory_mut(|m| { if let Some(id) = m.focused() { m.surrender_focus(id); } });
+        ui.ctx().memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
         if let Some(pos) = resp.interact_pointer_pos() {
             if btn.contains(pos) {
                 if has_clip {
@@ -683,31 +998,73 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
     resp.context_menu(|ui| {
         if has_clip {
             if c.as_ref().map(|x| x.is_groove).unwrap_or(false) {
-                if ui.button("Editor Groove").clicked() { a.open_groove_editor = Some((ti, si)); ui.close_menu(); }
+                if ui.button("Editor Groove").clicked() {
+                    a.open_groove_editor = Some((ti, si));
+                    ui.close_menu();
+                }
             } else {
-                if ui.button("Piano Roll").clicked() { a.open_piano_roll = Some((ti, si)); ui.close_menu(); }
+                if ui.button("Piano Roll").clicked() {
+                    a.open_piano_roll = Some((ti, si));
+                    ui.close_menu();
+                }
             }
         }
-        if !has_clip && ui.button("+ Crear clip").clicked() { a.create_clip = Some((ti, si)); ui.close_menu(); }
-        if ui.button("📂 Cargar audio/MIDI…").clicked() { a.open_audio_modal = Some((ti, si)); ui.close_menu(); }
+        if !has_clip && ui.button("+ Crear clip").clicked() {
+            a.create_clip = Some((ti, si));
+            ui.close_menu();
+        }
+        if ui.button("📂 Cargar audio/MIDI…").clicked() {
+            a.open_audio_modal = Some((ti, si));
+            ui.close_menu();
+        }
         ui.separator();
-        if has_clip && ui.button("Copiar").clicked() { a.copy_clip = Some((ti, si)); ui.close_menu(); }
-        if has_clip && ui.button("Cortar").clicked() { a.cut_clip = Some((ti, si)); ui.close_menu(); }
-        let can_paste = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("clip_clipboard_has")).unwrap_or(false));
-        if ui.add_enabled(can_paste, egui::Button::new("Pegar")).clicked() { a.paste_clip = Some((ti, si)); ui.close_menu(); }
-        if has_clip && ui.button("Duplicar").clicked() { a.duplicate_clip = Some((ti, si)); ui.close_menu(); }
-        if has_clip && ui.button("🗑 Borrar clip").clicked() { a.delete_clip = Some((ti, si)); ui.close_menu(); }
+        if has_clip && ui.button("Copiar").clicked() {
+            a.copy_clip = Some((ti, si));
+            ui.close_menu();
+        }
+        if has_clip && ui.button("Cortar").clicked() {
+            a.cut_clip = Some((ti, si));
+            ui.close_menu();
+        }
+        let can_paste = ui.ctx().data(|d| {
+            d.get_temp::<bool>(egui::Id::new("clip_clipboard_has"))
+                .unwrap_or(false)
+        });
+        if ui
+            .add_enabled(can_paste, egui::Button::new("Pegar"))
+            .clicked()
+        {
+            a.paste_clip = Some((ti, si));
+            ui.close_menu();
+        }
+        if has_clip && ui.button("Duplicar").clicked() {
+            a.duplicate_clip = Some((ti, si));
+            ui.close_menu();
+        }
+        if has_clip && ui.button("🗑 Borrar clip").clicked() {
+            a.delete_clip = Some((ti, si));
+            ui.close_menu();
+        }
         ui.separator();
-        if ui.button("◎ Seleccionar").clicked() { a.select_clip = Some((ti, si)); ui.close_menu(); }
+        if ui.button("◎ Seleccionar").clicked() {
+            a.select_clip = Some((ti, si));
+            ui.close_menu();
+        }
     });
 
     // Drop de archivos externos sobre la celda (browser/OS) o arrastre interno desde Browser.
     let dropped_files = ui.input(|i| i.raw.dropped_files.clone());
     let browser_hover = dragging_file && ui.rect_contains_pointer(rect);
     if browser_hover {
-        ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, theme::PROGRESS_FILL));
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            4.0,
+            Stroke::new(2.0, theme::PROGRESS_FILL),
+        );
         if ui.input(|i| i.pointer.any_released()) {
-            if let Some(payload) = egui::DragAndDrop::take_payload::<crate::view::BrowserFile>(ui.ctx()) {
+            if let Some(payload) =
+                egui::DragAndDrop::take_payload::<crate::view::BrowserFile>(ui.ctx())
+            {
                 a.load_file = Some((ti, si, payload.0.clone()));
             }
         }
@@ -723,7 +1080,9 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
 
 #[allow(dead_code)] // sustituida por waveform::paint_cell (C2b)
 fn draw_mini_waveform(painter: &egui::Painter, rect: Rect, peaks: &[f32]) {
-    if peaks.is_empty() || rect.width() < 2.0 { return; }
+    if peaks.is_empty() || rect.width() < 2.0 {
+        return;
+    }
     let n = peaks.len();
     let mid = rect.center().y;
     let half = rect.height() * 0.5;
@@ -754,7 +1113,10 @@ mod tests {
         SessionSnapshot {
             tracks,
             scene_count: 2,
-            transport: TransportSnapshot { bpm: 120.0, ..Default::default() },
+            transport: TransportSnapshot {
+                bpm: 120.0,
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
@@ -833,15 +1195,29 @@ mod tests {
 
         let mas = localizar(&t, "+");
         let menos = localizar(&t, "−");
-        assert_eq!(mas.len(), 2, "esperaba un + para pistas y otro para escenas");
-        assert_eq!(menos.len(), 2, "esperaba un − para pistas y otro para escenas");
+        assert_eq!(
+            mas.len(),
+            2,
+            "esperaba un + para pistas y otro para escenas"
+        );
+        assert_eq!(
+            menos.len(),
+            2,
+            "esperaba un − para pistas y otro para escenas"
+        );
 
         // Los dos cuadrados están en el vértice: uno al lado del otro y en la
         // misma fila, con el + arriba y el − abajo dentro de cada cuadrado.
         assert!((mas[0].center().y - mas[1].center().y).abs() < 1.0);
-        assert!(menos[0].center().y > mas[0].center().y, "el − debe ir bajo el +");
+        assert!(
+            menos[0].center().y > mas[0].center().y,
+            "el − debe ir bajo el +"
+        );
         assert!(menos[1].center().y > mas[1].center().y);
-        assert!(mas[1].center().x - mas[0].center().x > 20.0, "los cuadrados no se solapan");
+        assert!(
+            mas[1].center().x - mas[0].center().x > 20.0,
+            "los cuadrados no se solapan"
+        );
     }
 
     #[test]
@@ -873,7 +1249,12 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::default(),
         };
-        let _ = paso(ctx, snap, a, vec![egui::Event::PointerMoved(pos), boton(true)]);
+        let _ = paso(
+            ctx,
+            snap,
+            a,
+            vec![egui::Event::PointerMoved(pos), boton(true)],
+        );
         let _ = paso(ctx, snap, a, vec![boton(false)]);
     }
 
@@ -906,9 +1287,18 @@ mod tests {
     fn los_cuadrados_del_vertice_crean_y_borran() {
         let [mas_pistas, menos_pistas, mas_escenas, menos_escenas] = glifos_del_vertice();
 
-        assert!(clic_en_vertice(mas_pistas).add_track, "+ pistas añade pista");
-        assert!(clic_en_vertice(menos_pistas).remove_track, "− pistas elimina pista");
-        assert!(clic_en_vertice(mas_escenas).add_scene, "+ escenas añade escena");
+        assert!(
+            clic_en_vertice(mas_pistas).add_track,
+            "+ pistas añade pista"
+        );
+        assert!(
+            clic_en_vertice(menos_pistas).remove_track,
+            "− pistas elimina pista"
+        );
+        assert!(
+            clic_en_vertice(mas_escenas).add_scene,
+            "+ escenas añade escena"
+        );
         assert_eq!(
             clic_en_vertice(menos_escenas).remove_scene,
             Some(usize::MAX),

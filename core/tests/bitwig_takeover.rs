@@ -25,7 +25,10 @@ fn lanzar_clip_toma_el_control_solo_de_su_pista() {
 fn lanzar_escena_toma_el_control_de_todas_las_pistas() {
     let mut s = arranger_everywhere();
     s.launch_scene(0);
-    assert!(s.tracks.iter().all(|t| t.source_mode == TrackSourceMode::Launcher));
+    assert!(s
+        .tracks
+        .iter()
+        .all(|t| t.source_mode == TrackSourceMode::Launcher));
 }
 
 #[test]
@@ -36,7 +39,10 @@ fn stop_clip_entrega_la_pista_al_launcher_pero_stop_all_no() {
     assert_eq!(s.tracks[2].source_mode, TrackSourceMode::Arranger);
     let mut s = arranger_everywhere();
     s.apply_control(ControlCmd::StopAll);
-    assert!(s.tracks.iter().all(|t| t.source_mode == TrackSourceMode::Arranger));
+    assert!(s
+        .tracks
+        .iter()
+        .all(|t| t.source_mode == TrackSourceMode::Arranger));
 }
 
 #[test]

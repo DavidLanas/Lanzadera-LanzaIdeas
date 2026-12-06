@@ -31,11 +31,21 @@ pub const MOD_GROOVE_FX_PITCH: u8 = 1;
 pub const MOD_GROOVE_FX_FILTER: u8 = 2;
 pub const MOD_GROOVE_FX_PERFORM: u8 = 3;
 
-fn def_one() -> f32 { 1.0 }
-fn def_half() -> f32 { 0.5 }
-fn def_true() -> bool { true }
-fn def_seed() -> u64 { 0x9E37_79B9_7F4A_7C15 }
-fn def_midi_cc() -> u8 { 1 } // rueda de modulación: punto de partida universal
+fn def_one() -> f32 {
+    1.0
+}
+fn def_half() -> f32 {
+    0.5
+}
+fn def_true() -> bool {
+    true
+}
+fn def_seed() -> u64 {
+    0x9E37_79B9_7F4A_7C15
+}
+fn def_midi_cc() -> u8 {
+    1
+} // rueda de modulación: punto de partida universal
 
 /// Familias de fuente disponibles en el evaluador RT.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -51,13 +61,20 @@ pub enum ModSourceKind {
 
 impl ModSourceKind {
     pub fn as_u8(self) -> u8 {
-        match self { Self::Lfo => 0, Self::RandomHold => 1, Self::Adsr => 2, Self::Midi => 3 }
+        match self {
+            Self::Lfo => 0,
+            Self::RandomHold => 1,
+            Self::Adsr => 2,
+            Self::Midi => 3,
+        }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Lfo => "LFO", Self::RandomHold => "Random",
-            Self::Adsr => "ADSR", Self::Midi => "MIDI",
+            Self::Lfo => "LFO",
+            Self::RandomHold => "Random",
+            Self::Adsr => "ADSR",
+            Self::Midi => "MIDI",
         }
     }
 }
@@ -75,7 +92,13 @@ pub enum ModWave {
 
 impl ModWave {
     pub fn as_u8(self) -> u8 {
-        match self { Self::Sine => 0, Self::Triangle => 1, Self::Saw => 2, Self::Square => 3, Self::Random => 4 }
+        match self {
+            Self::Sine => 0,
+            Self::Triangle => 1,
+            Self::Saw => 2,
+            Self::Square => 3,
+            Self::Random => 4,
+        }
     }
 }
 
@@ -94,15 +117,22 @@ pub enum ModCurve {
 impl ModCurve {
     pub fn as_u8(self) -> u8 {
         match self {
-            Self::Linear => 0, Self::Positive => 1, Self::Negative => 2,
-            Self::Absolute => 3, Self::Exponential => 4, Self::Logarithmic => 5,
+            Self::Linear => 0,
+            Self::Positive => 1,
+            Self::Negative => 2,
+            Self::Absolute => 3,
+            Self::Exponential => 4,
+            Self::Logarithmic => 5,
         }
     }
 
     pub fn from_u8(v: u8) -> Self {
         match v {
-            1 => Self::Positive, 2 => Self::Negative, 3 => Self::Absolute,
-            4 => Self::Exponential, 5 => Self::Logarithmic,
+            1 => Self::Positive,
+            2 => Self::Negative,
+            3 => Self::Absolute,
+            4 => Self::Exponential,
+            5 => Self::Logarithmic,
             _ => Self::Linear,
         }
     }
@@ -138,14 +168,27 @@ pub struct AdsrParams {
     pub release: f32,
 }
 
-fn def_attack() -> f32 { 0.01 }
-fn def_decay() -> f32 { 0.20 }
-fn def_sustain() -> f32 { 0.60 }
-fn def_release() -> f32 { 0.30 }
+fn def_attack() -> f32 {
+    0.01
+}
+fn def_decay() -> f32 {
+    0.20
+}
+fn def_sustain() -> f32 {
+    0.60
+}
+fn def_release() -> f32 {
+    0.30
+}
 
 impl Default for AdsrParams {
     fn default() -> Self {
-        Self { attack: def_attack(), decay: def_decay(), sustain: def_sustain(), release: def_release() }
+        Self {
+            attack: def_attack(),
+            decay: def_decay(),
+            sustain: def_sustain(),
+            release: def_release(),
+        }
     }
 }
 
@@ -199,9 +242,17 @@ pub struct ModSourceParams {
 impl Default for ModSourceParams {
     fn default() -> Self {
         Self {
-            rate: 0.5, sync: true, bars: 1.0, phase: 0.0, depth: 1.0,
-            bipolar: true, wave: ModWave::Sine, seed: def_seed(), adsr: AdsrParams::default(),
-            midi_cc: def_midi_cc(), midi_channel: 0,
+            rate: 0.5,
+            sync: true,
+            bars: 1.0,
+            phase: 0.0,
+            depth: 1.0,
+            bipolar: true,
+            wave: ModWave::Sine,
+            seed: def_seed(),
+            adsr: AdsrParams::default(),
+            midi_cc: def_midi_cc(),
+            midi_channel: 0,
         }
     }
 }
@@ -234,7 +285,13 @@ pub struct ModSource {
 
 impl Default for ModSource {
     fn default() -> Self {
-        Self { id: 0, name: String::new(), kind: ModSourceKind::Lfo, enabled: true, params: ModSourceParams::default() }
+        Self {
+            id: 0,
+            name: String::new(),
+            kind: ModSourceKind::Lfo,
+            enabled: true,
+            params: ModSourceParams::default(),
+        }
     }
 }
 
@@ -264,9 +321,17 @@ pub enum ModTarget {
     /// Parámetro de plugin (misma identidad que los remote controls).
     Param(ParamTarget),
     /// Macro de una página de remote controls.
-    Macro { track: usize, device: DeviceRef, page: usize, slot: usize },
+    Macro {
+        track: usize,
+        device: DeviceRef,
+        page: usize,
+        slot: usize,
+    },
     /// Volumen/pan/send de una pista.
-    Mixer { track: usize, control: MixerModTarget },
+    Mixer {
+        track: usize,
+        control: MixerModTarget,
+    },
     /// FX/master del bus Groove.
     Groove(GrooveModTarget),
 }
@@ -294,20 +359,33 @@ pub struct ModRouting {
 
 impl ModRouting {
     pub fn new(source_id: u32, target: ModTarget) -> Self {
-        Self { id: 0, source_id, target, amount: 1.0, curve: ModCurve::Linear, min: 0.0, max: 1.0, enabled: true }
+        Self {
+            id: 0,
+            source_id,
+            target,
+            amount: 1.0,
+            curve: ModCurve::Linear,
+            min: 0.0,
+            max: 1.0,
+            enabled: true,
+        }
     }
 
     pub fn clamp_all(&mut self) {
         self.amount = self.amount.clamp(-1.0, 1.0);
         self.min = self.min.clamp(0.0, 1.0);
         self.max = self.max.clamp(0.0, 1.0);
-        if self.max < self.min { std::mem::swap(&mut self.min, &mut self.max); }
+        if self.max < self.min {
+            std::mem::swap(&mut self.min, &mut self.max);
+        }
     }
 
     /// Convierte una señal de fuente en offset normalizado para el destino.
     #[inline]
     pub fn offset(&self, source_value: f32) -> f32 {
-        if !self.enabled { return 0.0; }
+        if !self.enabled {
+            return 0.0;
+        }
         let shaped = self.curve.apply(source_value) * self.amount;
         // El rango min..max describe el barrido; el offset se centra en 0.
         let span = self.max - self.min;
@@ -338,14 +416,24 @@ impl ModPatch {
     }
 
     pub fn add_source(&mut self, kind: ModSourceKind) -> Option<u32> {
-        if self.sources.len() >= MAX_MOD_SOURCES_PER_TRACK { return None; }
+        if self.sources.len() >= MAX_MOD_SOURCES_PER_TRACK {
+            return None;
+        }
         let id = self.alloc_id();
         let name = format!("{} {}", kind.label(), self.sources.len() + 1);
         let mut params = ModSourceParams::default();
         // Un CC entrante empieza en su rango natural 0..1; el usuario puede
         // activar `Bipolar` desde la UI si quiere que el centro sea 0.
-        if kind == ModSourceKind::Midi { params.bipolar = false; }
-        self.sources.push(ModSource { id, name, kind, enabled: true, params });
+        if kind == ModSourceKind::Midi {
+            params.bipolar = false;
+        }
+        self.sources.push(ModSource {
+            id,
+            name,
+            kind,
+            enabled: true,
+            params,
+        });
         Some(id)
     }
 
@@ -353,18 +441,26 @@ impl ModPatch {
         let before = self.sources.len();
         self.sources.retain(|s| s.id != id);
         let removed = self.sources.len() != before;
-        if removed { self.routings.retain(|r| r.source_id != id); }
+        if removed {
+            self.routings.retain(|r| r.source_id != id);
+        }
         removed
     }
 
     pub fn add_or_update_routing(&mut self, mut routing: ModRouting) -> bool {
-        if !self.sources.iter().any(|s| s.id == routing.source_id) { return false; }
+        if !self.sources.iter().any(|s| s.id == routing.source_id) {
+            return false;
+        }
         let exists = routing.id != 0 && self.routings.iter().any(|r| r.id == routing.id);
         if exists {
-            if let Some(r) = self.routings.iter_mut().find(|r| r.id == routing.id) { *r = routing; }
+            if let Some(r) = self.routings.iter_mut().find(|r| r.id == routing.id) {
+                *r = routing;
+            }
             return true;
         }
-        if self.routings.len() >= MAX_MOD_ROUTINGS_PER_TRACK { return false; }
+        if self.routings.len() >= MAX_MOD_ROUTINGS_PER_TRACK {
+            return false;
+        }
         routing.id = self.alloc_id();
         routing.clamp_all();
         self.routings.push(routing);
@@ -384,8 +480,12 @@ impl ModPatch {
     }
 
     pub fn clamp_all(&mut self) {
-        for s in &mut self.sources { s.params.clamp_all(); }
-        for r in &mut self.routings { r.clamp_all(); }
+        for s in &mut self.sources {
+            s.params.clamp_all();
+        }
+        for r in &mut self.routings {
+            r.clamp_all();
+        }
     }
 }
 
@@ -492,52 +592,102 @@ pub struct ModMacroRt {
 }
 
 fn dev_kind(dev: DeviceRef) -> u8 {
-    match dev { DeviceRef::Instrument => 0, DeviceRef::NoteFx { .. } => 1, DeviceRef::Fx { .. } => 2 }
+    match dev {
+        DeviceRef::Instrument => 0,
+        DeviceRef::NoteFx { .. } => 1,
+        DeviceRef::Fx { .. } => 2,
+    }
 }
 
 fn slot_uid(dev: DeviceRef) -> u64 {
-    match dev { DeviceRef::Instrument => 0, DeviceRef::NoteFx { slot_uid } | DeviceRef::Fx { slot_uid } => slot_uid }
+    match dev {
+        DeviceRef::Instrument => 0,
+        DeviceRef::NoteFx { slot_uid } | DeviceRef::Fx { slot_uid } => slot_uid,
+    }
 }
 
 /// Compila un parche persistente a su forma POD. Resuelve el índice/native id
 /// del parámetro desde el catálogo ya publicado por remote controls.
 pub fn compile_patch_rt(patch: &ModPatch, params: &[(String, String, f32)]) -> ModPatchRt {
     let mut out = ModPatchRt::default();
-    for (i, s) in patch.sources.iter().take(MAX_MOD_SOURCES_PER_TRACK).enumerate() {
+    for (i, s) in patch
+        .sources
+        .iter()
+        .take(MAX_MOD_SOURCES_PER_TRACK)
+        .enumerate()
+    {
         out.sources[i] = ModSourceRt {
-            id: s.id, kind: s.kind.as_u8(), enabled: s.enabled,
-            rate: s.params.rate, bars: s.params.bars, phase: s.params.phase,
+            id: s.id,
+            kind: s.kind.as_u8(),
+            enabled: s.enabled,
+            rate: s.params.rate,
+            bars: s.params.bars,
+            phase: s.params.phase,
             depth: s.params.depth,
             // ADSR es unipolar por naturaleza: mantener `bipolar = true`
             // evita que el evaluador le sume 0.5 en `eval_block`.
-            bipolar: if s.kind == ModSourceKind::Adsr { true } else { s.params.bipolar },
+            bipolar: if s.kind == ModSourceKind::Adsr {
+                true
+            } else {
+                s.params.bipolar
+            },
             wave: s.params.wave.as_u8(),
-            seed: s.params.seed, sync: s.params.sync,
-            attack: s.params.adsr.attack, decay: s.params.adsr.decay,
-            sustain: s.params.adsr.sustain, release: s.params.adsr.release,
-            midi_cc: s.params.midi_cc.min(127), midi_channel: s.params.midi_channel.min(15),
+            seed: s.params.seed,
+            sync: s.params.sync,
+            attack: s.params.adsr.attack,
+            decay: s.params.adsr.decay,
+            sustain: s.params.adsr.sustain,
+            release: s.params.adsr.release,
+            midi_cc: s.params.midi_cc.min(127),
+            midi_channel: s.params.midi_channel.min(15),
         };
     }
     out.source_count = patch.sources.len().min(MAX_MOD_SOURCES_PER_TRACK) as u8;
 
-    for (i, r) in patch.routings.iter().take(MAX_MOD_ROUTINGS_PER_TRACK).enumerate() {
+    for (i, r) in patch
+        .routings
+        .iter()
+        .take(MAX_MOD_ROUTINGS_PER_TRACK)
+        .enumerate()
+    {
         let mut rt = ModRoutingRt {
-            id: r.id, source_id: r.source_id, target_track: 0, dev_kind: 0, slot: 0,
-            target_sub: 0, param_idx: 0, _pad: 0, native_id: 0, slot_uid: 0,
-            target_kind: MOD_TARGET_PARAM, amount: r.amount, curve: r.curve.as_u8(),
-            enabled: r.enabled, min: r.min, max: r.max,
+            id: r.id,
+            source_id: r.source_id,
+            target_track: 0,
+            dev_kind: 0,
+            slot: 0,
+            target_sub: 0,
+            param_idx: 0,
+            _pad: 0,
+            native_id: 0,
+            slot_uid: 0,
+            target_kind: MOD_TARGET_PARAM,
+            amount: r.amount,
+            curve: r.curve.as_u8(),
+            enabled: r.enabled,
+            min: r.min,
+            max: r.max,
         };
         match &r.target {
             ModTarget::Param(t) => {
                 rt.target_kind = MOD_TARGET_PARAM;
                 rt.dev_kind = dev_kind(t.device);
                 rt.slot_uid = slot_uid(t.device);
-                if let Some((idx, _)) = params.iter().enumerate().find(|(_, (id, _, _))| id == &t.param_id) {
+                if let Some((idx, _)) = params
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (id, _, _))| id == &t.param_id)
+                {
                     rt.param_idx = idx.min(u16::MAX as usize) as u16;
                 }
                 rt.native_id = t.param_id.parse::<u32>().unwrap_or(0);
             }
-            ModTarget::Macro { track, device, page, slot } => {
+            ModTarget::Macro {
+                track,
+                device,
+                page,
+                slot,
+            } => {
                 rt.target_kind = MOD_TARGET_MACRO;
                 rt.target_track = (*track).min(255) as u8;
                 rt.dev_kind = dev_kind(*device);
@@ -595,14 +745,30 @@ impl Default for ModSnapshotRt {
 /// dispositivo (instrumento / note FX / FX), no contra el device activo.
 pub fn compile_track_patch_rt(tr: &Track) -> ModPatchRt {
     let mut out = compile_patch_rt(&tr.modulation, &[]);
-    for (i, r) in tr.modulation.routings.iter().take(MAX_MOD_ROUTINGS_PER_TRACK).enumerate() {
-        let ModTarget::Param(t) = &r.target else { continue };
+    for (i, r) in tr
+        .modulation
+        .routings
+        .iter()
+        .take(MAX_MOD_ROUTINGS_PER_TRACK)
+        .enumerate()
+    {
+        let ModTarget::Param(t) = &r.target else {
+            continue;
+        };
         let container = tr.remote_controls.container_ref(t.device);
         let params = container
             .map(|c| c.params.as_slice())
             .filter(|p| !p.is_empty())
-            .unwrap_or(if t.device == DeviceRef::Instrument { tr.plugin_params.as_slice() } else { &[] });
-        if let Some((idx, _)) = params.iter().enumerate().find(|(_, (id, _, _))| id == &t.param_id) {
+            .unwrap_or(if t.device == DeviceRef::Instrument {
+                tr.plugin_params.as_slice()
+            } else {
+                &[]
+            });
+        if let Some((idx, _)) = params
+            .iter()
+            .enumerate()
+            .find(|(_, (id, _, _))| id == &t.param_id)
+        {
             out.routings[i].param_idx = idx.min(u16::MAX as usize) as u16;
         }
         out.routings[i].native_id = t.param_id.parse::<u32>().unwrap_or(0);
@@ -618,38 +784,74 @@ pub fn compile_mod_snapshot(tracks: &[Track]) -> ModSnapshotRt {
         out.patches[ti] = compile_track_patch_rt(tr);
 
         let add_base = |dev: DeviceRef, param_id: &str, base: f32, out: &mut ModSnapshotRt| {
-            let Ok(native_id) = param_id.parse::<u32>() else { return };
-            if native_id == 0 || out.param_base_count >= MAX_MOD_PARAM_BASES { return; }
+            let Ok(native_id) = param_id.parse::<u32>() else {
+                return;
+            };
+            if native_id == 0 || out.param_base_count >= MAX_MOD_PARAM_BASES {
+                return;
+            }
             let k = dev_kind(dev);
             let uid = slot_uid(dev);
             if out.param_bases[..out.param_base_count].iter().any(|p| {
-                p.track as usize == ti && p.dev_kind == k && p.slot_uid == uid && p.native_id == native_id
-            }) { return; }
+                p.track as usize == ti
+                    && p.dev_kind == k
+                    && p.slot_uid == uid
+                    && p.native_id == native_id
+            }) {
+                return;
+            }
             let slot = match dev {
                 DeviceRef::Instrument => 0,
-                DeviceRef::NoteFx { slot_uid } => tr.note_fx_chain.iter().position(|s| s.slot_uid == slot_uid).unwrap_or(0),
-                DeviceRef::Fx { slot_uid } => tr.fx_chain.iter().position(|s| s.slot_uid == slot_uid).unwrap_or(0),
+                DeviceRef::NoteFx { slot_uid } => tr
+                    .note_fx_chain
+                    .iter()
+                    .position(|s| s.slot_uid == slot_uid)
+                    .unwrap_or(0),
+                DeviceRef::Fx { slot_uid } => tr
+                    .fx_chain
+                    .iter()
+                    .position(|s| s.slot_uid == slot_uid)
+                    .unwrap_or(0),
             };
             out.param_bases[out.param_base_count] = ModParamBaseRt {
-                track: ti as u8, dev_kind: k, slot: slot.min(255) as u8, _pad: 0,
-                slot_uid: uid, native_id, base: base.clamp(0.0, 1.0),
+                track: ti as u8,
+                dev_kind: k,
+                slot: slot.min(255) as u8,
+                _pad: 0,
+                slot_uid: uid,
+                native_id,
+                base: base.clamp(0.0, 1.0),
             };
             out.param_base_count += 1;
         };
 
         for c in &tr.remote_controls.containers {
-            for (pid, _, value) in &c.params { add_base(c.device, pid, *value, &mut out); }
+            for (pid, _, value) in &c.params {
+                add_base(c.device, pid, *value, &mut out);
+            }
         }
-        if !tr.remote_controls.containers.iter().any(|c| c.device == DeviceRef::Instrument) {
-            for (pid, _, value) in &tr.plugin_params { add_base(DeviceRef::Instrument, pid, *value, &mut out); }
+        if !tr
+            .remote_controls
+            .containers
+            .iter()
+            .any(|c| c.device == DeviceRef::Instrument)
+        {
+            for (pid, _, value) in &tr.plugin_params {
+                add_base(DeviceRef::Instrument, pid, *value, &mut out);
+            }
         }
 
         for c in &tr.remote_controls.containers {
             for (page_idx, page) in c.pages.iter().enumerate() {
                 for (slot_idx, slot) in page.slots.iter().enumerate() {
                     for m in &slot.mappings {
-                        if !m.enabled || out.macro_count >= MAX_MOD_MACROS { continue; }
-                        let native_id = match m.target.param_id.parse::<u32>() { Ok(v) if v != 0 => v, _ => continue };
+                        if !m.enabled || out.macro_count >= MAX_MOD_MACROS {
+                            continue;
+                        }
+                        let native_id = match m.target.param_id.parse::<u32>() {
+                            Ok(v) if v != 0 => v,
+                            _ => continue,
+                        };
                         out.macros[out.macro_count] = ModMacroRt {
                             track: ti as u8,
                             dev_kind: dev_kind(m.target.device),
@@ -657,12 +859,23 @@ pub fn compile_mod_snapshot(tracks: &[Track]) -> ModSnapshotRt {
                             page: page_idx.min(255) as u8,
                             dev_slot: match m.target.device {
                                 DeviceRef::Instrument => 0,
-                                DeviceRef::NoteFx { slot_uid } => tr.note_fx_chain.iter().position(|s| s.slot_uid == slot_uid).unwrap_or(0),
-                                DeviceRef::Fx { slot_uid } => tr.fx_chain.iter().position(|s| s.slot_uid == slot_uid).unwrap_or(0),
-                            }.min(255) as u8,
+                                DeviceRef::NoteFx { slot_uid } => tr
+                                    .note_fx_chain
+                                    .iter()
+                                    .position(|s| s.slot_uid == slot_uid)
+                                    .unwrap_or(0),
+                                DeviceRef::Fx { slot_uid } => tr
+                                    .fx_chain
+                                    .iter()
+                                    .position(|s| s.slot_uid == slot_uid)
+                                    .unwrap_or(0),
+                            }
+                            .min(255) as u8,
                             slot_uid: slot_uid(m.target.device),
                             native_id,
-                            min: m.min, max: m.max, enabled: true,
+                            min: m.min,
+                            max: m.max,
+                            enabled: true,
                         };
                         out.macro_count += 1;
                     }
@@ -677,17 +890,56 @@ pub fn compile_mod_snapshot(tracks: &[Track]) -> ModSnapshotRt {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum ModCmd {
-    AddSource { track: usize, kind: ModSourceKind },
-    RemoveSource { track: usize, id: u32 },
-    SetSourceName { track: usize, id: u32, name: String },
-    SetSourceEnabled { track: usize, id: u32, enabled: bool },
-    SetSourceParams { track: usize, id: u32, params: ModSourceParams },
-    AddOrUpdateRouting { track: usize, routing: ModRouting },
-    RemoveRouting { track: usize, id: u32 },
-    SetRoutingAmount { track: usize, id: u32, amount: f32 },
-    SetRoutingCurve { track: usize, id: u32, curve: ModCurve },
-    SetRoutingEnabled { track: usize, id: u32, enabled: bool },
-    ClearSourceRoutings { track: usize, source_id: u32 },
+    AddSource {
+        track: usize,
+        kind: ModSourceKind,
+    },
+    RemoveSource {
+        track: usize,
+        id: u32,
+    },
+    SetSourceName {
+        track: usize,
+        id: u32,
+        name: String,
+    },
+    SetSourceEnabled {
+        track: usize,
+        id: u32,
+        enabled: bool,
+    },
+    SetSourceParams {
+        track: usize,
+        id: u32,
+        params: ModSourceParams,
+    },
+    AddOrUpdateRouting {
+        track: usize,
+        routing: ModRouting,
+    },
+    RemoveRouting {
+        track: usize,
+        id: u32,
+    },
+    SetRoutingAmount {
+        track: usize,
+        id: u32,
+        amount: f32,
+    },
+    SetRoutingCurve {
+        track: usize,
+        id: u32,
+        curve: ModCurve,
+    },
+    SetRoutingEnabled {
+        track: usize,
+        id: u32,
+        enabled: bool,
+    },
+    ClearSourceRoutings {
+        track: usize,
+        source_id: u32,
+    },
 }
 
 #[cfg(test)]
@@ -708,7 +960,10 @@ mod tests {
     fn patch_serde_roundtrip_con_valores_por_defecto() {
         let mut p = ModPatch::default();
         let id = p.add_source(ModSourceKind::Lfo).unwrap();
-        p.routings.push(ModRouting::new(id, ModTarget::Groove(GrooveModTarget::FxPitch)));
+        p.routings.push(ModRouting::new(
+            id,
+            ModTarget::Groove(GrooveModTarget::FxPitch),
+        ));
         let json = serde_json::to_string(&p).unwrap();
         let back: ModPatch = serde_json::from_str(&json).unwrap();
         assert_eq!(p, back);
@@ -718,7 +973,12 @@ mod tests {
     fn fuente_adsr_sobrevive_serde_y_compila_sus_tiempos() {
         let mut p = ModPatch::default();
         let id = p.add_source(ModSourceKind::Adsr).unwrap();
-        p.sources[0].params.adsr = AdsrParams { attack: 0.05, decay: 0.4, sustain: 0.25, release: 1.2 };
+        p.sources[0].params.adsr = AdsrParams {
+            attack: 0.05,
+            decay: 0.4,
+            sustain: 0.25,
+            release: 1.2,
+        };
         let json = serde_json::to_string(&p).unwrap();
         let back: ModPatch = serde_json::from_str(&json).unwrap();
         assert_eq!(p, back);
@@ -735,11 +995,14 @@ mod tests {
 
     #[test]
     fn proyectos_antiguos_obtienen_adsr_por_defecto() {
-        let p: ModPatch = serde_json::from_str(r#"{
+        let p: ModPatch = serde_json::from_str(
+            r#"{
             "sources": [{ "id": 1, "name": "LFO 1", "kind": "Lfo", "enabled": true,
                           "params": { "rate": 2.0 } }],
             "routings": [], "next_id": 1
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         assert_eq!(p.sources[0].params.adsr, AdsrParams::default());
         assert_eq!(p.sources[0].params.depth, 1.0);
     }
@@ -763,11 +1026,14 @@ mod tests {
 
     #[test]
     fn proyectos_antiguos_obtienen_cc_por_defecto() {
-        let p: ModPatch = serde_json::from_str(r#"{
+        let p: ModPatch = serde_json::from_str(
+            r#"{
             "sources": [{ "id": 1, "name": "LFO 1", "kind": "Lfo", "enabled": true,
                           "params": { "rate": 2.0 } }],
             "routings": [], "next_id": 1
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         assert_eq!(p.sources[0].params.midi_cc, 1);
         assert_eq!(p.sources[0].params.midi_channel, 0);
     }
@@ -776,9 +1042,13 @@ mod tests {
     fn quitar_fuente_quita_sus_rutas() {
         let mut p = ModPatch::default();
         let id = p.add_source(ModSourceKind::RandomHold).unwrap();
-        p.routings.push(ModRouting::new(id, ModTarget::Mixer {
-            track: 0, control: MixerModTarget::Volume,
-        }));
+        p.routings.push(ModRouting::new(
+            id,
+            ModTarget::Mixer {
+                track: 0,
+                control: MixerModTarget::Volume,
+            },
+        ));
         assert_eq!(p.routings.len(), 1);
         assert!(p.remove_source(id));
         assert!(p.routings.is_empty());
@@ -790,14 +1060,22 @@ mod tests {
         use crate::SessionState;
 
         let mut st = SessionState::default();
-        st.apply_mod_cmd(ModCmd::AddSource { track: 0, kind: ModSourceKind::Lfo });
+        st.apply_mod_cmd(ModCmd::AddSource {
+            track: 0,
+            kind: ModSourceKind::Lfo,
+        });
         assert_eq!(st.tracks[0].modulation.sources.len(), 1);
         let id = st.tracks[0].modulation.sources[0].id;
-        st.apply_mod_cmd(ModCmd::SetSourceEnabled { track: 0, id, enabled: false });
+        st.apply_mod_cmd(ModCmd::SetSourceEnabled {
+            track: 0,
+            id,
+            enabled: false,
+        });
         assert!(!st.tracks[0].modulation.sources[0].enabled);
-        st.apply_mod_cmd(ModCmd::AddOrUpdateRouting { track: 0, routing: ModRouting::new(
-            id, ModTarget::Groove(GrooveModTarget::FxPitch),
-        ) });
+        st.apply_mod_cmd(ModCmd::AddOrUpdateRouting {
+            track: 0,
+            routing: ModRouting::new(id, ModTarget::Groove(GrooveModTarget::FxPitch)),
+        });
         assert_eq!(st.tracks[0].modulation.routings.len(), 1);
         st.apply_mod_cmd(ModCmd::RemoveSource { track: 0, id });
         assert!(st.tracks[0].modulation.sources.is_empty());
@@ -808,9 +1086,14 @@ mod tests {
     fn compila_objetivos_pod() {
         let mut p = ModPatch::default();
         let id = p.add_source(ModSourceKind::Lfo).unwrap();
-        p.routings.push(ModRouting::new(id, ModTarget::Param(ParamTarget {
-            device: DeviceRef::Instrument, param_id: "42".into(), slot: 0,
-        })));
+        p.routings.push(ModRouting::new(
+            id,
+            ModTarget::Param(ParamTarget {
+                device: DeviceRef::Instrument,
+                param_id: "42".into(),
+                slot: 0,
+            }),
+        ));
         let params = vec![("42".to_string(), "Cutoff".to_string(), 0.5f32)];
         let rt = compile_patch_rt(&p, &params);
         assert_eq!(rt.source_count, 1);

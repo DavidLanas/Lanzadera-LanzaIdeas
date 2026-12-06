@@ -8,8 +8,8 @@
 //! - Scroll de rueda sobre el handle del MID → Q (campana)
 //! - Drag horizontal sobre handle → frecuencia (mid)
 //! - Doble click → reset
-use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Rounding, Sense, Stroke};
 use crate::theme::T;
+use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Rounding, Sense, Stroke};
 
 const F_MIN: f32 = 20.0;
 const F_MAX: f32 = 20000.0;
@@ -17,16 +17,22 @@ const F_MAX: f32 = 20000.0;
 /// Estado de las 3 bandas (lo/mid/hi). Mid es peaking con Q variable.
 #[derive(Clone, Copy)]
 pub struct EqParams {
-    pub lo: f32,      // dB
-    pub mid: f32,     // dB
-    pub hi: f32,      // dB
-    pub mid_f: f32,   // Hz (default 1000)
-    pub mid_q: f32,   // Q de la campana (default ~0.7)
+    pub lo: f32,    // dB
+    pub mid: f32,   // dB
+    pub hi: f32,    // dB
+    pub mid_f: f32, // Hz (default 1000)
+    pub mid_q: f32, // Q de la campana (default ~0.7)
 }
 
 impl Default for EqParams {
     fn default() -> Self {
-        EqParams { lo: 0.0, mid: 0.0, hi: 0.0, mid_f: 1000.0, mid_q: 0.7 }
+        EqParams {
+            lo: 0.0,
+            mid: 0.0,
+            hi: 0.0,
+            mid_f: 1000.0,
+            mid_q: 0.7,
+        }
     }
 }
 
@@ -62,7 +68,10 @@ pub fn curve_full(ui: &mut egui::Ui, p: &mut EqParams) -> bool {
 
     // Rejilla 0 dB + décadas
     painter.line_segment(
-        [pos2(rect.left(), rect.center().y), pos2(rect.right(), rect.center().y)],
+        [
+            pos2(rect.left(), rect.center().y),
+            pos2(rect.right(), rect.center().y),
+        ],
         Stroke::new(1.0, Color32::from_gray(70)),
     );
     for f in [100.0, 1000.0, 10000.0] {
@@ -74,7 +83,11 @@ pub fn curve_full(ui: &mut egui::Ui, p: &mut EqParams) -> bool {
         painter.text(
             pos2(x, rect.bottom() - 2.0),
             Align2::CENTER_BOTTOM,
-            if f >= 1000.0 { format!("{}k", f as i32 / 1000) } else { format!("{}", f as i32) },
+            if f >= 1000.0 {
+                format!("{}k", f as i32 / 1000)
+            } else {
+                format!("{}", f as i32)
+            },
             FontId::proportional(8.0),
             T.text_dim,
         );
@@ -102,7 +115,11 @@ pub fn curve_full(ui: &mut egui::Ui, p: &mut EqParams) -> bool {
         // Q visual: radio de la campana del mid
         if *is_mid {
             let q_vis = (1.0 / p.mid_q.max(0.15)).clamp(0.3, 3.0) * 8.0;
-            painter.circle_stroke(c, q_vis, Stroke::new(1.0, Color32::from_rgba_unmultiplied(200, 165, 80, 90)));
+            painter.circle_stroke(
+                c,
+                q_vis,
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(200, 165, 80, 90)),
+            );
         }
         let _ = i;
     }
@@ -139,7 +156,8 @@ pub fn curve_full(ui: &mut egui::Ui, p: &mut EqParams) -> bool {
                     best = i;
                 }
             }
-            let db = ((rect.center().y - pos.y) / (rect.height() * 0.5 - 4.0) * 18.0).clamp(-15.0, 15.0);
+            let db =
+                ((rect.center().y - pos.y) / (rect.height() * 0.5 - 4.0) * 18.0).clamp(-15.0, 15.0);
             match best {
                 0 => p.lo = db,
                 1 => {

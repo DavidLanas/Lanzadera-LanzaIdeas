@@ -85,18 +85,34 @@ impl GrooveLibrary {
 
     pub fn load_or_default() -> Self {
         let mut g = GrooveLibrary::default();
-        let Ok(txt) = std::fs::read_to_string(cfg_path()) else { return g };
+        let Ok(txt) = std::fs::read_to_string(cfg_path()) else {
+            return g;
+        };
         for line in txt.lines() {
             let line = line.trim();
-            if line.is_empty() || line.starts_with('#') { continue; }
-            let Some((k, v)) = line.split_once('=') else { continue };
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             match k.trim() {
-                "root"       => g.root_request = v.trim().to_string(),
-                "bank_cap"   => if let Ok(n) = v.trim().parse::<usize>() { g.bank_cap = n.clamp(MIN_BANK, MAX_BANK); },
-                "max_len_ms" => if let Ok(n) = v.trim().parse::<u32>()   { g.max_len_ms = n; },
+                "root" => g.root_request = v.trim().to_string(),
+                "bank_cap" => {
+                    if let Ok(n) = v.trim().parse::<usize>() {
+                        g.bank_cap = n.clamp(MIN_BANK, MAX_BANK);
+                    }
+                }
+                "max_len_ms" => {
+                    if let Ok(n) = v.trim().parse::<u32>() {
+                        g.max_len_ms = n;
+                    }
+                }
                 "fav" => {
                     let rel = v.trim();
-                    if !rel.is_empty() { g.favs.push(rel.to_string()); }
+                    if !rel.is_empty() {
+                        g.favs.push(rel.to_string());
+                    }
                 }
                 "pin" => {
                     // pin=<pad>|<índice>|<ruta relativa>
@@ -118,7 +134,9 @@ impl GrooveLibrary {
                     // assign=<pad>|<ruta relativa>
                     if let Some((pad, rel)) = v.split_once('|') {
                         if let Ok(p) = pad.trim().parse::<usize>() {
-                            if p < NUM_PADS { g.assign.push((rel.trim().to_string(), p)); }
+                            if p < NUM_PADS {
+                                g.assign.push((rel.trim().to_string(), p));
+                            }
                         }
                     }
                 }
@@ -130,7 +148,9 @@ impl GrooveLibrary {
 
     pub fn save(&self) {
         let p = cfg_path();
-        if let Some(dir) = p.parent() { let _ = std::fs::create_dir_all(dir); }
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let mut s = String::from("# Configuración de la biblioteca de Groove Machine\n");
         s.push_str(&format!("root={}\n", self.root_request));
         s.push_str(&format!("bank_cap={}\n", self.bank_cap));
@@ -201,12 +221,16 @@ impl GrooveLibrary {
         self.save();
     }
 
-    pub fn request_rescan(&mut self) { self.dirty = true; }
+    pub fn request_rescan(&mut self) {
+        self.dirty = true;
+    }
 
     /// Muestra fijada de una celda. El índice viaja junto a la ruta para
     /// poder resolverla también en el modo de carpetas numeradas.
     pub fn set_pin(&mut self, pad: usize, pin: Option<(usize, String)>) {
-        if pad >= NUM_PADS { return; }
+        if pad >= NUM_PADS {
+            return;
+        }
         if self.pins[pad] != pin {
             self.pins[pad] = pin;
             self.pins_dirty = true;
@@ -231,9 +255,15 @@ impl GrooveLibrary {
         self.favs.iter().any(|r| *r == rel)
     }
 
-    pub fn unclassified(&self) -> &[String] { &self.lib.unclassified }
-    pub fn total_classified(&self) -> usize { self.lib.total_classified() }
-    pub fn total_loaded(&self) -> usize { self.loaded.iter().sum() }
+    pub fn unclassified(&self) -> &[String] {
+        &self.lib.unclassified
+    }
+    pub fn total_classified(&self) -> usize {
+        self.lib.total_classified()
+    }
+    pub fn total_loaded(&self) -> usize {
+        self.loaded.iter().sum()
+    }
 }
 
 static SHARED: OnceLock<Arc<Mutex<GrooveLibrary>>> = OnceLock::new();

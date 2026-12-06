@@ -1,18 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 David Lanas
 //! Pista del launcher: clips + canal de mezcla (estilo consola Vibez).
-use serde::{Deserialize, Serialize};
-use crate::{Clip, MAX_SCENES};
-use crate::remote::DeviceRemoteControls;
 use crate::modulation::ModPatch;
+use crate::remote::DeviceRemoteControls;
+use crate::{Clip, MAX_SCENES};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TrackKind { Instrument, Audio, Group, Return, Master }
+pub enum TrackKind {
+    Instrument,
+    Audio,
+    Group,
+    Return,
+    Master,
+}
 
 /// Rol de un plugin según lo que declara (CLAP `features`, VST3 `sub_categories`).
 /// `Unknown` = no se pudo saber sin cargarlo; el browser lo muestra en todas las listas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PluginKind { Instrument, NoteFx, Fx, #[default] Unknown }
+pub enum PluginKind {
+    Instrument,
+    NoteFx,
+    Fx,
+    #[default]
+    Unknown,
+}
 
 impl PluginKind {
     pub fn label(self) -> &'static str {
@@ -25,7 +37,9 @@ impl PluginKind {
     }
 }
 
-fn default_slot_uid() -> u64 { 0 }
+fn default_slot_uid() -> u64 {
+    0
+}
 
 /// Plugin dentro de una cadena de pista (Note FX o FX). Orden de inserción = orden de señal.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -41,11 +55,21 @@ pub struct PluginSlot {
     pub state: Option<String>,
     #[serde(default)]
     pub bypass: bool,
+    /// Fuente de sidechain (índice de pista). None = sin sidechain.
+    #[serde(default)]
+    pub sidechain_source: Option<u8>,
 }
 
 impl PluginSlot {
     pub fn new(slot_uid: u64, path: String) -> Self {
-        Self { slot_uid, path, id: None, state: None, bypass: false }
+        Self {
+            slot_uid,
+            path,
+            id: None,
+            state: None,
+            bypass: false,
+            sidechain_source: None,
+        }
     }
 }
 
@@ -61,7 +85,7 @@ pub struct Track {
     pub mute: bool,
     pub solo: bool,
     pub arm: bool,
-    pub eq_low: f32,  // -15..+15 dB
+    pub eq_low: f32, // -15..+15 dB
     pub eq_mid: f32,
     pub eq_high: f32,
     /// Frecuencia central del mid (Hz). serde(default) = proyectos viejos.
@@ -158,10 +182,18 @@ pub struct Track {
     pub output: Option<u64>,
 }
 
-fn def_hpf_hz() -> f32 { 20.0 }
-fn def_lpf_hz() -> f32 { 20000.0 }
-fn def_eq_mid_f() -> f32 { 1000.0 }
-fn def_eq_mid_q() -> f32 { 0.7 }
+fn def_hpf_hz() -> f32 {
+    20.0
+}
+fn def_lpf_hz() -> f32 {
+    20000.0
+}
+fn def_eq_mid_f() -> f32 {
+    1000.0
+}
+fn def_eq_mid_q() -> f32 {
+    0.7
+}
 
 impl Default for Track {
     fn default() -> Self {
@@ -226,12 +258,29 @@ impl Track {
     }
 
     pub fn ensure_plugin_slot_uids(&mut self) {
-        let mut used: Vec<u64> = self.note_fx_chain.iter().chain(self.fx_chain.iter())
-            .map(|s| s.slot_uid).filter(|&u| u != 0).collect();
-        let mut next = used.iter().copied().max().unwrap_or(0).saturating_add(1).max(1);
-        for s in self.note_fx_chain.iter_mut().chain(self.fx_chain.iter_mut()) {
+        let mut used: Vec<u64> = self
+            .note_fx_chain
+            .iter()
+            .chain(self.fx_chain.iter())
+            .map(|s| s.slot_uid)
+            .filter(|&u| u != 0)
+            .collect();
+        let mut next = used
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        for s in self
+            .note_fx_chain
+            .iter_mut()
+            .chain(self.fx_chain.iter_mut())
+        {
             if s.slot_uid == 0 || used.iter().filter(|&&u| u == s.slot_uid).count() > 1 {
-                while used.contains(&next) { next = next.saturating_add(1); }
+                while used.contains(&next) {
+                    next = next.saturating_add(1);
+                }
                 s.slot_uid = next;
                 used.push(next);
                 next = next.saturating_add(1);
@@ -244,10 +293,10 @@ impl Track {
         let has_instrument = self.kind == TrackKind::Instrument;
         let note_uids: Vec<u64> = self.note_fx_chain.iter().map(|s| s.slot_uid).collect();
         let fx_uids: Vec<u64> = self.fx_chain.iter().map(|s| s.slot_uid).collect();
-        self.remote_controls.sync_devices(has_instrument, &note_uids, &fx_uids);
+        self.remote_controls
+            .sync_devices(has_instrument, &note_uids, &fx_uids);
     }
 }
-
 
 /// Groove Machine lives on a normal `Instrument` track named `Groove`; no `TrackKind::Groove`.
 pub fn is_groove_track(track: &Track) -> bool {

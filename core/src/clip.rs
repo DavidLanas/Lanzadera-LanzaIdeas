@@ -102,6 +102,15 @@ pub struct Clip {
     /// Automatización de clip (Lote 2): viaja al arranger al capturar/pasar escena.
     #[serde(default)]
     pub automation: Vec<crate::arrangement::AutomationLane>,
+    /// Velocidad de reproducción de audio (1.0 = normal). Base para warp/stretch.
+    #[serde(default = "default_playback_rate")]
+    pub playback_rate: f32,
+    /// Conservar tono al cambiar velocidad (futuro time-stretch real).
+    #[serde(default = "default_true")]
+    pub preserve_pitch: bool,
+    /// Warp markers básicos (source_tick, local_tick).
+    #[serde(default)]
+    pub warp_markers: Vec<crate::arrangement::WarpMarker>,
 }
 
 impl Clip {
@@ -135,7 +144,8 @@ impl Clip {
 
     /// Longitud efectiva del clip: `groove_sequence`, no `loop_bars`, si existe.
     pub fn groove_loop_ticks(&self) -> u32 {
-        self.groove_sequence.as_ref()
+        self.groove_sequence
+            .as_ref()
             .map(|g| g.length_ticks.max(1).min(u32::MAX as u64) as u32)
             .unwrap_or(0)
     }
@@ -152,6 +162,12 @@ impl Clip {
 
 fn default_probability() -> f32 {
     1.0
+}
+fn default_playback_rate() -> f32 {
+    1.0
+}
+fn default_true() -> bool {
+    true
 }
 fn default_release_vel() -> u8 {
     64
@@ -180,6 +196,9 @@ impl Default for Clip {
             seed: 0,
             groove_sequence: None,
             automation: Vec::new(),
+            playback_rate: 1.0,
+            preserve_pitch: true,
+            warp_markers: Vec::new(),
         }
     }
 }

@@ -8,7 +8,9 @@
 //! el callback: dos líneas de retardo fijas y estado de filtros.
 
 use crate::audio_io::MAX_BLOCK;
-use lanzadera_core::session::{FX_RETURN_CHORUS, FX_RETURN_DELAY, FX_RETURN_DRIVE, FX_RETURN_OFF, FX_RETURN_REVERB};
+use lanzadera_core::session::{
+    FX_RETURN_CHORUS, FX_RETURN_DELAY, FX_RETURN_DRIVE, FX_RETURN_OFF, FX_RETURN_REVERB,
+};
 
 const DELAY_LEN: usize = 131072;
 const MASK: usize = DELAY_LEN - 1;
@@ -66,10 +68,17 @@ impl FxReturn {
         time: f32,
         tone: f32,
     ) {
-        let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len()).min(MAX_BLOCK);
+        let n = in_l
+            .len()
+            .min(in_r.len())
+            .min(out_l.len())
+            .min(out_r.len())
+            .min(MAX_BLOCK);
         out_l[..n].fill(0.0);
         out_r[..n].fill(0.0);
-        if mode == FX_RETURN_OFF || level <= 0.0001 || n == 0 { return; }
+        if mode == FX_RETURN_OFF || level <= 0.0001 || n == 0 {
+            return;
+        }
 
         let time = time.clamp(0.0, 1.0);
         let tone = tone.clamp(0.0, 1.0);
@@ -90,42 +99,47 @@ impl FxReturn {
             return;
         }
 
-        let (delay_base, feedback, cross, self_fb, damp_coef, lfo_rate, mix_self, mix_cross) = match mode {
-            FX_RETURN_REVERB => (
-                0.025 + time * 0.055, // 25..80 ms
-                0.62 + time * 0.22,
-                0.55,
-                0.50,
-                0.08 + tone * 0.60,
-                0.0,
-                0.50,
-                0.35,
-            ),
-            FX_RETURN_DELAY => (
-                0.08 + time * 0.52, // 80..600 ms
-                0.15 + time * 0.55,
-                0.0,
-                1.0,
-                1.0 - tone * 0.45,
-                0.0,
-                1.0,
-                0.0,
-            ),
-            FX_RETURN_CHORUS => (
-                0.006 + time * 0.014, // 6..20 ms
-                0.05 + time * 0.05,
-                0.0,
-                0.0,
-                0.9,
-                0.15 + time * 2.5,
-                1.0,
-                0.0,
-            ),
-            _ => return,
-        };
+        let (delay_base, feedback, cross, self_fb, damp_coef, lfo_rate, mix_self, mix_cross) =
+            match mode {
+                FX_RETURN_REVERB => (
+                    0.025 + time * 0.055, // 25..80 ms
+                    0.62 + time * 0.22,
+                    0.55,
+                    0.50,
+                    0.08 + tone * 0.60,
+                    0.0,
+                    0.50,
+                    0.35,
+                ),
+                FX_RETURN_DELAY => (
+                    0.08 + time * 0.52, // 80..600 ms
+                    0.15 + time * 0.55,
+                    0.0,
+                    1.0,
+                    1.0 - tone * 0.45,
+                    0.0,
+                    1.0,
+                    0.0,
+                ),
+                FX_RETURN_CHORUS => (
+                    0.006 + time * 0.014, // 6..20 ms
+                    0.05 + time * 0.05,
+                    0.0,
+                    0.0,
+                    0.9,
+                    0.15 + time * 2.5,
+                    1.0,
+                    0.0,
+                ),
+                _ => return,
+            };
 
         let base = ((delay_base * self.sr).round() as usize).clamp(1, DELAY_LEN - 1);
-        let depth = if mode == FX_RETURN_CHORUS { (base as f32 * 0.45).max(1.0) } else { 0.0 };
+        let depth = if mode == FX_RETURN_CHORUS {
+            (base as f32 * 0.45).max(1.0)
+        } else {
+            0.0
+        };
         let tau = std::f32::consts::TAU / self.sr;
         let mut w = self.w;
         let mut damp_l = self.damp_l;
@@ -154,7 +168,9 @@ impl FxReturn {
             w = (w + 1) & MASK;
             if lfo_rate > 0.0 {
                 self.phase += lfo_rate * tau;
-                if self.phase > std::f32::consts::TAU { self.phase -= std::f32::consts::TAU; }
+                if self.phase > std::f32::consts::TAU {
+                    self.phase -= std::f32::consts::TAU;
+                }
             }
         }
 
@@ -180,7 +196,16 @@ mod tests {
         let silence = vec![0.0; 128];
         let mut out_l = vec![1.0; 128];
         let mut out_r = vec![1.0; 128];
-        fx.process(&impulse(128), &impulse(128), &mut out_l, &mut out_r, FX_RETURN_OFF, 1.0, 0.5, 0.5);
+        fx.process(
+            &impulse(128),
+            &impulse(128),
+            &mut out_l,
+            &mut out_r,
+            FX_RETURN_OFF,
+            1.0,
+            0.5,
+            0.5,
+        );
         assert!(out_l.iter().all(|s| *s == 0.0));
         assert!(out_r.iter().all(|s| *s == 0.0));
         let _ = silence;
@@ -193,14 +218,32 @@ mod tests {
         let mut out_l = vec![0.0; 128];
         let mut out_r = vec![0.0; 128];
         let hit = impulse(128);
-        fx.process(&hit, &hit, &mut out_l, &mut out_r, FX_RETURN_REVERB, 1.0, 0.0, 0.5);
+        fx.process(
+            &hit,
+            &hit,
+            &mut out_l,
+            &mut out_r,
+            FX_RETURN_REVERB,
+            1.0,
+            0.0,
+            0.5,
+        );
 
         let mut energy = |fx: &mut FxReturn, blocks: usize| {
             let mut sum = 0.0f32;
             for _ in 0..blocks {
                 out_l.fill(0.0);
                 out_r.fill(0.0);
-                fx.process(&silence, &silence, &mut out_l, &mut out_r, FX_RETURN_REVERB, 1.0, 0.0, 0.5);
+                fx.process(
+                    &silence,
+                    &silence,
+                    &mut out_l,
+                    &mut out_r,
+                    FX_RETURN_REVERB,
+                    1.0,
+                    0.0,
+                    0.5,
+                );
                 sum += out_l.iter().map(|s| s.abs()).sum::<f32>();
             }
             sum
@@ -220,14 +263,32 @@ mod tests {
         let hit = impulse(n);
         let mut out_l = vec![0.0; n];
         let mut out_r = vec![0.0; n];
-        fx.process(&hit, &hit, &mut out_l, &mut out_r, FX_RETURN_DELAY, 1.0, 0.0, 0.5);
+        fx.process(
+            &hit,
+            &hit,
+            &mut out_l,
+            &mut out_r,
+            FX_RETURN_DELAY,
+            1.0,
+            0.0,
+            0.5,
+        );
 
         let mut echo = 0.0f32;
         let blocks = delay_samples / n + 1;
         for _ in 0..blocks {
             out_l.fill(0.0);
             out_r.fill(0.0);
-            fx.process(&vec![0.0; n], &vec![0.0; n], &mut out_l, &mut out_r, FX_RETURN_DELAY, 1.0, 0.0, 0.5);
+            fx.process(
+                &vec![0.0; n],
+                &vec![0.0; n],
+                &mut out_l,
+                &mut out_r,
+                FX_RETURN_DELAY,
+                1.0,
+                0.0,
+                0.5,
+            );
             echo = echo.max(out_l.iter().copied().fold(0.0f32, f32::max));
         }
         assert!(echo > 0.01, "el delay debe repetir la señal");
@@ -235,7 +296,13 @@ mod tests {
 
     #[test]
     fn todos_los_modos_son_finitos() {
-        for mode in [FX_RETURN_OFF, FX_RETURN_REVERB, FX_RETURN_DELAY, FX_RETURN_CHORUS, FX_RETURN_DRIVE] {
+        for mode in [
+            FX_RETURN_OFF,
+            FX_RETURN_REVERB,
+            FX_RETURN_DELAY,
+            FX_RETURN_CHORUS,
+            FX_RETURN_DRIVE,
+        ] {
             let mut fx = FxReturn::new(48000.0);
             let mut out_l = vec![0.0; 64];
             let mut out_r = vec![0.0; 64];
@@ -244,7 +311,10 @@ mod tests {
             for _ in 0..16 {
                 fx.process(&in_l, &in_r, &mut out_l, &mut out_r, mode, 0.7, 0.9, 0.9);
             }
-            assert!(out_l.iter().chain(out_r.iter()).all(|s| s.is_finite()), "modo {mode} generó NaN/Inf");
+            assert!(
+                out_l.iter().chain(out_r.iter()).all(|s| s.is_finite()),
+                "modo {mode} generó NaN/Inf"
+            );
         }
     }
 
@@ -254,7 +324,16 @@ mod tests {
             let mut fx = FxReturn::new(44100.0);
             let mut out_l = vec![0.0; 128];
             let hit = impulse(128);
-            fx.process(&hit, &hit, &mut out_l, &mut vec![0.0; 128], FX_RETURN_REVERB, level, 0.5, 0.5);
+            fx.process(
+                &hit,
+                &hit,
+                &mut out_l,
+                &mut vec![0.0; 128],
+                FX_RETURN_REVERB,
+                level,
+                0.5,
+                0.5,
+            );
             out_l.iter().map(|s| s.abs()).sum::<f32>()
         };
         let low = run(0.2);

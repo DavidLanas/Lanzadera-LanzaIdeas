@@ -5,28 +5,43 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use clack_host::prelude::*;
-use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams};
+use clack_extensions::audio_ports::PluginAudioPorts;
 use clack_extensions::gui::{GuiSize, HostGui, HostGuiImpl};
-use clack_extensions::timer::{HostTimer, HostTimerImpl, TimerId};
-use clack_extensions::thread_check::{HostThreadCheck, HostThreadCheckImpl};
-use clack_extensions::state::{HostState, HostStateImpl};
+#[cfg(feature = "clap")]
+use clack_extensions::latency::PluginLatency;
+use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams};
 #[cfg(target_os = "linux")]
 use clack_extensions::posix_fd::{FdFlags, HostPosixFd, HostPosixFdImpl};
+use clack_extensions::state::{HostState, HostStateImpl};
+use clack_extensions::thread_check::{HostThreadCheck, HostThreadCheckImpl};
+use clack_extensions::timer::{HostTimer, HostTimerImpl, TimerId};
+use clack_host::prelude::*;
 #[cfg(target_os = "linux")]
 use std::os::unix::io::RawFd;
 
-pub struct LanzaderaShared { pub track: usize }
+pub struct LanzaderaShared {
+    pub track: usize,
+}
 
 impl<'a> SharedHandler<'a> for LanzaderaShared {
-    fn request_restart(&self)  { crate::clap_services::request_restart(self.track); }
-    fn request_process(&self)  { crate::clap_services::request_process(self.track); }
-    fn request_callback(&self) { crate::clap_services::request_callback(self.track); }
+    fn request_restart(&self) {
+        crate::clap_services::request_restart(self.track);
+    }
+    fn request_process(&self) {
+        crate::clap_services::request_process(self.track);
+    }
+    fn request_callback(&self) {
+        crate::clap_services::request_callback(self.track);
+    }
 }
 
 impl HostThreadCheckImpl for LanzaderaShared {
-    fn is_main_thread(&self) -> bool { crate::clap_services::is_main_thread() }
-    fn is_audio_thread(&self) -> bool { crate::clap_services::is_audio_thread() }
+    fn is_main_thread(&self) -> bool {
+        crate::clap_services::is_main_thread()
+    }
+    fn is_audio_thread(&self) -> bool {
+        crate::clap_services::is_audio_thread()
+    }
 }
 
 impl HostGuiImpl for LanzaderaShared {
@@ -35,14 +50,20 @@ impl HostGuiImpl for LanzaderaShared {
         crate::clap_gui::note_resize(self.track, new_size.width, new_size.height);
         Ok(())
     }
-    fn request_show(&self) -> Result<(), HostError> { Ok(()) }
-    fn request_hide(&self) -> Result<(), HostError> { Ok(()) }
+    fn request_show(&self) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn request_hide(&self) -> Result<(), HostError> {
+        Ok(())
+    }
     fn closed(&self, was_destroyed: bool) {
         crate::clap_gui::note_closed(self.track, was_destroyed);
     }
 }
 
-pub struct LanzaderaMainThread { pub track: usize }
+pub struct LanzaderaMainThread {
+    pub track: usize,
+}
 impl LanzaderaMainThread {
     pub fn new(track: usize) -> Self {
         crate::clap_services::mark_main_thread();
@@ -53,7 +74,9 @@ impl<'a> MainThreadHandler<'a> for LanzaderaMainThread {}
 
 impl HostTimerImpl for LanzaderaMainThread {
     fn register_timer(&self, period_ms: u32) -> Result<TimerId, HostError> {
-        Ok(TimerId(crate::clap_services::register_timer(self.track, period_ms)))
+        Ok(TimerId(crate::clap_services::register_timer(
+            self.track, period_ms,
+        )))
     }
     fn unregister_timer(&self, timer_id: TimerId) -> Result<(), HostError> {
         crate::clap_services::unregister_timer(self.track, timer_id.0);
@@ -64,13 +87,16 @@ impl HostTimerImpl for LanzaderaMainThread {
 #[cfg(target_os = "linux")]
 impl HostPosixFdImpl for LanzaderaMainThread {
     fn register_fd(&self, fd: RawFd, flags: FdFlags) -> Result<(), HostError> {
-        crate::clap_services::fds::register(self.track, fd, flags); Ok(())
+        crate::clap_services::fds::register(self.track, fd, flags);
+        Ok(())
     }
     fn modify_fd(&self, fd: RawFd, flags: FdFlags) -> Result<(), HostError> {
-        crate::clap_services::fds::register(self.track, fd, flags); Ok(())
+        crate::clap_services::fds::register(self.track, fd, flags);
+        Ok(())
     }
     fn unregister_fd(&self, fd: RawFd) -> Result<(), HostError> {
-        crate::clap_services::fds::unregister(self.track, fd); Ok(())
+        crate::clap_services::fds::unregister(self.track, fd);
+        Ok(())
     }
 }
 
@@ -123,7 +149,9 @@ static ENTRIES: OnceLock<Mutex<HashMap<String, &'static PluginEntry>>> = OnceLoc
 fn entry_for(path: &str) -> Result<&'static PluginEntry, String> {
     let reg = ENTRIES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut g = reg.lock().unwrap();
-    if let Some(e) = g.get(path) { return Ok(*e); }
+    if let Some(e) = g.get(path) {
+        return Ok(*e);
+    }
     // SAFETY: solo cargamos .clap que el usuario elige/escanea explícitamente.
     let e = unsafe { PluginEntry::load(path) }.map_err(|e| format!("no se pudo cargar: {}", e))?;
     let leaked: &'static PluginEntry = Box::leak(Box::new(e));
@@ -145,26 +173,41 @@ fn default_dirs() -> Vec<std::path::PathBuf> {
 }
 
 /// Carpetas estándar de CLAP (para mostrarlas en Preferencias).
-pub fn standard_dirs() -> Vec<std::path::PathBuf> { default_dirs() }
+pub fn standard_dirs() -> Vec<std::path::PathBuf> {
+    default_dirs()
+}
 
 /// Carpetas donde se buscan plugins CLAP: las estándar (si no se desactivan) más las del usuario.
 pub fn scan_dirs() -> Vec<std::path::PathBuf> {
     let c = lanzadera_core::config::get();
-    let mut v = if c.use_default_plugin_paths { default_dirs() } else { Vec::new() };
+    let mut v = if c.use_default_plugin_paths {
+        default_dirs()
+    } else {
+        Vec::new()
+    };
     for p in &c.clap_paths {
         let pb = std::path::PathBuf::from(p);
-        if !v.contains(&pb) { v.push(pb); }
+        if !v.contains(&pb) {
+            v.push(pb);
+        }
     }
     v
 }
 
 fn walk_clap(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, depth: usize) {
-    if depth > 4 { return; }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    if depth > 4 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() { walk_clap(&p, out, depth + 1); }
-        else if p.extension().and_then(|x| x.to_str()) == Some("clap") { out.push(p); }
+        if p.is_dir() {
+            walk_clap(&p, out, depth + 1);
+        } else if p.extension().and_then(|x| x.to_str()) == Some("clap") {
+            out.push(p);
+        }
     }
 }
 
@@ -179,15 +222,28 @@ pub fn scan() -> Vec<ClapRef> {
 pub fn scan_kinds() -> Vec<(ClapRef, lanzadera_core::PluginKind)> {
     use lanzadera_core::PluginKind;
     let mut files = Vec::new();
-    for d in scan_dirs() { walk_clap(&d, &mut files, 0); }
+    for d in scan_dirs() {
+        walk_clap(&d, &mut files, 0);
+    }
     let mut out = Vec::new();
     for f in files.into_iter().take(64) {
-        let Some(path) = f.to_str().map(|s| s.to_string()) else { continue };
-        let Ok(entry) = entry_for(&path) else { continue };
-        let Some(factory) = entry.get_plugin_factory() else { continue };
+        let Some(path) = f.to_str().map(|s| s.to_string()) else {
+            continue;
+        };
+        let Ok(entry) = entry_for(&path) else {
+            continue;
+        };
+        let Some(factory) = entry.get_plugin_factory() else {
+            continue;
+        };
         for d in factory.plugin_descriptors() {
-            let Some(id) = d.id().map(|i| i.to_string_lossy().into_owned()) else { continue };
-            let name = d.name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| id.clone());
+            let Some(id) = d.id().map(|i| i.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let name = d
+                .name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| id.clone());
             let (mut inst, mut note_fx, mut audio_fx) = (false, false, false);
             for ft in d.features() {
                 match ft.to_bytes() {
@@ -197,10 +253,15 @@ pub fn scan_kinds() -> Vec<(ClapRef, lanzadera_core::PluginKind)> {
                     _ => {}
                 }
             }
-            let kind = if inst { PluginKind::Instrument }
-                else if note_fx { PluginKind::NoteFx }
-                else if audio_fx { PluginKind::Fx }
-                else { PluginKind::Unknown };
+            let kind = if inst {
+                PluginKind::Instrument
+            } else if note_fx {
+                PluginKind::NoteFx
+            } else if audio_fx {
+                PluginKind::Fx
+            } else {
+                PluginKind::Unknown
+            };
             out.push(((path.clone(), id, name), kind));
         }
     }
@@ -208,24 +269,46 @@ pub fn scan_kinds() -> Vec<(ClapRef, lanzadera_core::PluginKind)> {
 }
 
 /// Carga y activa un plugin. `want_id = None` → el primero del bundle.
-pub fn load(path: &str, want_id: Option<&str>, sample_rate: u32, max_frames: u32, track: usize)
-    -> Result<(Instance, Processor, String, Vec<PluginParamInfo>), String>
-{
+pub fn load(
+    path: &str,
+    want_id: Option<&str>,
+    sample_rate: u32,
+    max_frames: u32,
+    track: usize,
+) -> Result<(Instance, Processor, String, Vec<PluginParamInfo>, u32, bool), String> {
     let entry = entry_for(path)?;
-    let factory = entry.get_plugin_factory().ok_or("el bundle no expone plugin factory")?;
-    let desc = factory.plugin_descriptors()
-        .find(|d| matches!((want_id, d.id()),
-            (Some(w), Some(i)) if i.to_bytes() == w.as_bytes()))
+    let factory = entry
+        .get_plugin_factory()
+        .ok_or("el bundle no expone plugin factory")?;
+    let desc = factory
+        .plugin_descriptors()
+        .find(|d| {
+            matches!((want_id, d.id()),
+            (Some(w), Some(i)) if i.to_bytes() == w.as_bytes())
+        })
         .or_else(|| factory.plugin_descriptors().next())
         .ok_or("el bundle no contiene plugins")?;
     let id = desc.id().ok_or("plugin sin id")?.to_owned();
-    let name = desc.name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "CLAP".into());
+    let name = desc
+        .name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "CLAP".into());
 
-    let host_info = HostInfo::new("lanzadera", "DavidLanas", "https://github.com/DavidLanas", "0.1.0")
-        .map_err(|e| e.to_string())?;
+    let host_info = HostInfo::new(
+        "lanzadera",
+        "DavidLanas",
+        "https://github.com/DavidLanas",
+        "0.1.0",
+    )
+    .map_err(|e| e.to_string())?;
     let mut instance = PluginInstance::<LanzaderaHost>::new(
-        |_| LanzaderaShared { track }, |shared| LanzaderaMainThread::new(shared.track), entry, &id, &host_info,
-    ).map_err(|e| format!("no se pudo instanciar: {}", e))?;
+        |_| LanzaderaShared { track },
+        |shared| LanzaderaMainThread::new(shared.track),
+        entry,
+        &id,
+        &host_info,
+    )
+    .map_err(|e| format!("no se pudo instanciar: {}", e))?;
 
     let cfg = PluginAudioConfiguration {
         sample_rate: sample_rate as f64,
@@ -239,12 +322,30 @@ pub fn load(path: &str, want_id: Option<&str>, sample_rate: u32, max_frames: u32
     //
     // API: clack-host / clack-extensions (MIT/Apache).
     let params = describe_params(&mut instance);
+    let latency = instance
+        .plugin_handle()
+        .get_extension::<PluginLatency>()
+        .map(|ext| ext.get(&instance.plugin_handle()))
+        .unwrap_or(0);
+    // Detección conservadora: si expone audio_ports, puede tener puerto SC.
+    // El camino de proceso hace fallback si el plugin no acepta 2 entradas.
+    let supports_sidechain_input = instance
+        .plugin_handle()
+        .get_extension::<PluginAudioPorts>()
+        .is_some();
 
     let stopped = instance
         .activate(|_, _| (), cfg)
         .map_err(|e| format!("activate: {}", e))?;
 
-    Ok((instance, stopped.into(), name, params))
+    Ok((
+        instance,
+        stopped.into(),
+        name,
+        params,
+        latency,
+        supports_sidechain_input,
+    ))
 }
 
 /// Enumera los parámetros expuestos por el plugin usando la extensión params.
@@ -275,7 +376,9 @@ fn describe_params(instance: &mut Instance) -> Vec<PluginParamInfo> {
 
     // Tope de 256 para mantener la tabla RT fija.
     for i in 0..count.min(256) {
-        let Some(info) = pp.get_info(&main, i, &mut buffer) else { continue };
+        let Some(info) = pp.get_info(&main, i, &mut buffer) else {
+            continue;
+        };
 
         if info.flags.contains(ParamInfoFlags::IS_HIDDEN)
             || info.flags.contains(ParamInfoFlags::IS_READONLY)
@@ -320,7 +423,9 @@ pub fn save_state(inst: &mut Instance) -> Option<Vec<u8>> {
 pub fn load_state(inst: &mut Instance, bytes: &[u8]) -> bool {
     use clack_extensions::state::PluginState;
     let main = inst.plugin_handle();
-    let Some(st) = main.get_extension::<PluginState>() else { return false };
+    let Some(st) = main.get_extension::<PluginState>() else {
+        return false;
+    };
     let mut reader = bytes;
     st.load(&main, &mut reader).is_ok()
 }

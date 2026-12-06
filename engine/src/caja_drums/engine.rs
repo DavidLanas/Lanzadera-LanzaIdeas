@@ -6,7 +6,10 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use caja_core::kit::{is_lock, resolve_hit, resolve_hit_hold, PadLive, PadRuntime, SamplePick, NUM_PADS, P_SAMPLE, SLOTS};
+use caja_core::kit::{
+    is_lock, resolve_hit, resolve_hit_hold, PadLive, PadRuntime, SamplePick, NUM_PADS, P_SAMPLE,
+    SLOTS,
+};
 use caja_core::seedrand::RollRng;
 
 use crate::caja_drums::sample::Sample;
@@ -18,9 +21,15 @@ const FADE_MS: f32 = 4.0;
 
 // ───────────────────────────── conversiones de valor 0..1 ─────────────────────────────
 
-pub fn pitch_semitones(v: f32) -> f32 { (v * 2.0 - 1.0) * 24.0 }
-pub fn decay_seconds(v: f32) -> Option<f32> { (v < 0.999).then(|| 0.01 * 600.0f32.powf(v)) }
-pub fn cutoff_hz(v: f32) -> Option<f32> { (v < 0.999).then(|| 100.0 * 200.0f32.powf(v)) }
+pub fn pitch_semitones(v: f32) -> f32 {
+    (v * 2.0 - 1.0) * 24.0
+}
+pub fn decay_seconds(v: f32) -> Option<f32> {
+    (v < 0.999).then(|| 0.01 * 600.0f32.powf(v))
+}
+pub fn cutoff_hz(v: f32) -> Option<f32> {
+    (v < 0.999).then(|| 100.0 * 200.0f32.powf(v))
+}
 
 // ───────────────────────────── voz ─────────────────────────────
 
@@ -47,9 +56,22 @@ struct Voice {
 impl Voice {
     const fn idle() -> Voice {
         Voice {
-            active: false, fading: false, sample: None, pos: 0.0, rate: 1.0,
-            env: 1.0, env_mul: 1.0, gl: 0.0, gr: 0.0, lp: false,
-            a1: 0.0, a2: 0.0, a3: 0.0, ic1: [0.0; 2], ic2: [0.0; 2], age: 0,
+            active: false,
+            fading: false,
+            sample: None,
+            pos: 0.0,
+            rate: 1.0,
+            env: 1.0,
+            env_mul: 1.0,
+            gl: 0.0,
+            gr: 0.0,
+            lp: false,
+            a1: 0.0,
+            a2: 0.0,
+            a3: 0.0,
+            ic1: [0.0; 2],
+            ic2: [0.0; 2],
+            age: 0,
         }
     }
 }
@@ -68,7 +90,13 @@ fn tap(v: &[f32], i: usize, t: f32) -> f32 {
     if i >= 1 && i + 2 < n {
         cubic(v[i - 1], v[i], v[i + 1], v[i + 2], t)
     } else {
-        let g = |j: isize| if j < 0 || j as usize >= n { 0.0 } else { v[j as usize] };
+        let g = |j: isize| {
+            if j < 0 || j as usize >= n {
+                0.0
+            } else {
+                v[j as usize]
+            }
+        };
         let i = i as isize;
         cubic(g(i - 1), g(i), g(i + 1), g(i + 2), t)
     }
@@ -146,7 +174,11 @@ impl CajaEngine {
         self.roll = RollRng::new(seed);
     }
 
-    pub fn begin_block(&mut self, pads: &[caja_core::kit::PadCfg], host: &[(u32, u8, u8); NUM_PADS]) {
+    pub fn begin_block(
+        &mut self,
+        pads: &[caja_core::kit::PadCfg],
+        host: &[(u32, u8, u8); NUM_PADS],
+    ) {
         for (pad, &(seed, slot, mode)) in host.iter().enumerate() {
             let slot = slot.min(SLOTS as u8 - 1);
             match self.prev_param[pad] {
@@ -192,12 +224,23 @@ impl CajaEngine {
         }
     }
 
-    pub fn trigger(&mut self, pad: usize, vel: f32, pads: &[caja_core::kit::PadCfg], store: &CajaStore, song_beats: f64) {
-        if pad >= NUM_PADS { return; }
+    pub fn trigger(
+        &mut self,
+        pad: usize,
+        vel: f32,
+        pads: &[caja_core::kit::PadCfg],
+        store: &CajaStore,
+        song_beats: f64,
+    ) {
+        if pad >= NUM_PADS {
+            return;
+        }
         let cfg = &pads[pad];
         let pad_solo = self.solo[pad] || cfg.solo;
         let any_solo = self.any_solo || pads.iter().any(|p| p.solo);
-        if self.mute[pad] || (any_solo && !pad_solo) { return; }
+        if self.mute[pad] || (any_solo && !pad_solo) {
+            return;
+        }
         self.clock += 1;
         let live = self.eff[pad];
         let n = store.bank_len[pad].load(Ordering::Relaxed) as usize;
@@ -207,9 +250,15 @@ impl CajaEngine {
             // "Al toque": re-tira en cada golpe.
             resolve_hit(&cfg.cfg, live, &mut self.rt[pad], &mut self.roll, n)
         } else if song_beats >= 0.0 {
-            let bars_per = match rate { 1 => 1i64, 2 => 2, 3 => 3, _ => 4 };
+            let bars_per = match rate {
+                1 => 1i64,
+                2 => 2,
+                3 => 3,
+                _ => 4,
+            };
             let bar = (song_beats / 4.0).floor() as i64;
-            let due = self.last_roll_bar[pad] == i64::MIN || bar - self.last_roll_bar[pad] >= bars_per;
+            let due =
+                self.last_roll_bar[pad] == i64::MIN || bar - self.last_roll_bar[pad] >= bars_per;
             if due {
                 self.last_roll_bar[pad] = bar;
                 resolve_hit(&cfg.cfg, live, &mut self.rt[pad], &mut self.roll, n)
@@ -223,11 +272,19 @@ impl CajaEngine {
         let pin = store.pin_idx[pad].load(Ordering::Relaxed);
         let locked = is_lock(live.mode, P_SAMPLE);
         let pick = if locked && pin >= 0 {
-            SamplePick { index: Some(pin as usize), pin_missing: false }
+            SamplePick {
+                index: Some(pin as usize),
+                pin_missing: false,
+            }
         } else {
             let missing = locked && store.pin_missing[pad].load(Ordering::Relaxed);
-            if missing { self.pin_missing_hits = self.pin_missing_hits.wrapping_add(1); }
-            SamplePick { index: hp.index, pin_missing: missing }
+            if missing {
+                self.pin_missing_hits = self.pin_missing_hits.wrapping_add(1);
+            }
+            SamplePick {
+                index: hp.index,
+                pin_missing: missing,
+            }
         };
 
         let sample = match pick.index {
@@ -251,7 +308,9 @@ impl CajaEngine {
             _ => self.last[pad].clone(),
         };
         let Some(sample) = sample else { return };
-        if sample.is_empty() { return; }
+        if sample.is_empty() {
+            return;
+        }
 
         if cfg.choke_group != 0 && cfg.choker {
             for q in 0..NUM_PADS {
@@ -267,9 +326,16 @@ impl CajaEngine {
         let poly = usize::from(cfg.poly.clamp(1, 4));
         let range = Self::voice_range(pad);
         let fm = self.fade_mul;
-        let live_count = self.voices[range.clone()].iter().filter(|v| v.active && !v.fading).count();
+        let live_count = self.voices[range.clone()]
+            .iter()
+            .filter(|v| v.active && !v.fading)
+            .count();
         if live_count >= poly {
-            if let Some(oldest) = self.voices[range.clone()].iter_mut().filter(|v| v.active && !v.fading).min_by_key(|v| v.age) {
+            if let Some(oldest) = self.voices[range.clone()]
+                .iter_mut()
+                .filter(|v| v.active && !v.fading)
+                .min_by_key(|v| v.age)
+            {
                 Self::start_fade(oldest, fm);
             }
         }
@@ -277,7 +343,14 @@ impl CajaEngine {
             .iter()
             .position(|v| !v.active)
             .map(|i| range.start + i)
-            .unwrap_or_else(|| range.start + self.voices[range.clone()].iter().enumerate().min_by_key(|(_, v)| v.age).map_or(0, |(i, _)| i));
+            .unwrap_or_else(|| {
+                range.start
+                    + self.voices[range.clone()]
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, v)| v.age)
+                        .map_or(0, |(i, _)| i)
+            });
 
         let rate = f64::from((pitch_semitones(hp.pitch) / 12.0).exp2());
         let env_mul = match decay_seconds(hp.decay) {
@@ -288,7 +361,10 @@ impl CajaEngine {
         let gain = g * vel.clamp(0.0, 1.0);
         let pan = self.pan[pad].clamp(-1.0, 1.0);
         let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
-        let (gl, gr) = (ang.cos() * std::f32::consts::SQRT_2 * gain, ang.sin() * std::f32::consts::SQRT_2 * gain);
+        let (gl, gr) = (
+            ang.cos() * std::f32::consts::SQRT_2 * gain,
+            ang.sin() * std::f32::consts::SQRT_2 * gain,
+        );
         let v = &mut self.voices[idx];
         *v = Voice::idle();
         v.active = true;
@@ -311,7 +387,9 @@ impl CajaEngine {
     pub fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
         let frames = l.len().min(r.len());
         for v in &mut self.voices {
-            if !v.active { continue; }
+            if !v.active {
+                continue;
+            }
             let Some(s) = v.sample.take() else {
                 v.active = false;
                 continue;
@@ -330,7 +408,11 @@ impl CajaEngine {
                 let mut xr = if stereo { tap(right, ip, t) } else { xl };
                 if v.lp {
                     xl = svf(&mut v.ic1[0], &mut v.ic2[0], xl, v.a1, v.a2, v.a3);
-                    xr = if stereo { svf(&mut v.ic1[1], &mut v.ic2[1], xr, v.a1, v.a2, v.a3) } else { xl };
+                    xr = if stereo {
+                        svf(&mut v.ic1[1], &mut v.ic2[1], xr, v.a1, v.a2, v.a3)
+                    } else {
+                        xl
+                    };
                 }
                 l[i] += xl * v.env * v.gl;
                 r[i] += xr * v.env * v.gr;
@@ -341,7 +423,9 @@ impl CajaEngine {
                     break;
                 }
             }
-            if v.active { v.sample = Some(s); }
+            if v.active {
+                v.sample = Some(s);
+            }
         }
     }
 }

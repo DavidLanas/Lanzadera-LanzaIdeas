@@ -72,12 +72,16 @@ impl CajaSchedulerShared {
 
     /// Publica un calendario para una ranura Groove (UI; `Arc::new` fuera de RT).
     pub fn set_slot_schedule(&self, track: usize, scene: usize, sch: Schedule) {
-        if track >= MAX_TRACKS || scene >= MAX_SCENES { return; }
+        if track >= MAX_TRACKS || scene >= MAX_SCENES {
+            return;
+        }
         self.slot_schedules[track * MAX_SCENES + scene].store(Some(Arc::new(sch)));
     }
 
     pub fn clear_slot_schedule(&self, track: usize, scene: usize) {
-        if track >= MAX_TRACKS || scene >= MAX_SCENES { return; }
+        if track >= MAX_TRACKS || scene >= MAX_SCENES {
+            return;
+        }
         self.slot_schedules[track * MAX_SCENES + scene].store(None);
     }
 
@@ -89,12 +93,16 @@ impl CajaSchedulerShared {
 
     /// Snapshot `Arc` por ranura; RT no toma locks ni reserva.
     pub fn slot_schedule(&self, track: usize, scene: usize) -> Option<Arc<Schedule>> {
-        if track >= MAX_TRACKS || scene >= MAX_SCENES { return None; }
+        if track >= MAX_TRACKS || scene >= MAX_SCENES {
+            return None;
+        }
         self.slot_schedules[track * MAX_SCENES + scene].load_full()
     }
 
     pub fn clear_all_slot_schedules(&self) {
-        for slot in self.slot_schedules.iter() { slot.store(None); }
+        for slot in self.slot_schedules.iter() {
+            slot.store(None);
+        }
     }
 
     /// Reconstruye calendarios por ranura desde `SessionState` (UI-side only).
@@ -103,11 +111,19 @@ impl CajaSchedulerShared {
         self.clear_all_slot_schedules();
         for (track, tr) in st.tracks.iter().enumerate().take(MAX_TRACKS) {
             for (scene, slot) in tr.clips.iter().enumerate().take(MAX_SCENES) {
-                let Some(clip) = slot else { continue; };
-                let Some(seq) = clip.groove_sequence.as_ref() else { continue; };
-                if !lanzadera_core::track::is_groove_track(tr) { continue; }
+                let Some(clip) = slot else {
+                    continue;
+                };
+                let Some(seq) = clip.groove_sequence.as_ref() else {
+                    continue;
+                };
+                if !lanzadera_core::track::is_groove_track(tr) {
+                    continue;
+                }
                 let sch = crate::groove_compile::compile_groove_schedule(
-                    seq, &st.groove_pattern_bank, 36,
+                    seq,
+                    &st.groove_pattern_bank,
+                    36,
                 );
                 self.set_slot_schedule(track, scene, sch);
             }
@@ -176,8 +192,7 @@ impl CajaScheduler {
         // Un clip Groove activo NUNCA cae al Groove Machine global: si tiene
         // ranura pero no `Schedule`, el clip manda en silencio. El global
         // solo suena sin clip Groove lanzado (`slot == None`).
-        let enabled = self.shared.enabled.load(Ordering::Relaxed)
-            || slot.is_some();
+        let enabled = self.shared.enabled.load(Ordering::Relaxed) || slot.is_some();
         if !enabled || !transport_playing {
             self.shared.current_step.store(255, Ordering::Relaxed);
             self.shared

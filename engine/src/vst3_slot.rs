@@ -20,8 +20,7 @@ use vst3_host::{
     audio::BusAudioBuffers,
     midi::{MidiChannel, MidiEvent, NoteExpressionType as Vst3NoteExprType, NoteId},
     plugin::Plugin,
-    simple,
-    PluginWindow,
+    simple, PluginWindow,
 };
 
 use crate::plugin_events::{EvKind, NoteExprKind, PluginEv, MAX_PLUGIN_EVENTS};
@@ -34,7 +33,7 @@ pub type Vst3Ref = (String, String);
 pub struct Vst3ParamInfo {
     pub id: u32,
     pub name: String,
-    pub value: f32,  // normalizado 0-1
+    pub value: f32, // normalizado 0-1
     pub min: f64,
     pub max: f64,
 }
@@ -47,11 +46,12 @@ pub struct Vst3ParamInfo {
 /// NUNCA bloquea: usa `try_lock` con un spin acotado (`lock_for_audio`).
 pub struct Vst3Slot {
     pub plugin: Arc<Mutex<Plugin>>,
-    pub buffers: BusAudioBuffers,  // reutilizar en cada frame
+    pub buffers: BusAudioBuffers, // reutilizar en cada frame
     pub params: Vec<Vst3ParamInfo>,
-    pub is_instrument: bool,  // true si category == "Instrument"
+    pub is_instrument: bool, // true si category == "Instrument"
     pub name: String,
     pub has_editor: bool,
+    pub latency_samples: u32,
     /// Eventos que no se pudieron entregar porque la GUI tenia el lock en
     /// ese bloque (evita notas colgadas por un NoteOff perdido). Capacidad
     /// fija reservada en `load`: sin alloc en RT.
@@ -65,15 +65,23 @@ pub struct Vst3Slot {
 }
 
 /// Carpetas estándar de VST3 (para mostrarlas en Preferencias).
-pub fn standard_dirs() -> Vec<PathBuf> { vst3_dirs() }
+pub fn standard_dirs() -> Vec<PathBuf> {
+    vst3_dirs()
+}
 
 /// Carpetas donde se buscan plugins VST3: las estándar (si no se desactivan) más las del usuario.
 pub fn scan_dirs() -> Vec<PathBuf> {
     let c = lanzadera_core::config::get();
-    let mut v = if c.use_default_plugin_paths { vst3_dirs() } else { Vec::new() };
+    let mut v = if c.use_default_plugin_paths {
+        vst3_dirs()
+    } else {
+        Vec::new()
+    };
     for p in &c.vst3_paths {
         let pb = PathBuf::from(p);
-        if !v.contains(&pb) { v.push(pb); }
+        if !v.contains(&pb) {
+            v.push(pb);
+        }
     }
     v
 }
@@ -88,7 +96,9 @@ fn vst3_dirs() -> Vec<PathBuf> {
     v.push("/usr/lib64/vst3".into());
     v.push("/usr/local/lib/vst3".into());
     if let Some(extra) = std::env::var_os("VST3_PATH") {
-        for p in std::env::split_paths(&extra) { v.push(p); }
+        for p in std::env::split_paths(&extra) {
+            v.push(p);
+        }
     }
     v
 }
@@ -97,14 +107,23 @@ fn vst3_dirs() -> Vec<PathBuf> {
 /// no un archivo. El escaneo anterior comprobaba `is_dir()` ANTES que la
 /// extension y entraba dentro del bundle sin listarlo nunca. Ahora la
 /// extension manda y no se desciende dentro de un `.vst3`.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize,
-        seen: &mut std::collections::HashSet<PathBuf>)
-{
-    if depth > 6 { return; }
+fn walk(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    depth: usize,
+    seen: &mut std::collections::HashSet<PathBuf>,
+) {
+    if depth > 6 {
+        return;
+    }
     // canonicalize: evita bucles por symlinks a un ancestro.
     let Ok(real) = dir.canonicalize() else { return };
-    if !seen.insert(real) { return; }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    if !seen.insert(real) {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.extension().and_then(|x| x.to_str()) == Some("vst3") {
@@ -120,14 +139,19 @@ pub fn scan() -> Vec<Vst3Ref> {
     let mut paths = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for d in scan_dirs() {
-        if d.exists() { walk(&d, &mut paths, 0, &mut seen); }
+        if d.exists() {
+            walk(&d, &mut paths, 0, &mut seen);
+        }
     }
     paths.sort();
     paths.dedup();
-    let mut out: Vec<Vst3Ref> = paths.into_iter().filter_map(|p| {
-        let name = p.file_stem()?.to_str()?.to_string();
-        Some((p.to_string_lossy().into_owned(), name))
-    }).collect();
+    let mut out: Vec<Vst3Ref> = paths
+        .into_iter()
+        .filter_map(|p| {
+            let name = p.file_stem()?.to_str()?.to_string();
+            Some((p.to_string_lossy().into_owned(), name))
+        })
+        .collect();
     out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
     out
 }
@@ -135,16 +159,26 @@ pub fn scan() -> Vec<Vst3Ref> {
 /// Como `scan`, con el rol de cada plugin leído de `moduleinfo.json` (sub-categorías
 /// "Instrument" / "Fx"). Sin ese archivo no se instancia nada: queda Unknown.
 pub fn scan_kinds() -> Vec<(Vst3Ref, lanzadera_core::PluginKind)> {
-    scan().into_iter().map(|r| { let k = kind_of(&r.0); (r, k) }).collect()
+    scan()
+        .into_iter()
+        .map(|r| {
+            let k = kind_of(&r.0);
+            (r, k)
+        })
+        .collect()
 }
 
 fn kind_of(path: &str) -> lanzadera_core::PluginKind {
     use lanzadera_core::PluginKind;
     let bundle = resolve_bundle(path);
-    let Ok(Some(info)) = vst3_host::discovery::read_module_info(&bundle) else { return PluginKind::Unknown };
+    let Ok(Some(info)) = vst3_host::discovery::read_module_info(&bundle) else {
+        return PluginKind::Unknown;
+    };
     let (mut inst, mut fx) = (false, false);
     for c in &info.classes {
-        if !c.category.contains("Audio Module Class") { continue; }
+        if !c.category.contains("Audio Module Class") {
+            continue;
+        }
         for sc in &c.sub_categories {
             for part in sc.split('|') {
                 match part.trim().to_lowercase().as_str() {
@@ -155,7 +189,13 @@ fn kind_of(path: &str) -> lanzadera_core::PluginKind {
             }
         }
     }
-    if inst { PluginKind::Instrument } else if fx { PluginKind::Fx } else { PluginKind::Unknown }
+    if inst {
+        PluginKind::Instrument
+    } else if fx {
+        PluginKind::Fx
+    } else {
+        PluginKind::Unknown
+    }
 }
 
 /// Acepta la ruta del bundle, o un archivo de dentro (`.../Foo.so`), o lo que
@@ -169,7 +209,6 @@ pub fn resolve_bundle(path: &str) -> PathBuf {
     }
     p.to_path_buf()
 }
-
 
 /// Formatea un error con toda su cadena de causas (yabridge/wine anidan errores).
 fn err_chain(e: &dyn std::error::Error) -> String {
@@ -187,7 +226,9 @@ fn err_chain(e: &dyn std::error::Error) -> String {
 /// `<bundle>/Contents/x86_64-linux/libyabridge*.so` (más fiable que el nombre).
 fn is_yabridge_bundle(bundle: &Path) -> bool {
     let so_dir = bundle.join("Contents/x86_64-linux");
-    let Ok(rd) = std::fs::read_dir(&so_dir) else { return false };
+    let Ok(rd) = std::fs::read_dir(&so_dir) else {
+        return false;
+    };
     rd.flatten().any(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
         n.starts_with("libyabridge") && n.ends_with(".so")
@@ -196,9 +237,7 @@ fn is_yabridge_bundle(bundle: &Path) -> bool {
 
 /// Carga y activa un plugin VST3. Hilo principal (los plugins VST3 exigen que
 /// la creacion/teardown ocurran fuera del hilo de audio).
-pub fn load(path: &str, sample_rate: u32, max_frames: u32)
-    -> Result<Vst3Slot, String>
-{
+pub fn load(path: &str, sample_rate: u32, max_frames: u32) -> Result<Vst3Slot, String> {
     let bundle = resolve_bundle(path);
     if !bundle.exists() {
         return Err(format!("no existe: {}", bundle.display()));
@@ -219,7 +258,10 @@ pub fn load(path: &str, sample_rate: u32, max_frames: u32)
                 bundle.file_stem().unwrap_or_default().to_string_lossy()
             ));
         }
-        println!("[vst3] yabridge detectado: {} — aislamiento automático", bundle.display());
+        println!(
+            "[vst3] yabridge detectado: {} — aislamiento automático",
+            bundle.display()
+        );
     }
     // Modo seguro opcional (como LYNX/Bitwig): hosting en proceso separado.
     // Si el plugin o el proxy de yabridge hace SIGSEGV, muere el helper y
@@ -247,8 +289,13 @@ pub fn load(path: &str, sample_rate: u32, max_frames: u32)
             .with_process_isolation(true)
             .build()
             .map_err(|e| format!("host builder: {}", err_chain(&e)))?;
-        host.load_plugin(&bundle)
-            .map_err(|e| format!("load_plugin aislado({}): {}", bundle.display(), err_chain(&e)))?
+        host.load_plugin(&bundle).map_err(|e| {
+            format!(
+                "load_plugin aislado({}): {}",
+                bundle.display(),
+                err_chain(&e)
+            )
+        })?
     } else {
         simple::load_plugin_with_settings(&bundle, sample_rate as f64, max_frames as usize)
             .map_err(|e| format!("load_plugin({}): {}", bundle.display(), err_chain(&e)))?
@@ -259,19 +306,27 @@ pub fn load(path: &str, sample_rate: u32, max_frames: u32)
     let name = info.name.clone();
 
     // Crear buffers de audio reutilizables.
-    let buffers = plugin.create_bus_audio_buffers(max_frames as usize)
+    let buffers = plugin
+        .create_bus_audio_buffers(max_frames as usize)
         .map_err(|e| format!("create_bus_audio_buffers: {}", err_chain(&e)))?;
 
     let params = describe_params(&plugin);
     let has_editor = plugin.has_editor();
     let note_expr_supported = probe_note_expr_support(&plugin);
 
-    plugin.start_processing()
+    let latency_samples = plugin.latency_samples();
+    plugin
+        .start_processing()
         .map_err(|e| format!("start_processing: {}", err_chain(&e)))?;
 
     Ok(Vst3Slot {
         plugin: Arc::new(Mutex::new(plugin)),
-        buffers, params, is_instrument, name, has_editor,
+        buffers,
+        params,
+        is_instrument,
+        name,
+        has_editor,
+        latency_samples,
         pending: Vec::with_capacity(MAX_PLUGIN_EVENTS * 2),
         note_ids: [None; 128],
         note_expr_supported,
@@ -329,7 +384,9 @@ fn lock_for_audio(m: &Mutex<Plugin>) -> Option<std::sync::MutexGuard<'_, Plugin>
             Ok(g) => return Some(g),
             Err(TryLockError::Poisoned(p)) => return Some(p.into_inner()),
             Err(TryLockError::WouldBlock) => {
-                if t0.elapsed().as_micros() > 300 { return None; }
+                if t0.elapsed().as_micros() > 300 {
+                    return None;
+                }
                 std::hint::spin_loop();
             }
         }
@@ -351,7 +408,10 @@ fn vst3_note_expr(kind: NoteExprKind, value: f64) -> Option<(Vst3NoteExprType, f
         NoteExprKind::Volume => (Vst3NoteExprType::Volume, value.clamp(0.0, 1.0)),
         NoteExprKind::Pan => (Vst3NoteExprType::Pan, (value * 0.5 + 0.5).clamp(0.0, 1.0)),
         // VST3 tuning is normalized 0..1 bipolar; map +/- 2400 cents to full range.
-        NoteExprKind::Tuning => (Vst3NoteExprType::Tuning, (value / 2400.0 * 0.5 + 0.5).clamp(0.0, 1.0)),
+        NoteExprKind::Tuning => (
+            Vst3NoteExprType::Tuning,
+            (value / 2400.0 * 0.5 + 0.5).clamp(0.0, 1.0),
+        ),
         NoteExprKind::Brightness => (Vst3NoteExprType::Brightness, value.clamp(0.0, 1.0)),
         // No direct VST3 Pressure note-expression type; map to Expression.
         NoteExprKind::Pressure => (Vst3NoteExprType::Expression, value.clamp(0.0, 1.0)),
@@ -360,8 +420,12 @@ fn vst3_note_expr(kind: NoteExprKind, value: f64) -> Option<(Vst3NoteExprType, f
 }
 
 fn probe_note_expr_support(plugin: &Plugin) -> [bool; 5] {
-    let Ok(list) = plugin.note_expressions() else { return [true; 5] };
-    if list.is_empty() { return [true; 5]; }
+    let Ok(list) = plugin.note_expressions() else {
+        return [true; 5];
+    };
+    if list.is_empty() {
+        return [true; 5];
+    }
     let mut supported = [false; 5];
     for e in list {
         match e.kind {
@@ -373,11 +437,20 @@ fn probe_note_expr_support(plugin: &Plugin) -> [bool; 5] {
             _ => {}
         }
     }
-    if supported.iter().any(|&s| s) { supported } else { [true; 5] }
+    if supported.iter().any(|&s| s) {
+        supported
+    } else {
+        [true; 5]
+    }
 }
 
 /// Traduce un evento de la cola neutral y lo entrega al plugin.
-fn deliver(plugin: &mut Plugin, note_ids: &mut [Option<NoteId>; 128], note_expr_supported: &[bool; 5], ev: &PluginEv) {
+fn deliver(
+    plugin: &mut Plugin,
+    note_ids: &mut [Option<NoteId>; 128],
+    note_expr_supported: &[bool; 5],
+    ev: &PluginEv,
+) {
     let frame = ev.frame as i32;
     match ev.kind {
         EvKind::NoteOn => {
@@ -386,11 +459,19 @@ fn deliver(plugin: &mut Plugin, note_ids: &mut [Option<NoteId>; 128], note_expr_
             // Use note_on_at to obtain a NoteId for per-note expressions (VST3/MPE-style).
             match plugin.note_on_at(ch, ev.a, ev.b, frame) {
                 Ok(id) => {
-                    if note < 128 { note_ids[note] = Some(id); }
+                    if note < 128 {
+                        note_ids[note] = Some(id);
+                    }
                 }
                 Err(_) => {
                     let _ = plugin.send_midi_event_at(
-                        MidiEvent::NoteOn { channel: ch, note: ev.a, velocity: ev.b }, frame);
+                        MidiEvent::NoteOn {
+                            channel: ch,
+                            note: ev.a,
+                            velocity: ev.b,
+                        },
+                        frame,
+                    );
                 }
             }
         }
@@ -403,26 +484,42 @@ fn deliver(plugin: &mut Plugin, note_ids: &mut [Option<NoteId>; 128], note_expr_
                 }
             }
             let _ = plugin.send_midi_event_at(
-                MidiEvent::NoteOff { channel: to_midi_channel(ev.c), note: ev.a, velocity: 0 }, frame);
+                MidiEvent::NoteOff {
+                    channel: to_midi_channel(ev.c),
+                    note: ev.a,
+                    velocity: 0,
+                },
+                frame,
+            );
         }
         EvKind::Midi3 => {
             // Midi3: a = status, b = data1, c = data2. (El codigo anterior
             // usaba `c` como canal, que aqui es data2.)
             let ch = to_midi_channel(ev.a & 0x0F);
             let e = match ev.a & 0xF0 {
-                0xB0 => Some(MidiEvent::ControlChange { channel: ch, controller: ev.b, value: ev.c }),
+                0xB0 => Some(MidiEvent::ControlChange {
+                    channel: ch,
+                    controller: ev.b,
+                    value: ev.c,
+                }),
                 0xE0 => Some(MidiEvent::PitchBend {
-                    channel: ch, value: ((ev.c as u16 & 0x7F) << 7) | (ev.b as u16 & 0x7F) }),
+                    channel: ch,
+                    value: ((ev.c as u16 & 0x7F) << 7) | (ev.b as u16 & 0x7F),
+                }),
                 _ => None,
             };
-            if let Some(e) = e { let _ = plugin.send_midi_event_at(e, frame); }
+            if let Some(e) = e {
+                let _ = plugin.send_midi_event_at(e, frame);
+            }
         }
         EvKind::Param => {
             let _ = plugin.set_parameter_at(ev.id, ev.plain.clamp(0.0, 1.0), frame);
         }
         EvKind::NoteExpr => {
             let note = ev.a as usize;
-            let Some(id) = (note < 128).then(|| note_ids[note]).flatten() else { return; };
+            let Some(id) = (note < 128).then(|| note_ids[note]).flatten() else {
+                return;
+            };
             let kind = match ev.c {
                 0 => NoteExprKind::Volume,
                 1 => NoteExprKind::Pan,
@@ -431,7 +528,9 @@ fn deliver(plugin: &mut Plugin, note_ids: &mut [Option<NoteId>; 128], note_expr_
                 4 => NoteExprKind::Pressure,
                 _ => return,
             };
-            if !note_expr_supported[note_expr_idx(kind)] { return; }
+            if !note_expr_supported[note_expr_idx(kind)] {
+                return;
+            }
             if let Some((ty, norm)) = vst3_note_expr(kind, ev.plain) {
                 let _ = plugin.send_note_expression_at(id, ty, norm, frame);
             }
@@ -441,15 +540,25 @@ fn deliver(plugin: &mut Plugin, note_ids: &mut [Option<NoteId>; 128], note_expr_
 
 /// Setea un parámetro normalizado (0..1) desde el hilo de audio con try_lock.
 pub fn set_param_normalized(slot: &mut Vst3Slot, param_id: u32, norm: f32) -> bool {
-    let Some(mut plugin) = lock_for_audio(&slot.plugin) else { return false; };
-    plugin.set_parameter_at(param_id, norm.clamp(0.0, 1.0) as f64, 0).is_ok()
+    let Some(mut plugin) = lock_for_audio(&slot.plugin) else {
+        return false;
+    };
+    plugin
+        .set_parameter_at(param_id, norm.clamp(0.0, 1.0) as f64, 0)
+        .is_ok()
 }
 
 /// Procesa UN bloque: entrega eventos + `process_bus_audio`. RT-safe (sin
 /// alloc, sin bloqueo). Devuelve true si el plugin proceso y `slot.buffers`
 /// tiene la salida; false si la GUI tenia el lock (el bloque se omite y los
 /// eventos se aplazan).
-pub fn process(slot: &mut Vst3Slot, events: &[PluginEv], frames: usize, in_l: &[f32], in_r: &[f32]) -> bool {
+pub fn process(
+    slot: &mut Vst3Slot,
+    events: &[PluginEv],
+    frames: usize,
+    in_l: &[f32],
+    in_r: &[f32],
+) -> bool {
     let Some(mut plugin) = lock_for_audio(&slot.plugin) else {
         for e in events {
             if slot.pending.len() < slot.pending.capacity() {
@@ -462,15 +571,26 @@ pub fn process(slot: &mut Vst3Slot, events: &[PluginEv], frames: usize, in_l: &[
     };
     // El tamaño real lo fija el callback. Se acota por la CAPACIDAD reservada
     // (no por block_size, que cambia cada bloque) para no reasignar en RT.
-    let cap = slot.buffers.outputs.iter().chain(slot.buffers.inputs.iter())
+    let cap = slot
+        .buffers
+        .outputs
+        .iter()
+        .chain(slot.buffers.inputs.iter())
         .flat_map(|b| b.channels.iter())
         .map(|c| c.capacity())
         .min()
         .unwrap_or(frames);
     let n = frames.min(cap).max(1);
-    for bus in slot.buffers.inputs.iter_mut().chain(slot.buffers.outputs.iter_mut()) {
+    for bus in slot
+        .buffers
+        .inputs
+        .iter_mut()
+        .chain(slot.buffers.outputs.iter_mut())
+    {
         for ch in bus.channels.iter_mut() {
-            if ch.len() != n { ch.resize(n, 0.0); }
+            if ch.len() != n {
+                ch.resize(n, 0.0);
+            }
         }
     }
     slot.buffers.clear();
@@ -482,18 +602,38 @@ pub fn process(slot: &mut Vst3Slot, events: &[PluginEv], frames: usize, in_l: &[
     // Alimentar buses de entrada activos (efectos). Mono -> estéreo si hace falta.
     if !in_l.is_empty() || !in_r.is_empty() {
         for bus in slot.buffers.inputs.iter_mut() {
-            if !bus.active { continue; }
+            if !bus.active {
+                continue;
+            }
             for (ci, ch) in bus.channels.iter_mut().enumerate() {
-                let src = if ci == 1 && !in_r.is_empty() { in_r } else { in_l };
+                let src = if ci == 1 && !in_r.is_empty() {
+                    in_r
+                } else {
+                    in_l
+                };
                 let m = ch.len().min(src.len());
                 ch[..m].copy_from_slice(&src[..m]);
             }
         }
     }
 
-    for e in slot.pending.iter() { deliver(&mut plugin, &mut slot.note_ids, &slot.note_expr_supported, e); }
+    for e in slot.pending.iter() {
+        deliver(
+            &mut plugin,
+            &mut slot.note_ids,
+            &slot.note_expr_supported,
+            e,
+        );
+    }
     slot.pending.clear();
-    for e in events { deliver(&mut plugin, &mut slot.note_ids, &slot.note_expr_supported, e); }
+    for e in events {
+        deliver(
+            &mut plugin,
+            &mut slot.note_ids,
+            &slot.note_expr_supported,
+            e,
+        );
+    }
     plugin.process_bus_audio(&mut slot.buffers).is_ok()
 }
 
@@ -510,7 +650,9 @@ pub struct Vst3Gui {
 }
 
 impl Vst3Gui {
-    pub fn is_open(&self, track: usize) -> bool { self.wins.iter().any(|(t, _)| *t == track) }
+    pub fn is_open(&self, track: usize) -> bool {
+        self.wins.iter().any(|(t, _)| *t == track)
+    }
 
     /// Abre o cierra el editor de la pista. Devuelve el nuevo estado `abierta`.
     pub fn toggle(&mut self, track: usize, plugin: &Arc<Mutex<Plugin>>) -> Result<bool, String> {
@@ -530,21 +672,30 @@ impl Vst3Gui {
         self.wins.retain(|(t, _)| *t != track);
     }
 
-    pub fn close_all(&mut self) { self.wins.clear(); }
+    pub fn close_all(&mut self) {
+        self.wins.clear();
+    }
 
     /// Cada frame: da cuerda al run loop del plugin, aplica resizes y detecta
     /// cierre por la X. Devuelve las pistas cuyo editor se cerro.
     pub fn poll(&mut self, plugins: &[(usize, Arc<Mutex<Plugin>>)]) -> Vec<usize> {
         let mut closed = Vec::new();
         for (t, w) in self.wins.iter() {
-            if w.closed_by_user() { closed.push(*t); continue; }
+            if w.closed_by_user() {
+                closed.push(*t);
+                continue;
+            }
             let _ = w.service_platform_events();
             if let Some((_, p)) = plugins.iter().find(|(i, _)| i == t) {
                 // try_lock: si el audio esta procesando, se salta este frame.
-                if let Ok(mut g) = p.try_lock() { g.service_run_loop(); }
+                if let Ok(mut g) = p.try_lock() {
+                    g.service_run_loop();
+                }
             }
         }
-        for t in &closed { self.close(*t); }
+        for t in &closed {
+            self.close(*t);
+        }
         closed
     }
 }

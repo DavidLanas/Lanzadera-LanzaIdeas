@@ -146,7 +146,13 @@ fn window_toggle_fill(active: bool, hovered: bool) -> Color32 {
     }
 }
 
-fn window_toggle(ui: &mut egui::Ui, glyph: WindowGlyph, tip: &str, active: bool, hover_hint: &mut String) -> bool {
+fn window_toggle(
+    ui: &mut egui::Ui,
+    glyph: WindowGlyph,
+    tip: &str,
+    active: bool,
+    hover_hint: &mut String,
+) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
     let fill = window_toggle_fill(active, resp.hovered());
     let p = ui.painter();
@@ -248,7 +254,9 @@ fn window_toggle(ui: &mut egui::Ui, glyph: WindowGlyph, tip: &str, active: bool,
             }
         }
     }
-    if resp.hovered() { *hover_hint = tip.to_string(); }
+    if resp.hovered() {
+        *hover_hint = tip.to_string();
+    }
     resp.on_hover_text(tip).clicked()
 }
 
@@ -1544,9 +1552,39 @@ impl SessionView {
         }
     }
 
+    fn history_push_now(&mut self, shared: &SessionShared) {
+        let snap = Self::history_snapshot(shared);
+        if snap != self.history_last {
+            self.undo_stack
+                .push(std::mem::replace(&mut self.history_last, snap.clone()));
+            if self.undo_stack.len() > 120 {
+                self.undo_stack.remove(0);
+            }
+            self.redo_stack.clear();
+        }
+        self.history_fp = shared.edit_rev();
+        self.history_pending_since = None;
+    }
+
     fn history_tick(&mut self, shared: &SessionShared) {
         if self.recover_prompt.is_some() || self.baseline_at.is_some() {
             return;
+        }
+        if shared
+            .history_push_req
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            let snap = Self::history_snapshot(shared);
+            if snap != self.history_last {
+                self.undo_stack
+                    .push(std::mem::replace(&mut self.history_last, snap.clone()));
+                if self.undo_stack.len() > 120 {
+                    self.undo_stack.remove(0);
+                }
+                self.redo_stack.clear();
+            }
+            self.history_fp = shared.edit_rev();
+            self.history_pending_since = None;
         }
         // Comprobar cambios con la revisión atómica de `edit`, no serializando
         // el proyecto entero en cada fotograma. Solo se construye el snapshot
@@ -1564,7 +1602,7 @@ impl SessionView {
         let now = self.now;
         match self.history_pending_since {
             None => self.history_pending_since = Some(now),
-            Some(t) if now - t >= 0.75 => {
+            Some(t) if now - t >= 0.35 => {
                 let snap = Self::history_snapshot(shared);
                 if snap != self.history_last {
                     self.undo_stack
@@ -2048,6 +2086,7 @@ impl SessionView {
     }
 
     fn cut_selected_clip(&mut self, shared: &SessionShared) {
+        self.history_push_now(shared);
         let Some((t, s)) = self.selected_clip_slot(shared) else {
             return;
         };
@@ -2072,6 +2111,7 @@ impl SessionView {
     }
 
     fn paste_clip(&mut self, shared: &SessionShared) {
+        self.history_push_now(shared);
         let Some(cb) = self.clip_clipboard.clone() else {
             self.msg = "Portapapeles vacío".into();
             return;
@@ -2141,7 +2181,8 @@ impl SessionView {
         self.msg = "Clip eliminado".into();
     }
 
-    fn delete_clip_at(&self, shared: &SessionShared, t: usize, s: usize) {
+    fn delete_clip_at(&mut self, shared: &SessionShared, t: usize, s: usize) {
+        self.history_push_now(shared);
         shared.apply_control(ControlCmd::StopClip { track: t as u8 });
         shared.edit(|st| {
             if let Some(tr) = st.tracks.get_mut(t) {
@@ -3090,6 +3131,18 @@ impl SessionView {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let xruns = shared.xruns.load(std::sync::atomic::Ordering::Relaxed);
+                        let dsp = shared.dsp_load_permille.load(std::sync::atomic::Ordering::Relaxed) as f32 / 10.0;
+                        let pdc = shared.pdc_samples.load(std::sync::atomic::Ordering::Relaxed);
+                        let dsp_col = if dsp < 60.0 { T.accent_green } else if dsp < 85.0 { T.accent_gold } else { T.clip_rec };
+                        ui.label(egui::RichText::new(format!("DSP {:.0}%", dsp)).size(10.0).color(dsp_col))
+                            .on_hover_text("Carga DSP estimada (tiempo de proceso / tiempo de bloque)");
+                        ui.label(egui::RichText::new(format!("PDC {}", pdc)).size(10.0).color(if pdc > 0 { T.accent_gold } else { T.text_dim }))
+                            .on_hover_text("Compensación de latencia (samples). Delay lines por pista para alinear latencias reportadas (VST3/CLAP). Requiere reiniciar audio al cambiar plugins.");
+                        if xruns > 0 {
+                            ui.label(egui::RichText::new(format!("XRUN {}", xruns)).size(10.0).color(T.clip_rec))
+                                .on_hover_text("Conteo de errores/xruns reportados por el backend de audio");
+                        }
                         ui.label(
                             egui::RichText::new(if audio_on {
                                 "● AUDIO"
@@ -3313,8 +3366,11 @@ impl SessionView {
         use lanzadera_core::clip::Quantize;
         use lanzadera_core::control::ControlCmd;
         let map_t = |vt: usize| -> usize {
-            if vt == vis_to_real.len() { groove_idx.unwrap_or(vt) }
-            else { vis_to_real.get(vt).copied().unwrap_or(vt) }
+            if vt == vis_to_real.len() {
+                groove_idx.unwrap_or(vt)
+            } else {
+                vis_to_real.get(vt).copied().unwrap_or(vt)
+            }
         };
 
         if let Some(t) = actions.hover_track {
@@ -3467,6 +3523,7 @@ impl SessionView {
             shared.edit(|st| st.quantize = q_enum);
         }
         if let Some((t, s)) = actions.delete_clip {
+            self.history_push_now(shared);
             let t = map_t(t);
             shared.apply_control(ControlCmd::StopClip { track: t as u8 });
             shared.edit(|st| {
@@ -3484,6 +3541,7 @@ impl SessionView {
             shared.samples.clear(t, s);
         }
         if let Some((t, s)) = actions.duplicate_clip {
+            self.history_push_now(shared);
             let t = map_t(t);
             let target = shared.edit(|st| {
                 if let Some(tr) = st.tracks.get_mut(t) {
@@ -3563,6 +3621,7 @@ impl SessionView {
         }
 
         if actions.add_track {
+            self.history_push_now(shared);
             let ok = add_track_at_end(shared);
             self.msg = if ok {
                 "Pista añadida".into()
@@ -3962,16 +4021,23 @@ impl SessionView {
             ui.vertical(|ui| {
                 ui.set_width(30.0);
                 let btn = |ui: &mut egui::Ui, label: &str, tip: &str, active: bool| {
-                    let r = ui.add_sized(
-                        vec2(26.0, 24.0),
-                        egui::Button::new(egui::RichText::new(label).size(11.0)).fill(if active {
-                            T.accent.gamma_multiply(0.55)
-                        } else {
-                            T.panel_raised
-                        }),
-                    )
-                    .on_hover_text(tip);
-                    if r.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), tip.to_string())); }
+                    let r = ui
+                        .add_sized(
+                            vec2(26.0, 24.0),
+                            egui::Button::new(egui::RichText::new(label).size(11.0)).fill(
+                                if active {
+                                    T.accent.gamma_multiply(0.55)
+                                } else {
+                                    T.panel_raised
+                                },
+                            ),
+                        )
+                        .on_hover_text(tip);
+                    if r.hovered() {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new("hover_hint"), tip.to_string())
+                        });
+                    }
                     r.clicked()
                 };
                 if btn(
@@ -4094,7 +4160,12 @@ impl SessionView {
             });
         if resp.response.hovered() {
             *hover_bus = Some(BusFocus::Groove);
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Volumen master de Groove Machine".to_string()));
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("hover_hint"),
+                    "Volumen master de Groove Machine".to_string(),
+                )
+            });
         }
     }
 
@@ -6006,31 +6077,102 @@ impl SessionView {
                     }
                 });
             }
+            // PDC/latencia reportada (Fase 2)
+            let t_lat = shared
+                .track_latency_samples
+                .get(t)
+                .map(|a| a.load(std::sync::atomic::Ordering::Relaxed))
+                .unwrap_or(0);
+            let pdc_max = shared
+                .pdc_samples
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let pdc_comp = pdc_max.saturating_sub(t_lat);
+            ui.label(
+                egui::RichText::new(format!("Latencia plugin: {} smp · compensa +{} smp (PDC {})", t_lat, pdc_comp, pdc_max))
+                    .size(9.0)
+                    .color(T.text_dim),
+            ).on_hover_text("Latencia reportada por plugins de la pista y compensación aplicada por PDC (requiere reiniciar audio tras cambios de plugins).");
             if track_focus || sel.is_none() || self.inspector_focus == InspectorFocus::Track {
                 let palettes: [(&str, [[u8; 3]; 12]); 4] = [
-                    ("Clásica", [
-                        [231, 76, 60], [230, 126, 34], [241, 196, 15], [46, 204, 113], [26, 188, 156], [52, 152, 219],
-                        [155, 89, 182], [236, 100, 170], [200, 165, 80], [149, 165, 166], [52, 73, 94], [243, 156, 18],
-                    ]),
-                    ("Pastel", [
-                        [255, 173, 173], [255, 214, 165], [253, 255, 182], [202, 255, 191], [155, 246, 255], [160, 196, 255],
-                        [189, 178, 255], [255, 198, 255], [255, 223, 186], [210, 245, 210], [200, 220, 255], [230, 200, 255],
-                    ]),
-                    ("Oscura", [
-                        [120, 40, 40], [140, 80, 30], [140, 120, 30], [40, 110, 60], [30, 100, 100], [40, 80, 140],
-                        [90, 50, 120], [130, 50, 90], [110, 90, 50], [80, 90, 95], [45, 55, 70], [130, 85, 30],
-                    ]),
-                    ("Neón", [
-                        [255, 0, 80], [255, 120, 0], [255, 230, 0], [0, 255, 120], [0, 230, 255], [0, 120, 255],
-                        [140, 0, 255], [255, 0, 200], [180, 255, 0], [0, 255, 200], [255, 80, 180], [255, 160, 60],
-                    ]),
+                    (
+                        "Clásica",
+                        [
+                            [231, 76, 60],
+                            [230, 126, 34],
+                            [241, 196, 15],
+                            [46, 204, 113],
+                            [26, 188, 156],
+                            [52, 152, 219],
+                            [155, 89, 182],
+                            [236, 100, 170],
+                            [200, 165, 80],
+                            [149, 165, 166],
+                            [52, 73, 94],
+                            [243, 156, 18],
+                        ],
+                    ),
+                    (
+                        "Pastel",
+                        [
+                            [255, 173, 173],
+                            [255, 214, 165],
+                            [253, 255, 182],
+                            [202, 255, 191],
+                            [155, 246, 255],
+                            [160, 196, 255],
+                            [189, 178, 255],
+                            [255, 198, 255],
+                            [255, 223, 186],
+                            [210, 245, 210],
+                            [200, 220, 255],
+                            [230, 200, 255],
+                        ],
+                    ),
+                    (
+                        "Oscura",
+                        [
+                            [120, 40, 40],
+                            [140, 80, 30],
+                            [140, 120, 30],
+                            [40, 110, 60],
+                            [30, 100, 100],
+                            [40, 80, 140],
+                            [90, 50, 120],
+                            [130, 50, 90],
+                            [110, 90, 50],
+                            [80, 90, 95],
+                            [45, 55, 70],
+                            [130, 85, 30],
+                        ],
+                    ),
+                    (
+                        "Neón",
+                        [
+                            [255, 0, 80],
+                            [255, 120, 0],
+                            [255, 230, 0],
+                            [0, 255, 120],
+                            [0, 230, 255],
+                            [0, 120, 255],
+                            [140, 0, 255],
+                            [255, 0, 200],
+                            [180, 255, 0],
+                            [0, 255, 200],
+                            [255, 80, 180],
+                            [255, 160, 60],
+                        ],
+                    ),
                 ];
                 let pal_id = egui::Id::new("track_color_palette_idx");
                 let mut pal_idx = ui.ctx().data(|d| d.get_temp::<usize>(pal_id)).unwrap_or(0);
                 pal_idx = pal_idx.min(palettes.len() - 1);
 
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Color pista").size(10.0).color(T.text_dim));
+                    ui.label(
+                        egui::RichText::new("Color pista")
+                            .size(10.0)
+                            .color(T.text_dim),
+                    );
                     egui::ComboBox::from_id_source("track_color_palette_combo")
                         .width(90.0)
                         .selected_text(palettes[pal_idx].0)
@@ -6041,11 +6183,23 @@ impl SessionView {
                                 }
                             }
                         });
-                    if ui.small_button("◀").on_hover_text("Paleta anterior").clicked() {
-                        pal_idx = if pal_idx == 0 { palettes.len() - 1 } else { pal_idx - 1 };
+                    if ui
+                        .small_button("◀")
+                        .on_hover_text("Paleta anterior")
+                        .clicked()
+                    {
+                        pal_idx = if pal_idx == 0 {
+                            palettes.len() - 1
+                        } else {
+                            pal_idx - 1
+                        };
                         ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
                     }
-                    if ui.small_button("▶").on_hover_text("Paleta siguiente").clicked() {
+                    if ui
+                        .small_button("▶")
+                        .on_hover_text("Paleta siguiente")
+                        .clicked()
+                    {
                         pal_idx = (pal_idx + 1) % palettes.len();
                         ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
                     }
@@ -6060,14 +6214,19 @@ impl SessionView {
                             let col = palette[row * 6 + col_i];
                             let c32 = egui::Color32::from_rgb(col[0], col[1], col[2]);
                             let selected = col == track_color;
-                            let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+                            let (rect, resp) = ui
+                                .allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
                             ui.painter().rect_filled(rect, 3.0, c32);
                             ui.painter().rect_stroke(
                                 rect,
                                 3.0,
                                 egui::Stroke::new(
                                     if selected { 2.0 } else { 1.0 },
-                                    if selected { T.accent_gold } else { T.strip_border },
+                                    if selected {
+                                        T.accent_gold
+                                    } else {
+                                        T.strip_border
+                                    },
                                 ),
                             );
                             if resp.on_hover_text("Color de pista").clicked() {
@@ -6434,6 +6593,23 @@ impl SessionView {
                                 .size(10.0)
                                 .color(T.text_dim),
                         );
+                        let mut rate = c.playback_rate;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut rate)
+                                    .speed(0.01)
+                                    .range(0.25..=4.0)
+                                    .prefix("Rate ")
+                                    .suffix("x"),
+                            )
+                            .on_hover_text(
+                                "Velocidad de reproducción del clip de audio (base stretch)",
+                            )
+                            .changed()
+                        {
+                            c.playback_rate = rate;
+                            changed = true;
+                        }
                     }
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("📂 Cargar audio…").clicked() {
@@ -6780,6 +6956,93 @@ impl SessionView {
                                                         .color(T.accent_green),
                                                 )
                                                 .on_hover_text("Con parámetros guardados");
+                                            }
+                                            // Sidechain mínimo (solo FX)
+                                            if target == BrowserTarget::Fx {
+                                                let (track_names, sc_src) = {
+                                                    let st = shared
+                                                        .state
+                                                        .lock()
+                                                        .unwrap_or_else(|e| e.into_inner());
+                                                    let names: Vec<String> = st
+                                                        .tracks
+                                                        .iter()
+                                                        .enumerate()
+                                                        .map(|(ti, tr)| {
+                                                            format!("{} {}", ti + 1, tr.name)
+                                                        })
+                                                        .collect();
+                                                    let src = st
+                                                        .tracks
+                                                        .get(t)
+                                                        .and_then(|tr| tr.fx_chain.get(i))
+                                                        .and_then(|sl| sl.sidechain_source);
+                                                    (names, src)
+                                                };
+                                                let sc_label = sc_src
+                                                    .and_then(|sci| {
+                                                        track_names.get(sci as usize).cloned()
+                                                    })
+                                                    .unwrap_or_else(|| "SC: Off".to_string());
+                                                egui::ComboBox::from_id_source(("sc_fx", t, i))
+                                                    .width(72.0)
+                                                    .selected_text(
+                                                        egui::RichText::new(if sc_src.is_none() {
+                                                            "SC: Off".to_string()
+                                                        } else {
+                                                            format!("SC: {}", sc_label)
+                                                        })
+                                                        .size(9.0),
+                                                    )
+                                                    .show_ui(ui, |ui| {
+                                                        let mut changed = None;
+                                                        if ui
+                                                            .selectable_label(
+                                                                sc_src.is_none(),
+                                                                "Off",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            changed = Some(None);
+                                                        }
+                                                        for (ti, name) in
+                                                            track_names.iter().enumerate()
+                                                        {
+                                                            if ti == t {
+                                                                continue;
+                                                            }
+                                                            if ui
+                                                                .selectable_label(
+                                                                    sc_src == Some(ti as u8),
+                                                                    name,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                changed = Some(Some(ti as u8));
+                                                            }
+                                                        }
+                                                        if let Some(new_sc) = changed {
+                                                            shared.edit(|st| {
+                                                                if let Some(tr) =
+                                                                    st.tracks.get_mut(t)
+                                                                {
+                                                                    if let Some(sl) =
+                                                                        tr.fx_chain.get_mut(i)
+                                                                    {
+                                                                        sl.sidechain_source =
+                                                                            new_sc;
+                                                                    }
+                                                                }
+                                                            });
+                                                        }
+                                                    });
+                                                let sc_err = shared.track_fx_sidechain_error.get(t).map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false);
+                                                let sc_sup = shared.track_fx_sidechain_supported.get(t).map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false);
+                                                if sc_src.is_some() {
+                                                    let (txt, col) = if sc_err { ("SC err", T.clip_rec) } else if sc_sup { ("SC", T.accent_green) } else { ("SC?", T.accent_gold) };
+                                                    ui.label(egui::RichText::new(txt).size(9.0).color(col))
+                                                        .on_hover_text(if sc_err { "Sidechain seleccionado pero el plugin falló al procesar con puerto SC (fallback/no soportado)" } else if sc_sup { "Sidechain seleccionado (plugin anuncia audio-ports; se intenta puerto SC en CLAP)" } else { "Sidechain seleccionado pero el plugin no anuncia audio-ports (no se intenta puerto extra)" });
+                                                }
                                             }
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -10787,42 +11050,158 @@ const GM_BARS: [&str; 4] = ["1", "2", "4", "8"];
 
 impl SessionView {
     fn groove_track_color_picker(ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
-        let Some(ti) = shared.state.lock().ok().and_then(|st| st.tracks.iter().position(|tr| tr.name.eq_ignore_ascii_case("Groove"))) else { return; };
-        let track_color = shared.state.lock().ok().and_then(|st| st.tracks.get(ti).map(|tr| tr.color)).unwrap_or([200, 165, 80]);
+        let Some(ti) = shared.state.lock().ok().and_then(|st| {
+            st.tracks
+                .iter()
+                .position(|tr| tr.name.eq_ignore_ascii_case("Groove"))
+        }) else {
+            return;
+        };
+        let track_color = shared
+            .state
+            .lock()
+            .ok()
+            .and_then(|st| st.tracks.get(ti).map(|tr| tr.color))
+            .unwrap_or([200, 165, 80]);
         let palettes: [(&str, [[u8; 3]; 12]); 4] = [
-            ("Clásica", [[231,76,60],[230,126,34],[241,196,15],[46,204,113],[26,188,156],[52,152,219],[155,89,182],[236,100,170],[200,165,80],[149,165,166],[52,73,94],[243,156,18]]),
-            ("Pastel", [[255,173,173],[255,214,165],[253,255,182],[202,255,191],[155,246,255],[160,196,255],[189,178,255],[255,198,255],[255,223,186],[210,245,210],[200,220,255],[230,200,255]]),
-            ("Oscura", [[120,40,40],[140,80,30],[140,120,30],[40,110,60],[30,100,100],[40,80,140],[90,50,120],[130,50,90],[110,90,50],[80,90,95],[45,55,70],[130,85,30]]),
-            ("Neón", [[255,0,80],[255,120,0],[255,230,0],[0,255,120],[0,230,255],[0,120,255],[140,0,255],[255,0,200],[180,255,0],[0,255,200],[255,80,180],[255,160,60]]),
+            (
+                "Clásica",
+                [
+                    [231, 76, 60],
+                    [230, 126, 34],
+                    [241, 196, 15],
+                    [46, 204, 113],
+                    [26, 188, 156],
+                    [52, 152, 219],
+                    [155, 89, 182],
+                    [236, 100, 170],
+                    [200, 165, 80],
+                    [149, 165, 166],
+                    [52, 73, 94],
+                    [243, 156, 18],
+                ],
+            ),
+            (
+                "Pastel",
+                [
+                    [255, 173, 173],
+                    [255, 214, 165],
+                    [253, 255, 182],
+                    [202, 255, 191],
+                    [155, 246, 255],
+                    [160, 196, 255],
+                    [189, 178, 255],
+                    [255, 198, 255],
+                    [255, 223, 186],
+                    [210, 245, 210],
+                    [200, 220, 255],
+                    [230, 200, 255],
+                ],
+            ),
+            (
+                "Oscura",
+                [
+                    [120, 40, 40],
+                    [140, 80, 30],
+                    [140, 120, 30],
+                    [40, 110, 60],
+                    [30, 100, 100],
+                    [40, 80, 140],
+                    [90, 50, 120],
+                    [130, 50, 90],
+                    [110, 90, 50],
+                    [80, 90, 95],
+                    [45, 55, 70],
+                    [130, 85, 30],
+                ],
+            ),
+            (
+                "Neón",
+                [
+                    [255, 0, 80],
+                    [255, 120, 0],
+                    [255, 230, 0],
+                    [0, 255, 120],
+                    [0, 230, 255],
+                    [0, 120, 255],
+                    [140, 0, 255],
+                    [255, 0, 200],
+                    [180, 255, 0],
+                    [0, 255, 200],
+                    [255, 80, 180],
+                    [255, 160, 60],
+                ],
+            ),
         ];
         let pal_id = egui::Id::new("groove_track_color_palette_idx");
         let mut pal_idx = ui.ctx().data(|d| d.get_temp::<usize>(pal_id)).unwrap_or(0);
         pal_idx = pal_idx.min(palettes.len() - 1);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Color pista").size(10.0).color(T.text_dim));
-            egui::ComboBox::from_id_source("groove_track_color_palette_combo").width(90.0).selected_text(palettes[pal_idx].0).show_ui(ui, |ui| {
-                for (i, (name, _)) in palettes.iter().enumerate() { if ui.selectable_value(&mut pal_idx, i, *name).clicked() { ui.ctx().data_mut(|d| d.insert_temp(pal_id, i)); } }
-            });
-            if ui.small_button("◀").clicked() { pal_idx = if pal_idx == 0 { palettes.len()-1 } else { pal_idx-1 }; ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx)); }
-            if ui.small_button("▶").clicked() { pal_idx = (pal_idx + 1) % palettes.len(); ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx)); }
+            ui.label(
+                egui::RichText::new("Color pista")
+                    .size(10.0)
+                    .color(T.text_dim),
+            );
+            egui::ComboBox::from_id_source("groove_track_color_palette_combo")
+                .width(90.0)
+                .selected_text(palettes[pal_idx].0)
+                .show_ui(ui, |ui| {
+                    for (i, (name, _)) in palettes.iter().enumerate() {
+                        if ui.selectable_value(&mut pal_idx, i, *name).clicked() {
+                            ui.ctx().data_mut(|d| d.insert_temp(pal_id, i));
+                        }
+                    }
+                });
+            if ui.small_button("◀").clicked() {
+                pal_idx = if pal_idx == 0 {
+                    palettes.len() - 1
+                } else {
+                    pal_idx - 1
+                };
+                ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
+            }
+            if ui.small_button("▶").clicked() {
+                pal_idx = (pal_idx + 1) % palettes.len();
+                ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
+            }
         });
         let palette = palettes[pal_idx].1;
-        let mut changed: Option<[u8;3]> = None;
+        let mut changed: Option<[u8; 3]> = None;
         for row in 0..2 {
             ui.horizontal(|ui| {
                 ui.add_space(58.0);
                 for col_i in 0..6 {
-                    let col = palette[row*6+col_i];
+                    let col = palette[row * 6 + col_i];
                     let c32 = egui::Color32::from_rgb(col[0], col[1], col[2]);
                     let selected = col == track_color;
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
                     ui.painter().rect_filled(rect, 3.0, c32);
-                    ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { T.accent_gold } else { T.strip_border }));
-                    if resp.clicked() { changed = Some(col); }
+                    ui.painter().rect_stroke(
+                        rect,
+                        3.0,
+                        egui::Stroke::new(
+                            if selected { 2.0 } else { 1.0 },
+                            if selected {
+                                T.accent_gold
+                            } else {
+                                T.strip_border
+                            },
+                        ),
+                    );
+                    if resp.clicked() {
+                        changed = Some(col);
+                    }
                 }
             });
         }
-        if let Some(col) = changed { shared.edit(|st| { if let Some(tr) = st.tracks.get_mut(ti) { tr.color = col; } }); }
+        if let Some(col) = changed {
+            shared.edit(|st| {
+                if let Some(tr) = st.tracks.get_mut(ti) {
+                    tr.color = col;
+                }
+            });
+        }
         ui.separator();
     }
 
@@ -10964,8 +11343,30 @@ impl SessionView {
                 }
             });
         ui.horizontal(|ui| {
-            let b = ui.button("◀ Anterior"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Género anterior (Groove)".to_string())); } if b.clicked() { shared.groove.cycle_genre(-1); }
-            let b = ui.button("Siguiente ▶"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Siguiente género (Groove)".to_string())); } if b.clicked() { shared.groove.cycle_genre(1); }
+            let b = ui.button("◀ Anterior");
+            if b.hovered() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new("hover_hint"),
+                        "Género anterior (Groove)".to_string(),
+                    )
+                });
+            }
+            if b.clicked() {
+                shared.groove.cycle_genre(-1);
+            }
+            let b = ui.button("Siguiente ▶");
+            if b.hovered() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new("hover_hint"),
+                        "Siguiente género (Groove)".to_string(),
+                    )
+                });
+            }
+            if b.clicked() {
+                shared.groove.cycle_genre(1);
+            }
         });
 
         ui.separator();
@@ -10977,16 +11378,55 @@ impl SessionView {
                 .hint_text("ej: techno 132 bpm con fill 4 compases")
                 .desired_width(f32::INFINITY),
         );
-        if te.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Frase para generar patrón Groove".to_string())); }
+        if te.hovered() {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("hover_hint"),
+                    "Frase para generar patrón Groove".to_string(),
+                )
+            });
+        }
         ui.horizontal(|ui| {
-            let b = ui.button("✏ Generar"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Generar patrón desde la frase".to_string())); } if b.clicked() { let ph = self.groove_phrase.clone(); shared.groove.generate(&ph); }
-            let b = ui.button("🔄 Regenerar"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Regenerar patrón con la semilla actual".to_string())); } if b.clicked() { shared.groove.reroll(true); }
+            let b = ui.button("✏ Generar");
+            if b.hovered() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new("hover_hint"),
+                        "Generar patrón desde la frase".to_string(),
+                    )
+                });
+            }
+            if b.clicked() {
+                let ph = self.groove_phrase.clone();
+                shared.groove.generate(&ph);
+            }
+            let b = ui.button("🔄 Regenerar");
+            if b.hovered() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new("hover_hint"),
+                        "Regenerar patrón con la semilla actual".to_string(),
+                    )
+                });
+            }
+            if b.clicked() {
+                shared.groove.reroll(true);
+            }
         });
 
         ui.separator();
 
         // ── Export (STAR) ──
-        let b = ui.button("💾 Exportar .mid"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Exportar patrón Groove a MIDI".to_string())); } if b.clicked() {
+        let b = ui.button("💾 Exportar .mid");
+        if b.hovered() {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("hover_hint"),
+                    "Exportar patrón Groove a MIDI".to_string(),
+                )
+            });
+        }
+        if b.clicked() {
             self.msg = match shared.groove.export_midi(false, false) {
                 Ok(path) => format!("MIDI guardado en {}", path.display()),
                 Err(e) => format!("⚠ Export: {}", e),

@@ -50,15 +50,23 @@ pub fn fx_gui_id(t: usize, i: usize) -> usize {
 /// Pista propietaria de un id de plugin (instrumento, Note FX o FX).
 /// Descompone un id de Note FX / FX en (pista, tipo 1=NoteFx 2=Fx, índice de slot).
 pub fn gui_id_slot(id: usize) -> Option<(usize, u8, usize)> {
-    if id < MAX_TRACKS { return None; }
+    if id < MAX_TRACKS {
+        return None;
+    }
     let off = id - MAX_TRACKS;
     let span = CHAIN_TRACKS * CHAIN_MAX;
-    let (kind, o2) = if off < span { (1u8, off) } else { (2u8, off - span) };
+    let (kind, o2) = if off < span {
+        (1u8, off)
+    } else {
+        (2u8, off - span)
+    };
     Some((o2 / CHAIN_MAX, kind, o2 % CHAIN_MAX))
 }
 
 pub fn gui_id_track(id: usize) -> usize {
-    if id < MAX_TRACKS { return id; }
+    if id < MAX_TRACKS {
+        return id;
+    }
     let off = id - MAX_TRACKS;
     (off % (CHAIN_TRACKS * CHAIN_MAX)) / CHAIN_MAX
 }
@@ -97,7 +105,9 @@ static NOTICE: Mutex<Option<String>> = Mutex::new(None);
 pub fn notify(msg: impl Into<String>) {
     let m = msg.into();
     eprintln!("{}", m);
-    if let Ok(mut n) = NOTICE.lock() { *n = Some(m); }
+    if let Ok(mut n) = NOTICE.lock() {
+        *n = Some(m);
+    }
 }
 
 /// Consume el ultimo aviso, si hay.
@@ -110,29 +120,44 @@ static RESIZES: Mutex<Vec<(usize, u32, u32)>> = Mutex::new(Vec::new());
 
 /// El plugin pide otro tamano (puede llegar fuera del hilo principal).
 pub fn note_resize(track: usize, w: u32, h: u32) {
-    if let Ok(mut q) = RESIZES.try_lock() { q.push((track, w, h)); }
+    if let Ok(mut q) = RESIZES.try_lock() {
+        q.push((track, w, h));
+    }
 }
 
 pub fn take_resizes() -> Vec<(usize, u32, u32)> {
-    RESIZES.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+    RESIZES
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
 }
 
 /// true si alguna GUI de plugin esta abierta. main.rs lo usa para pedir
 /// repintado periodico: las GUI VST3 de Linux (VSTGUI) solo se dibujan si el
 /// host les da cuerda (`service_run_loop`) en cada frame.
 pub fn any_open() -> bool {
-    GUI_STATE.lock().map(|s| s.open.iter().any(|&o| o)).unwrap_or(false)
+    GUI_STATE
+        .lock()
+        .map(|s| s.open.iter().any(|&o| o))
+        .unwrap_or(false)
 }
 
 /// Estado para la UI: (tiene_gui, esta_abierta).
 pub fn state(track: usize) -> (bool, bool) {
-    if track >= MAX_PLUGIN_SLOTS { return (false, false); }
-    GUI_STATE.lock().map(|s| (s.avail[track], s.open[track])).unwrap_or((false, false))
+    if track >= MAX_PLUGIN_SLOTS {
+        return (false, false);
+    }
+    GUI_STATE
+        .lock()
+        .map(|s| (s.avail[track], s.open[track]))
+        .unwrap_or((false, false))
 }
 
 /// Pide abrir/cerrar la GUI de una pista. Lo llama la UI.
 pub fn request_toggle(track: usize) {
-    if let Ok(mut g) = GUI_TOGGLE.lock() { *g = Some(track); }
+    if let Ok(mut g) = GUI_TOGGLE.lock() {
+        *g = Some(track);
+    }
 }
 
 /// true si hay una peticion de abrir/cerrar sin atender (para pedir repintado).
@@ -155,7 +180,10 @@ pub fn note_closed(track: usize, was_destroyed: bool) {
 
 /// Drena los avisos de cierre.
 pub fn take_closed() -> Vec<(usize, bool)> {
-    GUI_CLOSED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+    GUI_CLOSED
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
 }
 
 /// Acusa recibo del cierre. La doc de CLAP exige llamar a `destroy` cuando
@@ -167,10 +195,16 @@ pub fn ack_closed(instance: &mut crate::clap_host::Instance, track: usize, was_d
     let main = instance.plugin_handle();
     if let Some(gui) = main.get_extension::<PluginGui>() {
         if was_destroyed {
-            let _ = guard_gui(std::panic::AssertUnwindSafe(|| { gui.destroy(&main); Ok(()) }));
+            let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+                gui.destroy(&main);
+                Ok(())
+            }));
             set_created(track, false);
         } else {
-            let _ = guard_gui(std::panic::AssertUnwindSafe(|| { let _ = gui.hide(&main); Ok(()) }));
+            let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+                let _ = gui.hide(&main);
+                Ok(())
+            }));
             set_created(track, true);
         }
     } else {
@@ -182,24 +216,33 @@ pub fn ack_closed(instance: &mut crate::clap_host::Instance, track: usize, was_d
 
 pub fn set_avail(track: usize, v: bool) {
     if let Ok(mut s) = GUI_STATE.lock() {
-        if track < MAX_PLUGIN_SLOTS { s.avail[track] = v; }
+        if track < MAX_PLUGIN_SLOTS {
+            s.avail[track] = v;
+        }
     }
 }
 
 pub fn set_open(track: usize, v: bool) {
     if let Ok(mut s) = GUI_STATE.lock() {
-        if track < MAX_PLUGIN_SLOTS { s.open[track] = v; }
+        if track < MAX_PLUGIN_SLOTS {
+            s.open[track] = v;
+        }
     }
 }
 
 pub fn set_created(track: usize, v: bool) {
     if let Ok(mut s) = GUI_STATE.lock() {
-        if track < MAX_PLUGIN_SLOTS { s.created[track] = v; }
+        if track < MAX_PLUGIN_SLOTS {
+            s.created[track] = v;
+        }
     }
 }
 
 pub fn is_created(track: usize) -> bool {
-    GUI_STATE.lock().map(|s| track < MAX_PLUGIN_SLOTS && s.created[track]).unwrap_or(false)
+    GUI_STATE
+        .lock()
+        .map(|s| track < MAX_PLUGIN_SLOTS && s.created[track])
+        .unwrap_or(false)
 }
 
 pub fn clear_slot(track: usize) {
@@ -214,27 +257,38 @@ pub fn clear_slot(track: usize) {
 }
 pub fn set_broken(track: usize, v: bool) {
     if let Ok(mut s) = GUI_STATE.lock() {
-        if track < MAX_PLUGIN_SLOTS { s.broken[track] = v; }
+        if track < MAX_PLUGIN_SLOTS {
+            s.broken[track] = v;
+        }
     }
 }
 pub fn is_broken(track: usize) -> bool {
-    GUI_STATE.lock().map(|s| track < MAX_PLUGIN_SLOTS && s.broken[track]).unwrap_or(false)
+    GUI_STATE
+        .lock()
+        .map(|s| track < MAX_PLUGIN_SLOTS && s.broken[track])
+        .unwrap_or(false)
 }
 
 /// API de ventana preferida para esta plataforma.
 #[cfg(feature = "clap")]
 fn platform_api() -> clack_extensions::gui::GuiApiType<'static> {
     use clack_extensions::gui::GuiApiType;
-    if cfg!(target_os = "windows") { GuiApiType::WIN32 }
-    else if cfg!(target_os = "macos") { GuiApiType::COCOA }
-    else { GuiApiType::X11 }
+    if cfg!(target_os = "windows") {
+        GuiApiType::WIN32
+    } else if cfg!(target_os = "macos") {
+        GuiApiType::COCOA
+    } else {
+        GuiApiType::X11
+    }
 }
 
 /// Comprueba al cargar si el plugin expone GUI, para poder atenuar el boton.
 #[cfg(feature = "clap")]
 pub fn probe(instance: &mut crate::clap_host::Instance, track: usize) {
     let main = instance.plugin_handle();
-    let has = main.get_extension::<clack_extensions::gui::PluginGui>().is_some();
+    let has = main
+        .get_extension::<clack_extensions::gui::PluginGui>()
+        .is_some();
     set_avail(track, has);
     set_open(track, false);
 }
@@ -249,7 +303,9 @@ pub struct EmbedHost {
 
 #[cfg(feature = "clap")]
 impl EmbedHost {
-    fn remove(&mut self, track: usize) { self.wins.retain(|(t, _)| *t != track); }
+    fn remove(&mut self, track: usize) {
+        self.wins.retain(|(t, _)| *t != track);
+    }
 }
 
 /// Guard de llamadas al plugin: SIGALRM si el plugin bloquea > TIMEOUT_SECS
@@ -267,24 +323,34 @@ mod crash_guard {
     static ALARM_FIRED: AtomicBool = AtomicBool::new(false);
     /// Consume el flag de watchdog: true si la ultima llamada vigilada
     /// excedio TIMEOUT_SECS (aunque finalmente retornara).
-    pub fn alarm_fired() -> bool { ALARM_FIRED.swap(false, Ordering::AcqRel) }
+    pub fn alarm_fired() -> bool {
+        ALARM_FIRED.swap(false, Ordering::AcqRel)
+    }
     /// Handler vacío: solo interrumpe la syscall bloqueada del plugin (EINTR).
     pub fn install_alarm_handler() {
         use std::sync::Once;
         static INSTALLED: Once = Once::new();
         INSTALLED.call_once(|| {
             unsafe extern "C" fn alarm_noop(_sig: libc::c_int) {
-            ALARM_FIRED.store(true, Ordering::Release);
-        }
-            unsafe { libc::signal(libc::SIGALRM, alarm_noop as *const () as libc::sighandler_t); }
+                ALARM_FIRED.store(true, Ordering::Release);
+            }
+            unsafe {
+                libc::signal(libc::SIGALRM, alarm_noop as *const () as libc::sighandler_t);
+            }
         });
     }
     pub fn guarded<F, R>(f: F) -> Result<R, String>
-    where F: FnOnce() -> Result<R, String> + std::panic::UnwindSafe {
+    where
+        F: FnOnce() -> Result<R, String> + std::panic::UnwindSafe,
+    {
         IN_PLUGIN_GUI_CALL.store(true, Ordering::Release);
-        unsafe { libc::alarm(TIMEOUT_SECS); }
+        unsafe {
+            libc::alarm(TIMEOUT_SECS);
+        }
         let result = std::panic::catch_unwind(f);
-        unsafe { libc::alarm(0); }
+        unsafe {
+            libc::alarm(0);
+        }
         IN_PLUGIN_GUI_CALL.store(false, Ordering::Release);
         match result {
             Ok(r) => r,
@@ -303,28 +369,41 @@ pub fn install_alarm_handler() {
 /// plataformas llama directamente.
 #[cfg(feature = "clap")]
 fn guard_gui<F>(f: F) -> Result<(), String>
-where F: FnOnce() -> Result<(), String> + std::panic::UnwindSafe {
+where
+    F: FnOnce() -> Result<(), String> + std::panic::UnwindSafe,
+{
     #[cfg(target_os = "linux")]
-    { crash_guard::guarded(f) }
+    {
+        crash_guard::guarded(f)
+    }
     #[cfg(not(target_os = "linux"))]
-    { f() }
+    {
+        f()
+    }
 }
 
 /// true si el watchdog disparó durante la última llamada vigilada.
 #[cfg(feature = "clap")]
 fn gui_timed_out() -> bool {
     #[cfg(target_os = "linux")]
-    { crash_guard::alarm_fired() }
+    {
+        crash_guard::alarm_fired()
+    }
     #[cfg(not(target_os = "linux"))]
-    { false }
+    {
+        false
+    }
 }
 
 /// Abre o cierra la GUI de una pista (flotante si el plugin la ofrece; si no,
 /// embebida en una ventana X11 del host). Hilo principal.
 #[cfg(feature = "clap")]
-pub fn toggle(instance: &mut crate::clap_host::Instance, track: usize, title: &str,
-              embed: &mut EmbedHost) -> Result<(), String>
-{
+pub fn toggle(
+    instance: &mut crate::clap_host::Instance,
+    track: usize,
+    title: &str,
+    embed: &mut EmbedHost,
+) -> Result<(), String> {
     use clack_extensions::gui::{GuiApiType, GuiConfiguration, GuiSize, PluginGui, Window};
 
     let main = instance.plugin_handle();
@@ -363,7 +442,10 @@ pub fn toggle(instance: &mut crate::clap_host::Instance, track: usize, title: &s
             }
             Ok(()) => {
                 set_broken(track, true);
-                let _ = guard_gui(std::panic::AssertUnwindSafe(|| { gui.destroy(&main); Ok(()) }));
+                let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+                    gui.destroy(&main);
+                    Ok(())
+                }));
                 embed.remove(track);
                 set_open(track, false);
                 set_created(track, false);
@@ -371,7 +453,10 @@ pub fn toggle(instance: &mut crate::clap_host::Instance, track: usize, title: &s
             }
             Err(e) => {
                 // show falló; destruir y caer a recreación limpia abajo
-                let _ = guard_gui(std::panic::AssertUnwindSafe(|| { gui.destroy(&main); Ok(()) }));
+                let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+                    gui.destroy(&main);
+                    Ok(())
+                }));
                 embed.remove(track);
                 set_open(track, false);
                 set_created(track, false);
@@ -383,27 +468,48 @@ pub fn toggle(instance: &mut crate::clap_host::Instance, track: usize, title: &s
     // consulta la preferencia del plugin, luego se comprueba el soporte.
     let pref = gui.get_preferred_api(&main);
     if let Some(p) = pref {
-        println!("[gui] pista {}: prefiere {:?} flotante={}", track + 1, p.api_type, p.is_floating);
+        println!(
+            "[gui] pista {}: prefiere {:?} flotante={}",
+            track + 1,
+            p.api_type,
+            p.is_floating
+        );
     }
     let api = platform_api();
-    let floating = GuiConfiguration { api_type: api, is_floating: true };
-    let embedded = GuiConfiguration { api_type: api, is_floating: false };
+    let floating = GuiConfiguration {
+        api_type: api,
+        is_floating: true,
+    };
+    let embedded = GuiConfiguration {
+        api_type: api,
+        is_floating: false,
+    };
     let f_ok = gui.is_api_supported(&main, floating);
     let e_ok = gui.is_api_supported(&main, embedded);
-    println!("[gui] pista {}: {:?} flotante={} embebido={}", track + 1, api, f_ok, e_ok);
+    println!(
+        "[gui] pista {}: {:?} flotante={} embebido={}",
+        track + 1,
+        api,
+        f_ok,
+        e_ok
+    );
 
     // 1) Flotante en la API de la plataforma, o la flotante que prefiera el plugin.
     let mut cfg = floating;
     let mut use_float = f_ok;
     if !use_float {
         if let Some(p) = pref {
-            if p.is_floating && gui.is_api_supported(&main, p) { cfg = p; use_float = true; }
+            if p.is_floating && gui.is_api_supported(&main, p) {
+                cfg = p;
+                use_float = true;
+            }
         }
     }
     if use_float {
         #[cfg(target_os = "linux")]
         let result = crash_guard::guarded(std::panic::AssertUnwindSafe(|| {
-            gui.create(&main, cfg).map_err(|e| format!("create: {:?}", e))?;
+            gui.create(&main, cfg)
+                .map_err(|e| format!("create: {:?}", e))?;
             let ctitle = std::ffi::CString::new(title)
                 .unwrap_or_else(|_| std::ffi::CString::new("plugin").unwrap());
             gui.suggest_title(&main, &ctitle);
@@ -411,7 +517,8 @@ pub fn toggle(instance: &mut crate::clap_host::Instance, track: usize, title: &s
         }));
         #[cfg(not(target_os = "linux"))]
         let result = {
-            gui.create(&main, cfg).map_err(|e| format!("create: {:?}", e))?;
+            gui.create(&main, cfg)
+                .map_err(|e| format!("create: {:?}", e))?;
             let ctitle = std::ffi::CString::new(title)
                 .unwrap_or_else(|_| std::ffi::CString::new("plugin").unwrap());
             gui.suggest_title(&main, &ctitle);
@@ -421,7 +528,10 @@ pub fn toggle(instance: &mut crate::clap_host::Instance, track: usize, title: &s
             Ok(()) => {
                 if gui_timed_out() {
                     set_broken(track, true);
-                    let _ = guard_gui(std::panic::AssertUnwindSafe(|| { gui.destroy(&main); Ok(()) }));
+                    let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+                        gui.destroy(&main);
+                        Ok(())
+                    }));
                     set_open(track, false);
                     set_created(track, false);
                     return Err("la GUI del plugin tardó demasiado en responder; se marcó como insegura para esta sesión".into());
@@ -431,8 +541,13 @@ pub fn toggle(instance: &mut crate::clap_host::Instance, track: usize, title: &s
                 return Ok(());
             }
             Err(e) => {
-                if gui_timed_out() { set_broken(track, true); }
-                let _ = guard_gui(std::panic::AssertUnwindSafe(|| { gui.destroy(&main); Ok(()) }));
+                if gui_timed_out() {
+                    set_broken(track, true);
+                }
+                let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+                    gui.destroy(&main);
+                    Ok(())
+                }));
                 set_open(track, false);
                 set_created(track, false);
                 return Err(e);
@@ -446,37 +561,62 @@ pub fn toggle(instance: &mut crate::clap_host::Instance, track: usize, title: &s
     }
     #[cfg(target_os = "linux")]
     let create_result = crash_guard::guarded(std::panic::AssertUnwindSafe(|| {
-        gui.create(&main, embedded).map_err(|e| format!("create(embebida): {:?}", e))
+        gui.create(&main, embedded)
+            .map_err(|e| format!("create(embebida): {:?}", e))
     }));
     #[cfg(not(target_os = "linux"))]
-    let create_result = gui.create(&main, embedded).map_err(|e| format!("create(embebida): {:?}", e));
+    let create_result = gui
+        .create(&main, embedded)
+        .map_err(|e| format!("create(embebida): {:?}", e));
     if let Err(e) = create_result {
-        if gui_timed_out() { set_broken(track, true); }
+        if gui_timed_out() {
+            set_broken(track, true);
+        }
         set_open(track, false);
         set_created(track, false);
         return Err(e);
     }
     // Escala 1.0: sin esto algunos plugins (JUCE) asumen HiDPI inexistente.
     let _ = gui.set_scale(&main, 1.0);
-    let size = gui.get_size(&main).unwrap_or(GuiSize { width: 800, height: 600 });
+    let size = gui.get_size(&main).unwrap_or(GuiSize {
+        width: 800,
+        height: 600,
+    });
     let win = match crate::xwin::XWindow::new(title, size.width, size.height) {
         Ok(w) => w,
-        Err(e) => { gui.destroy(&main); return Err(e); }
+        Err(e) => {
+            gui.destroy(&main);
+            return Err(e);
+        }
     };
     // SAFETY: la ventana vive en `embed` hasta que se llama a destroy() arriba
     // o en close_all/poll_embedded, siempre en ese orden.
     let parent_res = guard_gui(std::panic::AssertUnwindSafe(|| {
-        unsafe { gui.set_parent(&main, Window::from_x11_handle(win.id() as std::ffi::c_ulong)) }
-            .map_err(|e| format!("set_parent: {:?}", e))?;
+        unsafe {
+            gui.set_parent(
+                &main,
+                Window::from_x11_handle(win.id() as std::ffi::c_ulong),
+            )
+        }
+        .map_err(|e| format!("set_parent: {:?}", e))?;
         // En GUI embebida `show` es opcional: un fallo NO es fatal.
         if let Err(e) = gui.show(&main) {
-            println!("[gui] pista {}: show() embebida devolvio {:?} (se ignora)", track + 1, e);
+            println!(
+                "[gui] pista {}: show() embebida devolvio {:?} (se ignora)",
+                track + 1,
+                e
+            );
         }
         Ok(())
     }));
     if let Err(e) = parent_res {
-        if gui_timed_out() { set_broken(track, true); }
-        let _ = guard_gui(std::panic::AssertUnwindSafe(|| { gui.destroy(&main); Ok(()) }));
+        if gui_timed_out() {
+            set_broken(track, true);
+        }
+        let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+            gui.destroy(&main);
+            Ok(())
+        }));
         embed.remove(track);
         set_open(track, false);
         set_created(track, false);
@@ -484,7 +624,10 @@ pub fn toggle(instance: &mut crate::clap_host::Instance, track: usize, title: &s
     }
     if gui_timed_out() {
         set_broken(track, true);
-        let _ = guard_gui(std::panic::AssertUnwindSafe(|| { gui.destroy(&main); Ok(()) }));
+        let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+            gui.destroy(&main);
+            Ok(())
+        }));
         embed.remove(track);
         set_open(track, false);
         set_created(track, false);
@@ -493,7 +636,10 @@ pub fn toggle(instance: &mut crate::clap_host::Instance, track: usize, title: &s
     embed.wins.push((track, win));
     set_open(track, true);
     set_created(track, true);
-    println!("[gui] pista {}: GUI embebida en ventana X11 del host", track + 1);
+    println!(
+        "[gui] pista {}: GUI embebida en ventana X11 del host",
+        track + 1
+    );
     Ok(())
 }
 
@@ -505,24 +651,39 @@ pub fn poll_embedded(instances: &mut [(usize, crate::clap_host::Instance)], embe
 
     // Resize pedido por el plugin: primero la ventana, luego set_size.
     for (t, w, h) in take_resizes() {
-        let Some((_, win)) = embed.wins.iter().find(|(i, _)| *i == t) else { continue };
+        let Some((_, win)) = embed.wins.iter().find(|(i, _)| *i == t) else {
+            continue;
+        };
         win.resize(w, h);
         if let Some((_, inst)) = instances.iter_mut().find(|(i, _)| *i == t) {
             let main = inst.plugin_handle();
             if let Some(gui) = main.get_extension::<PluginGui>() {
-                let _ = gui.set_size(&main, GuiSize { width: w, height: h });
+                let _ = gui.set_size(
+                    &main,
+                    GuiSize {
+                        width: w,
+                        height: h,
+                    },
+                );
             }
         }
     }
 
     // Cierre por la X de la ventana.
-    let closed: Vec<usize> = embed.wins.iter()
-        .filter(|(_, w)| w.poll_close()).map(|(t, _)| *t).collect();
+    let closed: Vec<usize> = embed
+        .wins
+        .iter()
+        .filter(|(_, w)| w.poll_close())
+        .map(|(t, _)| *t)
+        .collect();
     for t in closed {
         if let Some((_, inst)) = instances.iter_mut().find(|(i, _)| *i == t) {
             let main = inst.plugin_handle();
             if let Some(gui) = main.get_extension::<PluginGui>() {
-                let _ = guard_gui(std::panic::AssertUnwindSafe(|| { gui.destroy(&main); Ok(()) }));
+                let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+                    gui.destroy(&main);
+                    Ok(())
+                }));
             }
         }
         embed.remove(t);
@@ -537,7 +698,9 @@ pub fn poll_embedded(instances: &mut [(usize, crate::clap_host::Instance)], embe
 pub fn close_all(instances: &mut [(usize, crate::clap_host::Instance)], embed: &mut EmbedHost) {
     use clack_extensions::gui::PluginGui;
     for (t, inst) in instances.iter_mut() {
-        if !state(*t).1 && !is_created(*t) { continue; }
+        if !state(*t).1 && !is_created(*t) {
+            continue;
+        }
         let main = inst.plugin_handle();
         if let Some(gui) = main.get_extension::<PluginGui>() {
             let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
@@ -554,9 +717,15 @@ pub fn close_all(instances: &mut [(usize, crate::clap_host::Instance)], embed: &
 
 /// Oculta/destruye una GUI de slot específico si existe (para unload/reemplazo).
 #[cfg(feature = "clap")]
-pub fn close_slot(instances: &mut [(usize, crate::clap_host::Instance)], embed: &mut EmbedHost, slot: usize) {
+pub fn close_slot(
+    instances: &mut [(usize, crate::clap_host::Instance)],
+    embed: &mut EmbedHost,
+    slot: usize,
+) {
     use clack_extensions::gui::PluginGui;
-    if !state(slot).1 && !is_created(slot) { return; }
+    if !state(slot).1 && !is_created(slot) {
+        return;
+    }
     if let Some((_, inst)) = instances.iter_mut().find(|(i, _)| *i == slot) {
         let main = inst.plugin_handle();
         if let Some(gui) = main.get_extension::<PluginGui>() {

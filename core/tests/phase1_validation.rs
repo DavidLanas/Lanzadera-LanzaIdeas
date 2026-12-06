@@ -6,7 +6,15 @@ use lanzadera_core::*;
 #[test]
 fn clip_muted_no_lanza_en_ui_state() {
     let mut s = SessionState::default();
-    s.set_clip(0, 0, Clip { muted: true, quantize: Quantize::Immediate, ..Default::default() });
+    s.set_clip(
+        0,
+        0,
+        Clip {
+            muted: true,
+            quantize: Quantize::Immediate,
+            ..Default::default()
+        },
+    );
     s.launch_clip(0, 0);
     let c = s.tracks[0].clips[0].as_ref().unwrap();
     assert_ne!(c.state, ClipState::Playing);
@@ -16,7 +24,15 @@ fn clip_muted_no_lanza_en_ui_state() {
 #[test]
 fn clip_muted_en_snapshot_y_audio_state() {
     let mut s = SessionState::default();
-    s.set_clip(1, 2, Clip { muted: true, seed: 1234, ..Default::default() });
+    s.set_clip(
+        1,
+        2,
+        Clip {
+            muted: true,
+            seed: 1234,
+            ..Default::default()
+        },
+    );
     let a = SessionAudio::from_state(&s);
     let m = a.clip_meta(1, 2);
     // Muted clip is present in snapshot metadata but marked non-launchable (exists=false) for engine.
@@ -31,8 +47,20 @@ fn migracion_clip_probability_a_notas_es_determinista() {
     st.tracks[0].clips[0] = Some(Clip {
         probability: 0.5,
         midi_notes: vec![MidiNote {
-            tick_start: 0, tick_dur: 120, note: 60, vel: 100, channel: 0, occurrence: 0, probability: 0.8, muted: false,
-            release_vel: 64, gain: 1.0, pan: 0.0, pitch_cents: 0.0, timbre: 0.0, pressure: 0.0,
+            tick_start: 0,
+            tick_dur: 120,
+            note: 60,
+            vel: 100,
+            channel: 0,
+            occurrence: 0,
+            probability: 0.8,
+            muted: false,
+            release_vel: 64,
+            gain: 1.0,
+            pan: 0.0,
+            pitch_cents: 0.0,
+            timbre: 0.0,
+            pressure: 0.0,
         }],
         ..Default::default()
     });
@@ -50,8 +78,20 @@ fn migracion_clip_probability_a_notas_es_determinista() {
 #[test]
 fn midi_note_expresiones_serde_roundtrip_y_defaults() {
     let n = MidiNote {
-        tick_start: 10, tick_dur: 240, note: 61, vel: 90, channel: 1, occurrence: 0, probability: 1.0, muted: false,
-        release_vel: 96, gain: 0.8, pan: -0.25, pitch_cents: 33.0, timbre: 0.4, pressure: 0.7,
+        tick_start: 10,
+        tick_dur: 240,
+        note: 61,
+        vel: 90,
+        channel: 1,
+        occurrence: 0,
+        probability: 1.0,
+        muted: false,
+        release_vel: 96,
+        gain: 0.8,
+        pan: -0.25,
+        pitch_cents: 33.0,
+        timbre: 0.4,
+        pressure: 0.7,
     };
     let j = serde_json::to_string(&n).unwrap();
     let back: MidiNote = serde_json::from_str(&j).unwrap();
@@ -97,14 +137,21 @@ fn retorno_compartido_viaja_al_snapshot_y_sobrevive_al_json() {
 #[test]
 fn fuente_midi_viaja_al_snapshot_y_sobrevive_al_json() {
     let mut s = SessionState::default();
-    s.apply_mod_cmd(ModCmd::AddSource { track: 0, kind: ModSourceKind::Midi });
+    s.apply_mod_cmd(ModCmd::AddSource {
+        track: 0,
+        kind: ModSourceKind::Midi,
+    });
     let id = s.tracks[0].modulation.sources[0].id;
     let mut p = ModSourceParams::default();
     p.midi_cc = 74;
     p.midi_channel = 3;
     p.bipolar = false;
     p.depth = 0.8;
-    s.apply_mod_cmd(ModCmd::SetSourceParams { track: 0, id, params: p });
+    s.apply_mod_cmd(ModCmd::SetSourceParams {
+        track: 0,
+        id,
+        params: p,
+    });
 
     let a = SessionAudio::from_state(&s);
     let rt = &a.mod_snapshot.patches[0].sources[0];

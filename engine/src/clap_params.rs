@@ -42,20 +42,32 @@ fn table(lock: &OnceLock<Box<[AtomicU32]>>, n: usize) -> &[AtomicU32] {
 
 fn chain_tables<'a>(kind: u8) -> Option<(&'a [AtomicU32], &'a [AtomicU32], &'a [AtomicU32])> {
     match kind {
-        1 => Some((table(&NFX_IDS, CHAIN_SLOTS), table(&NFX_MIN, CHAIN_SLOTS), table(&NFX_MAX, CHAIN_SLOTS))),
-        2 => Some((table(&FX_IDS, CHAIN_SLOTS), table(&FX_MIN, CHAIN_SLOTS), table(&FX_MAX, CHAIN_SLOTS))),
+        1 => Some((
+            table(&NFX_IDS, CHAIN_SLOTS),
+            table(&NFX_MIN, CHAIN_SLOTS),
+            table(&NFX_MAX, CHAIN_SLOTS),
+        )),
+        2 => Some((
+            table(&FX_IDS, CHAIN_SLOTS),
+            table(&FX_MIN, CHAIN_SLOTS),
+            table(&FX_MAX, CHAIN_SLOTS),
+        )),
         _ => None,
     }
 }
 
 fn chain_base(track: usize, slot: usize) -> Option<usize> {
-    if track >= MAX_TRACKS || slot >= CHAIN_MAX { return None; }
+    if track >= MAX_TRACKS || slot >= CHAIN_MAX {
+        return None;
+    }
     Some((track * CHAIN_MAX + slot) * MAX_PLUGIN_PARAMS)
 }
 
 /// Publica la tabla de una pista. Solo desde el hilo principal, nunca RT.
 pub fn set_track_params(track: usize, params: &[PluginParamInfo]) {
-    if track >= MAX_TRACKS { return; }
+    if track >= MAX_TRACKS {
+        return;
+    }
     let ids = table(&PARAM_IDS, SLOTS);
     let mins = table(&PARAM_MIN, SLOTS);
     let maxs = table(&PARAM_MAX, SLOTS);
@@ -78,8 +90,12 @@ pub fn clear_track_params(track: usize) {
 
 /// Publica params de un slot de cadena CLAP. kind: 1=NoteFX, 2=FX.
 pub fn set_chain_params(track: usize, kind: u8, slot: usize, params: &[PluginParamInfo]) {
-    let Some(base) = chain_base(track, slot) else { return; };
-    let Some((ids, mins, maxs)) = chain_tables(kind) else { return; };
+    let Some(base) = chain_base(track, slot) else {
+        return;
+    };
+    let Some((ids, mins, maxs)) = chain_tables(kind) else {
+        return;
+    };
     let n = params.len().min(MAX_PLUGIN_PARAMS);
     for (i, p) in params.iter().take(n).enumerate() {
         ids[base + i].store(p.id, Ordering::Relaxed);
@@ -95,9 +111,17 @@ pub fn clear_chain_params(track: usize, kind: u8, slot: usize) {
     set_chain_params(track, kind, slot, &[]);
 }
 
-fn plain_from_tables(ids: &[AtomicU32], mins: &[AtomicU32], maxs: &[AtomicU32], i: usize, norm: f32) -> Option<(u32, f64)> {
+fn plain_from_tables(
+    ids: &[AtomicU32],
+    mins: &[AtomicU32],
+    maxs: &[AtomicU32],
+    i: usize,
+    norm: f32,
+) -> Option<(u32, f64)> {
     let id = ids[i].load(Ordering::Acquire);
-    if id == 0 { return None; }
+    if id == 0 {
+        return None;
+    }
     let min = f32::from_bits(mins[i].load(Ordering::Relaxed)) as f64;
     let max = f32::from_bits(maxs[i].load(Ordering::Relaxed)) as f64;
     let v = norm.clamp(0.0, 1.0) as f64;
@@ -108,14 +132,24 @@ fn plain_from_tables(ids: &[AtomicU32], mins: &[AtomicU32], maxs: &[AtomicU32], 
 /// Traduce (track, param_idx, valor 0..1 de la UI) a (clap_param_id, valor plain).
 /// Solo loads atomicos: seguro en el callback RT, sin alloc ni locks.
 pub fn param_plain(track: usize, param_idx: usize, norm: f32) -> Option<(u32, f64)> {
-    if track >= MAX_TRACKS || param_idx >= MAX_PLUGIN_PARAMS { return None; }
+    if track >= MAX_TRACKS || param_idx >= MAX_PLUGIN_PARAMS {
+        return None;
+    }
     let i = track * MAX_PLUGIN_PARAMS + param_idx;
-    plain_from_tables(table(&PARAM_IDS, SLOTS), table(&PARAM_MIN, SLOTS), table(&PARAM_MAX, SLOTS), i, norm)
+    plain_from_tables(
+        table(&PARAM_IDS, SLOTS),
+        table(&PARAM_MIN, SLOTS),
+        table(&PARAM_MAX, SLOTS),
+        i,
+        norm,
+    )
 }
 
 /// Traduce (track, param_id, valor 0..1) a (clap_param_id, plain). Búsqueda lineal acotada.
 pub fn param_plain_by_id(track: usize, param_id: u32, norm: f32) -> Option<(u32, f64)> {
-    if track >= MAX_TRACKS || param_id == 0 { return None; }
+    if track >= MAX_TRACKS || param_id == 0 {
+        return None;
+    }
     let base = track * MAX_PLUGIN_PARAMS;
     let ids = table(&PARAM_IDS, SLOTS);
     let mins = table(&PARAM_MIN, SLOTS);
@@ -123,22 +157,38 @@ pub fn param_plain_by_id(track: usize, param_id: u32, norm: f32) -> Option<(u32,
     for i in 0..MAX_PLUGIN_PARAMS {
         let idx = base + i;
         let id = ids[idx].load(Ordering::Acquire);
-        if id == 0 { break; }
-        if id == param_id { return plain_from_tables(ids, mins, maxs, idx, norm); }
+        if id == 0 {
+            break;
+        }
+        if id == param_id {
+            return plain_from_tables(ids, mins, maxs, idx, norm);
+        }
     }
     None
 }
 
 /// Traduce (track, kind, slot, param_id, norm) a (id, plain) para cadenas CLAP.
-pub fn param_plain_by_id_chain(track: usize, kind: u8, slot: usize, param_id: u32, norm: f32) -> Option<(u32, f64)> {
-    if param_id == 0 { return None; }
+pub fn param_plain_by_id_chain(
+    track: usize,
+    kind: u8,
+    slot: usize,
+    param_id: u32,
+    norm: f32,
+) -> Option<(u32, f64)> {
+    if param_id == 0 {
+        return None;
+    }
     let base = chain_base(track, slot)?;
     let (ids, mins, maxs) = chain_tables(kind)?;
     for i in 0..MAX_PLUGIN_PARAMS {
         let idx = base + i;
         let id = ids[idx].load(Ordering::Acquire);
-        if id == 0 { break; }
-        if id == param_id { return plain_from_tables(ids, mins, maxs, idx, norm); }
+        if id == 0 {
+            break;
+        }
+        if id == param_id {
+            return plain_from_tables(ids, mins, maxs, idx, norm);
+        }
     }
     None
 }

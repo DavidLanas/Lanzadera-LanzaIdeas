@@ -3,12 +3,12 @@
 //! loop (offset de inicio y longitud = loop parcial dentro del archivo).
 //! Las operaciones viven en engine/src/sample_edit.rs y escriben un WAV nuevo:
 //! el original no se toca.
-use std::sync::Arc;
+use crate::theme::T;
+use crate::waveform;
 use egui::{pos2, vec2, Color32, Rect, Sense, Stroke};
 use lanzadera_engine::sample_edit::SampleOp;
 use lanzadera_engine::shared::SessionShared;
-use crate::theme::T;
-use crate::waveform;
+use std::sync::Arc;
 
 pub struct SampleEditor {
     pub open: bool,
@@ -23,7 +23,15 @@ pub struct SampleEditor {
 
 impl Default for SampleEditor {
     fn default() -> Self {
-        SampleEditor { open: false, target: None, zoom: 1.0, scroll: 0.0, sel: None, gain_db: 0.0, msg: String::new() }
+        SampleEditor {
+            open: false,
+            target: None,
+            zoom: 1.0,
+            scroll: 0.0,
+            sel: None,
+            gain_db: 0.0,
+            msg: String::new(),
+        }
     }
 }
 
@@ -38,7 +46,9 @@ impl SampleEditor {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, shared: &Arc<SessionShared>) {
-        if !self.open { return; }
+        if !self.open {
+            return;
+        }
         let Some((t, s)) = self.target else { return };
         let mut open = true;
         let mut op: Option<SampleOp> = None;
@@ -262,7 +272,9 @@ impl SampleEditor {
             shared.edit(|st| {
                 if let Some(Some(c)) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)) {
                     c.loop_start_sec = start;
-                    if let Some(b) = bars { c.loop_bars = b; }
+                    if let Some(b) = bars {
+                        c.loop_bars = b;
+                    }
                 }
             });
             self.msg = match bars {

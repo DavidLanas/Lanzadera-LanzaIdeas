@@ -9,8 +9,12 @@ pub struct Sample {
 }
 
 impl Sample {
-    pub fn is_empty(&self) -> bool { self.left.is_empty() }
-    pub fn len(&self) -> usize { self.left.len() }
+    pub fn is_empty(&self) -> bool {
+        self.left.is_empty()
+    }
+    pub fn len(&self) -> usize {
+        self.left.len()
+    }
 
     /// Overview mono para UI (no RT). Devuelve picos absolutos 0..1.
     pub fn overview(&self, bins: usize) -> Vec<f32> {

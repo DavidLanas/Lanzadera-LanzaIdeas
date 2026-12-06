@@ -81,9 +81,15 @@ pub fn compile_groove_automation(
 ) -> Vec<lanzadera_core::AutomationLane> {
     let mut out = seq.automation.clone();
     for block in &seq.blocks {
-        if block.muted { continue; }
-        let Some(pat) = bank.patterns.iter().find(|p| p.id == block.pattern_id) else { continue; };
-        if pat.automation.is_empty() { continue; }
+        if block.muted {
+            continue;
+        }
+        let Some(pat) = bank.patterns.iter().find(|p| p.id == block.pattern_id) else {
+            continue;
+        };
+        if pat.automation.is_empty() {
+            continue;
+        }
         let pat_len = pat.length_ticks().max(1);
         let span = block.length_ticks_total();
         let plays = span.div_ceil(pat_len).max(1) + 1;
@@ -131,7 +137,6 @@ mod gm5_tests {
     use super::*;
     use lanzadera_core::arrangement::{AutomationPoint, Curve};
     use lanzadera_core::{AutomationLane, AutomationTarget};
-    
 
     #[test]
     fn automation_groove_se_compila_por_bloque_y_patron() {
@@ -139,7 +144,11 @@ mod gm5_tests {
         let id = bank.alloc_pattern("A");
         bank.patterns[0].automation.push(AutomationLane {
             target: AutomationTarget::GrooveMaster,
-            points: vec![AutomationPoint { tick: 10, value: 0.25, curve: Curve::Linear }],
+            points: vec![AutomationPoint {
+                tick: 10,
+                value: 0.25,
+                curve: Curve::Linear,
+            }],
             ..AutomationLane::new(AutomationTarget::GrooveMaster)
         });
         let seq = PatternSequenceClip {
@@ -155,14 +164,22 @@ mod gm5_tests {
             }],
             automation: vec![AutomationLane {
                 target: AutomationTarget::Pan,
-                points: vec![AutomationPoint { tick: 5, value: -1.0, curve: Curve::Hold }],
+                points: vec![AutomationPoint {
+                    tick: 5,
+                    value: -1.0,
+                    curve: Curve::Hold,
+                }],
                 ..AutomationLane::new(AutomationTarget::Pan)
             }],
             ..Default::default()
         };
         let lanes = compile_groove_automation(&seq, &bank);
-        assert!(lanes.iter().any(|l| l.target == AutomationTarget::Pan && l.points[0].tick == 5));
-        assert!(lanes.iter().any(|l| l.target == AutomationTarget::GrooveMaster && l.points[0].tick == 1930));
+        assert!(lanes
+            .iter()
+            .any(|l| l.target == AutomationTarget::Pan && l.points[0].tick == 5));
+        assert!(lanes
+            .iter()
+            .any(|l| l.target == AutomationTarget::GrooveMaster && l.points[0].tick == 1930));
     }
 }
 
@@ -182,30 +199,79 @@ mod gm6_phase_tests {
         let b = bank.alloc_pattern("B");
         let pa = bank.pattern_mut(a).unwrap();
         pa.bars = 2; // 2 compases = 3840 ticks
-        pa.set_cell(0, 0, GrooveCell { vel: 100, ghost: false });
+        pa.set_cell(
+            0,
+            0,
+            GrooveCell {
+                vel: 100,
+                ghost: false,
+            },
+        );
         let pb = bank.pattern_mut(b).unwrap();
         pb.bars = 2;
-        pb.set_cell(1, 0, GrooveCell { vel: 90, ghost: false });
-        pb.set_cell(1, 16, GrooveCell { vel: 90, ghost: false });
+        pb.set_cell(
+            1,
+            0,
+            GrooveCell {
+                vel: 90,
+                ghost: false,
+            },
+        );
+        pb.set_cell(
+            1,
+            16,
+            GrooveCell {
+                vel: 90,
+                ghost: false,
+            },
+        );
 
         // Origen de captura en el compás 2 (3840). Cambio a B en el compás 3
         // (local 1920), así B entra en la segunda mitad de su patrón de 2 compases.
         let seq = PatternSequenceClip {
             length_ticks: 4 * 1920,
             blocks: vec![
-                PatternBlock { pattern_id: a, start_tick: 0, length_ticks: 1920, repeats: 1, transpose: 0, muted: false, content_offset_tick: 3840 % 3840 },
-                PatternBlock { pattern_id: b, start_tick: 1920, length_ticks: 5760, repeats: 1, transpose: 0, muted: false, content_offset_tick: (3840 + 1920) % 3840 },
+                PatternBlock {
+                    pattern_id: a,
+                    start_tick: 0,
+                    length_ticks: 1920,
+                    repeats: 1,
+                    transpose: 0,
+                    muted: false,
+                    content_offset_tick: 3840 % 3840,
+                },
+                PatternBlock {
+                    pattern_id: b,
+                    start_tick: 1920,
+                    length_ticks: 5760,
+                    repeats: 1,
+                    transpose: 0,
+                    muted: false,
+                    content_offset_tick: (3840 + 1920) % 3840,
+                },
             ],
             ..Default::default()
         };
         let sch = compile_groove_schedule(&seq, &bank, 36);
         let pads_at = |tick: u16| -> Vec<u8> {
-            sch.hits().iter().filter(|h| h.tick == tick).map(|h| h.piece).collect()
+            sch.hits()
+                .iter()
+                .filter(|h| h.tick == tick)
+                .map(|h| h.piece)
+                .collect()
         };
         // B en fase 1920 al empezar el bloque: el paso 16 cae justo en local 1920.
-        assert!(pads_at(1920).contains(&1), "paso 16 de B en el cambio: {:?}", pads_at(1920));
+        assert!(
+            pads_at(1920).contains(&1),
+            "paso 16 de B en el cambio: {:?}",
+            pads_at(1920)
+        );
         // El paso 0 de B cae en la siguiente vuelta del patrón (local 3840).
-        assert!(pads_at(3840).contains(&1), "paso 0 de B una vuelta después: {:?}", pads_at(3840));
+        assert!(
+            pads_at(3840).contains(&1),
+            "paso 0 de B una vuelta después: {:?}",
+            pads_at(3840)
+        );
         // A suena al inicio del clip (local 0) en su paso 0.
         assert!(pads_at(0).contains(&0), "A en el inicio: {:?}", pads_at(0));
     }

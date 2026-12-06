@@ -14,7 +14,11 @@ pub struct Spsc {
 
 impl Default for Spsc {
     fn default() -> Self {
-        Spsc { buf: std::array::from_fn(|_| AtomicU32::new(0)), head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+        Spsc {
+            buf: std::array::from_fn(|_| AtomicU32::new(0)),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
     }
 }
 
@@ -51,9 +55,13 @@ mod tests {
     fn fifo_and_full() {
         let q = Spsc::default();
         assert!(q.pop().is_none());
-        for i in 0..CAP as u32 { assert!(q.push(i)); }
+        for i in 0..CAP as u32 {
+            assert!(q.push(i));
+        }
         assert!(!q.push(999));
-        for i in 0..CAP as u32 { assert_eq!(q.pop(), Some(i)); }
+        for i in 0..CAP as u32 {
+            assert_eq!(q.pop(), Some(i));
+        }
         assert!(q.pop().is_none());
     }
 
@@ -64,13 +72,18 @@ mod tests {
             let q = q.clone();
             std::thread::spawn(move || {
                 for i in 0..50_000u32 {
-                    while !q.push(i) { std::thread::yield_now(); }
+                    while !q.push(i) {
+                        std::thread::yield_now();
+                    }
                 }
             })
         };
         let mut next = 0u32;
         while next < 50_000 {
-            if let Some(v) = q.pop() { assert_eq!(v, next); next += 1; }
+            if let Some(v) = q.pop() {
+                assert_eq!(v, next);
+                next += 1;
+            }
         }
         p.join().unwrap();
     }

@@ -442,6 +442,12 @@ pub struct ClipSource {
     pub automation: Vec<AutomationLane>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WarpMarker {
+    pub source_tick: u64,
+    pub local_tick: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ArrangeClip {
     pub id: u64,
@@ -473,10 +479,24 @@ pub struct ArrangeClip {
     pub take: Option<u64>,
     #[serde(default)]
     pub linked: bool,
+    /// Velocidad de reproducción de audio (1.0 = normal). Base warp/stretch.
+    #[serde(default = "default_playback_rate")]
+    pub playback_rate: f32,
+    #[serde(default = "default_true")]
+    pub preserve_pitch: bool,
+    /// Warp markers básicos (source_tick, local_tick). Base para stretch no lineal.
+    #[serde(default)]
+    pub warp_markers: Vec<WarpMarker>,
 }
 
 fn default_loop_length() -> u64 {
     TICKS_PER_BAR
+}
+fn default_playback_rate() -> f32 {
+    1.0
+}
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1003,6 +1023,9 @@ mod tests {
             reverse: false,
             take: None,
             linked: false,
+            playback_rate: 1.0,
+            preserve_pitch: true,
+            warp_markers: Vec::new(),
         });
         a.markers.push(Marker {
             id: 1,
@@ -1039,6 +1062,9 @@ mod tests {
             reverse: false,
             take: None,
             linked: false,
+            playback_rate: 1.0,
+            preserve_pitch: true,
+            warp_markers: Vec::new(),
         };
         let j = serde_json::to_string(&c).unwrap();
         let back: ArrangeClip = serde_json::from_str(&j).unwrap();
@@ -1107,11 +1133,17 @@ mod capture_close_tests {
             color: [1, 2, 3],
             muted: false,
             gain_db: 0.0,
-            fade_in: Fade { length_tick: len, curve: Curve::Linear },
+            fade_in: Fade {
+                length_tick: len,
+                curve: Curve::Linear,
+            },
             fade_out: Fade::default(),
             reverse: false,
             take: None,
             linked: false,
+            playback_rate: 1.0,
+            preserve_pitch: true,
+            warp_markers: Vec::new(),
         }
     }
 
@@ -1156,7 +1188,10 @@ mod capture_close_tests {
         assert_eq!(a.clip(10).unwrap().length_tick, 1000);
         assert!(a.clip(11).is_none());
         let c12 = a.clip(12).unwrap();
-        assert_eq!((c12.start_tick, c12.length_tick, c12.content_offset_tick), (6000, 2000, 2000));
+        assert_eq!(
+            (c12.start_tick, c12.length_tick, c12.content_offset_tick),
+            (6000, 2000, 2000)
+        );
         let c13 = a.clip(13).unwrap();
         assert_eq!((c13.start_tick, c13.length_tick), (2000, 3000));
         assert_eq!(a.clip(1).unwrap().length_tick, 5000);

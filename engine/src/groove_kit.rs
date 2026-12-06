@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use caja_core::kit::{ParamCfg, SEED_MAX, NUM_PADS, P_SAMPLE};
+use caja_core::kit::{ParamCfg, NUM_PADS, P_SAMPLE, SEED_MAX};
 use lanzadera_core::TripleBuffer;
 
 /// Número de celdas del kit. Alias para los crates que no quieren depender
@@ -57,10 +57,26 @@ pub struct PadCfg {
 
 /// Valores por defecto de los cuatro parámetros (los mismos de Caja).
 pub const DEFAULT_PARAM: [ParamCfg; 4] = [
-    ParamCfg { base: 500, range: 1000, prob: 1000 }, // Muestra: todo el banco
-    ParamCfg { base: 500, range: 60, prob: 1000 },   // Pitch: ±~1.4 semitonos
-    ParamCfg { base: 1000, range: 0, prob: 1000 },   // Decay: sin recorte
-    ParamCfg { base: 1000, range: 0, prob: 1000 },   // Filtro: abierto
+    ParamCfg {
+        base: 500,
+        range: 1000,
+        prob: 1000,
+    }, // Muestra: todo el banco
+    ParamCfg {
+        base: 500,
+        range: 60,
+        prob: 1000,
+    }, // Pitch: ±~1.4 semitonos
+    ParamCfg {
+        base: 1000,
+        range: 0,
+        prob: 1000,
+    }, // Decay: sin recorte
+    ParamCfg {
+        base: 1000,
+        range: 0,
+        prob: 1000,
+    }, // Filtro: abierto
 ];
 
 impl Default for PadCfg {
@@ -119,7 +135,14 @@ pub struct PadMix {
 }
 
 impl Default for PadMix {
-    fn default() -> Self { PadMix { gain: 1.0, pan: 0.0, mute: false, solo: false } }
+    fn default() -> Self {
+        PadMix {
+            gain: 1.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+        }
+    }
 }
 
 /// Parámetros POD que el hilo de audio necesita para reconstruir el
@@ -189,7 +212,11 @@ impl GrooveKit {
         // es otro tipo con los mismos campos, así que se convierte uno a uno.
         let live: [PadLive; NUM_PADS] = std::array::from_fn(|i| {
             let d = caja_core::kit::PadLive::default_for(i);
-            PadLive { seed: d.seed, slot: d.slot, mode: d.mode }
+            PadLive {
+                seed: d.seed,
+                slot: d.slot,
+                mode: d.mode,
+            }
         });
         let k = GrooveKit {
             cfg: Mutex::new(cfg),
@@ -203,21 +230,29 @@ impl GrooveKit {
         // Groove Machine arranca con los cuatro parámetros bloqueados en
         // todas las celdas: el dado no varía nada hasta que se desbloquee.
         k.live.publish(|l| {
-            for p in l.iter_mut() { p.mode = caja_core::kit::ALL_LOCK; }
+            for p in l.iter_mut() {
+                p.mode = caja_core::kit::ALL_LOCK;
+            }
         });
         k.publish();
         k
     }
 
-    pub fn rev(&self) -> u32 { self.rev.load(Ordering::Relaxed) }
+    pub fn rev(&self) -> u32 {
+        self.rev.load(Ordering::Relaxed)
+    }
 
     /// Snapshot de mezcla para el HILO DE AUDIO: sin locks, sin allocs.
     /// Es una copia POD de 25 × 16 bytes.
-    pub fn mix_snapshot(&self) -> [PadMix; NUM_PADS] { *self.mix.latest() }
+    pub fn mix_snapshot(&self) -> [PadMix; NUM_PADS] {
+        *self.mix.latest()
+    }
 
     /// Snapshot de parámetros (dado/síntesis) para el HILO DE AUDIO: POD,
     /// sin locks y sin asignaciones.
-    pub fn engine_snapshot(&self) -> [PadEngine; NUM_PADS] { *self.eng.latest() }
+    pub fn engine_snapshot(&self) -> [PadEngine; NUM_PADS] {
+        *self.eng.latest()
+    }
 
     // ── Lectura ───────────────────────────────────────────────────────
 
@@ -308,14 +343,16 @@ impl GrooveKit {
     pub fn set_slot_seed(&self, pad: usize, slot: usize, seed: u32) {
         let mut cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = cfg.get_mut(pad) {
-            if let Some(s) = c.bank.get_mut(slot) { *s = seed; }
+            if let Some(s) = c.bank.get_mut(slot) {
+                *s = seed;
+            }
             self.publish_inner(&cfg);
         }
     }
 
     /// Activa un slot concreto (lo que se oye al disparar el pad).
     pub fn set_active_slot(&self, pad: usize, slot: u8) {
-        let mut live = *self.live.latest();  // copia mutable
+        let mut live = *self.live.latest(); // copia mutable
         if let Some(p) = live.get_mut(pad) {
             p.slot = slot.min((SLOTS - 1) as u8);
         }
@@ -339,10 +376,11 @@ impl GrooveKit {
     /// Dado: elige un slot al azar y lo activa. Devuelve el slot elegido.
     pub fn roll_slot(&self, pad: usize) -> u8 {
         use std::time::{SystemTime, UNIX_EPOCH};
-        let mut live = *self.live.latest();  // copia mutable
+        let mut live = *self.live.latest(); // copia mutable
         if let Some(p) = live.get_mut(pad) {
             let t = SystemTime::now()
-                .duration_since(UNIX_EPOCH).unwrap_or_default()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
                 .subsec_nanos();
             p.slot = (t as u8) % (SLOTS as u8);
         }
@@ -415,7 +453,9 @@ impl GrooveKit {
     pub fn roll_seed(&self, pad: usize) -> u32 {
         let seed = new_seed();
         self.edit_live(|live| {
-            if let Some(l) = live.get_mut(pad) { l.seed = seed; }
+            if let Some(l) = live.get_mut(pad) {
+                l.seed = seed;
+            }
         });
         seed
     }
@@ -456,7 +496,9 @@ impl GrooveKit {
     pub fn set_all_modes(&self, mode: u8) {
         let m = mode & 0b1111;
         self.edit_live(|live| {
-            for l in live.iter_mut() { l.mode = m; }
+            for l in live.iter_mut() {
+                l.mode = m;
+            }
         });
     }
 
@@ -477,7 +519,9 @@ impl GrooveKit {
     pub fn set_param(&self, pad: usize, param: usize, value: ParamCfg) {
         let mut cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = cfg.get_mut(pad) {
-            if let Some(slot) = c.param.get_mut(param.min(3)) { *slot = value; }
+            if let Some(slot) = c.param.get_mut(param.min(3)) {
+                *slot = value;
+            }
             self.publish_inner(&cfg);
         }
     }
@@ -493,13 +537,17 @@ impl GrooveKit {
 
     pub fn set_all_rates(&self, bars: u8) {
         let mut cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
-        for c in cfg.iter_mut() { c.rate = bars; }
+        for c in cfg.iter_mut() {
+            c.rate = bars;
+        }
         self.publish_inner(&cfg);
     }
 
     /// Índice de muestra que daría la semilla actual (para la UI/Inspector).
     pub fn seed_sample_index(&self, pad: usize, bank_len: usize) -> Option<usize> {
-        if bank_len == 0 { return None; }
+        if bank_len == 0 {
+            return None;
+        }
         let live = *self.live.latest();
         let seed = live.get(pad).map(|l| l.seed).unwrap_or(0);
         let cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
@@ -550,7 +598,15 @@ mod chords_tests {
     fn los_parametros_viajan_al_snapshot_del_audio() {
         let kit = GrooveKit::new();
         kit.set_all_rates(0); // aísla este test del rate por defecto del kit
-        kit.set_param(1, P_PITCH, ParamCfg { base: 250, range: 400, prob: 500 });
+        kit.set_param(
+            1,
+            P_PITCH,
+            ParamCfg {
+                base: 250,
+                range: 400,
+                prob: 500,
+            },
+        );
         kit.set_rate(1, 4);
         let eng = kit.engine_snapshot();
         assert_eq!(eng[1].param[P_PITCH].base, 250);
@@ -580,7 +636,10 @@ mod mixer_default_tests {
     #[test]
     fn el_kit_arranca_con_todo_bloqueado() {
         let kit = GrooveKit::new();
-        assert!(kit.snapshot_live().iter().all(|l| l.mode == caja_core::kit::ALL_LOCK));
+        assert!(kit
+            .snapshot_live()
+            .iter()
+            .all(|l| l.mode == caja_core::kit::ALL_LOCK));
     }
 
     #[test]
