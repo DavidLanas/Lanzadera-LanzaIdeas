@@ -464,6 +464,32 @@ fn render_toolbar(
         let ler = ui.add(egui::DragValue::new(&mut le).speed(480.0).prefix("out ")); if ler.changed() { shared.edit(move |st| st.arrangement.loop_region.end_tick = le); } if ler.hovered() { view.hover_hint = "Fin del loop (ticks)".into(); }
         let mut follow = snap.arrangement.view.follow_playhead;
         let fc = ui.checkbox(&mut follow, "seguir"); if fc.changed() { set_view(shared, move |v| v.follow_playhead = follow); } if fc.hovered() { view.hover_hint = "Seguir playhead durante reproducción".into(); }
+        ui.separator();
+        if ui.small_button("+Marc").on_hover_text("Añadir marcador en cursor").clicked() { add_marker(shared, snap.arrangement.view.cursor_tick); }
+        if ui.small_button("◀M").on_hover_text("Ir a marcador anterior").clicked() {
+            let cur = snap.arrangement.view.cursor_tick;
+            if let Some(m) = snap.arrangement.markers.iter().filter(|m| m.tick < cur).max_by_key(|m| m.tick) {
+                let t = m.tick; shared.edit(move |st| st.arrangement.view.cursor_tick = t);
+            }
+        }
+        if ui.small_button("M▶").on_hover_text("Ir a marcador siguiente").clicked() {
+            let cur = snap.arrangement.view.cursor_tick;
+            if let Some(m) = snap.arrangement.markers.iter().filter(|m| m.tick > cur).min_by_key(|m| m.tick) {
+                let t = m.tick; shared.edit(move |st| st.arrangement.view.cursor_tick = t);
+            }
+        }
+        if ui.small_button("-M").on_hover_text("Borrar marcador cercano al cursor").clicked() {
+            let cur = snap.arrangement.view.cursor_tick;
+            shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+            shared.edit(move |st| {
+                if let Some((i,_)) = st.arrangement.markers.iter().enumerate().min_by_key(|(_,m)| (m.tick as i64 - cur as i64).abs()) {
+                    // solo si está razonablemente cerca (1 compás)
+                    if (st.arrangement.markers[i].tick as i64 - cur as i64).abs() < lanzadera_core::TICKS_PER_BAR as i64 {
+                        st.arrangement.markers.remove(i);
+                    }
+                }
+            });
+        }
         ui.label(RichText::new(format!("{} BPM", snap.tempo.round() as i64)).size(11.0).color(T.text_dim));
         let sh = ui.button("Atajos"); if sh.clicked() { view.show_shortcuts = true; } if sh.hovered() { view.hover_hint = "Mostrar atajos de teclado del arranger".into(); }
     });
@@ -1747,35 +1773,155 @@ fn render_dock(
             DockTab::Mixer => {
                 view.mixer(ui, shared, audio_on);
                 ui.separator();
-                if ui
-                    .button("Bounce WAV")
-                    .on_hover_text("Render arranger a WAV estéreo 48k")
-                    .clicked()
-                {
-                    let out = format!("bounce_{}.wav", snap.arrangement.clips.len());
-                    let frames = (snap
-                        .arrangement
-                        .clips
-                        .iter()
-                        .map(|c| c.start_tick + c.length_tick)
-                        .max()
-                        .unwrap_or(lanzadera_core::TICKS_PER_BAR)
-                        * 48_000
-                        / (lanzadera_core::PPQ as u64 * 4))
-                        .max(1) as usize;
-                    match lanzadera_engine::offline::bounce_in_place(shared, &out, frames) {
-                        Ok(()) => view.msg = format!("Bounce → {}", out),
-                        Err(e) => view.msg = e.to_string(),
+                ui.horizontal_wrapped(|ui| {
+                    let bpm = snap.tempo.max(1.0);
+                    let sr = 48_000.0f64;
+                    let frames_per_tick = sr / ((bpm / 60.0) * lanzadera_core::PPQ as f64);
+                    let (range_start_tick, range_end_tick) = if snap.arrangement.loop_region.enabled
+                        && snap.arrangement.loop_region.end_tick
+                            > snap.arrangement.loop_region.start_tick
+                    {
+                        (
+                            snap.arrangement.loop_region.start_tick,
+                            snap.arrangement.loop_region.end_tick,
+                        )
+                    } else {
+                        let end = snap
+                            .arrangement
+                            .clips
+                            .iter()
+                            .map(|c| c.start_tick + c.length_tick)
+                            .max()
+                            .unwrap_or(lanzadera_core::TICKS_PER_BAR);
+                        (0u64, end)
+                    };
+                    let start_frame = (range_start_tick as f64 * frames_per_tick).max(0.0) as usize;
+                    let frames = ((range_end_tick.saturating_sub(range_start_tick)) as f64
+                        * frames_per_tick)
+                        .max(1.0) as usize;
+                    if ui
+                        .button("Export master (rango)")
+                        .on_hover_text(
+                            "Render master WAV del rango (loop si activo, si no toda la canción)",
+                        )
+                        .clicked()
+                    {
+                        let out = format!(
+                            "/tmp/lanzadera_master_{}.wav",
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0)
+                        );
+                        match lanzadera_engine::offline::export_master_range(
+                            shared,
+                            &out,
+                            start_frame,
+                            frames,
+                        ) {
+                            Ok(()) => view.msg = format!("Master → {}", out),
+                            Err(e) => view.msg = e.to_string(),
+                        }
                     }
-                }
-                if ui
-                    .button("Stems")
-                    .on_hover_text("Una WAV por pista en .")
-                    .clicked()
-                {
-                    let frames = 48_000 * 8;
-                    let _ = lanzadera_engine::offline::export_stems(shared, ".", frames);
-                }
+                    if ui
+                        .button("Export stems (rango)")
+                        .on_hover_text("Una WAV por pista para el rango seleccionado/loop")
+                        .clicked()
+                    {
+                        let dir = format!(
+                            "/tmp/lanzadera_stems_{}",
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0)
+                        );
+                        match lanzadera_engine::offline::export_stems_range(
+                            shared,
+                            &dir,
+                            start_frame,
+                            frames,
+                        ) {
+                            Ok(paths) => view.msg = format!("Stems ({}) → {}", paths.len(), dir),
+                            Err(e) => view.msg = e.to_string(),
+                        }
+                    }
+                    if ui
+                        .button("Bounce in place")
+                        .on_hover_text("Renderiza pista seleccionada en rango y crea clip de audio")
+                        .clicked()
+                    {
+                        let tid = snap.arrangement.view.selected_track.or_else(|| {
+                            snap.arrangement
+                                .view
+                                .selected_clip
+                                .and_then(|cid| snap.arrangement.clip(cid).map(|c| c.track_id))
+                        });
+                        if let Some(tid) = tid {
+                            if let Some(ti) = snap.tracks.iter().position(|t| t.id == tid) {
+                                let out = format!(
+                                    "/tmp/lanzadera_bounce_{}.wav",
+                                    std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_millis())
+                                        .unwrap_or(0)
+                                );
+                                match lanzadera_engine::offline::bounce_selection_to_clip(
+                                    shared,
+                                    ti,
+                                    range_start_tick,
+                                    range_end_tick.saturating_sub(range_start_tick).max(1),
+                                    &out,
+                                ) {
+                                    Ok(_) => view.msg = format!("Bounce in place → {}", out),
+                                    Err(e) => view.msg = e.to_string(),
+                                }
+                            } else {
+                                view.msg = "Pista no encontrada".into();
+                            }
+                        } else {
+                            view.msg = "Selecciona una pista para bounce in place".into();
+                        }
+                    }
+                    if ui
+                        .button("Freeze")
+                        .on_hover_text(
+                            "Bounce de pista en rango y mutea clips originales solapados",
+                        )
+                        .clicked()
+                    {
+                        let tid = snap.arrangement.view.selected_track.or_else(|| {
+                            snap.arrangement
+                                .view
+                                .selected_clip
+                                .and_then(|cid| snap.arrangement.clip(cid).map(|c| c.track_id))
+                        });
+                        if let Some(tid) = tid {
+                            if let Some(ti) = snap.tracks.iter().position(|t| t.id == tid) {
+                                let out = format!(
+                                    "/tmp/lanzadera_freeze_{}.wav",
+                                    std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_millis())
+                                        .unwrap_or(0)
+                                );
+                                match lanzadera_engine::offline::freeze_track_range(
+                                    shared,
+                                    ti,
+                                    range_start_tick,
+                                    range_end_tick.saturating_sub(range_start_tick).max(1),
+                                    &out,
+                                ) {
+                                    Ok(_) => view.msg = format!("Freeze → {}", out),
+                                    Err(e) => view.msg = e.to_string(),
+                                }
+                            } else {
+                                view.msg = "Pista no encontrada".into();
+                            }
+                        } else {
+                            view.msg = "Selecciona una pista para freeze".into();
+                        }
+                    }
+                });
             }
             DockTab::Automation => {
                 let track_id = snap.arrangement.view.selected_track;
@@ -2374,6 +2520,13 @@ fn paint_ruler(ui: &mut egui::Ui, st: &mut RulerPaintState) {
         painter.line_segment(
             [pos2(x, ruler.top()), pos2(x, ruler.bottom())],
             Stroke::new(1.5, c),
+        );
+        painter.text(
+            pos2(x + 3.0, ruler.top() + 2.0),
+            egui::Align2::LEFT_TOP,
+            &m.name,
+            egui::FontId::proportional(9.0),
+            c,
         );
         painter.text(
             pos2(x + 3.0, ruler.bottom() - 14.0),

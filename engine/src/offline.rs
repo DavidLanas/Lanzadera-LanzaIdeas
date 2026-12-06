@@ -19,6 +19,17 @@ pub fn render_arranger_wav(
     frames: usize,
     track_only: Option<usize>,
 ) -> Result<(), String> {
+    render_arranger_wav_range(shared, out_path, 0, frames, track_only)
+}
+
+/// Render un rango [start_frame, start_frame+frames) a WAV.
+pub fn render_arranger_wav_range(
+    shared: &SessionShared,
+    out_path: &str,
+    start_frame: usize,
+    frames: usize,
+    track_only: Option<usize>,
+) -> Result<(), String> {
     let sample_rate = OFFLINE_SAMPLE_RATE;
     let audio_src = *shared.audio.latest();
     let rt_arc = shared
@@ -45,7 +56,8 @@ pub fn render_arranger_wav(
     let mut track_out_l = vec![0.0f32; n.max(1)];
     let mut track_out_r = vec![0.0f32; n.max(1)];
 
-    for f in 0..frames {
+    for i in 0..frames {
+        let f = start_frame + i;
         let block_start_tick = f as f64 / spt;
         let audio = audio_src;
         events.clear();
@@ -198,8 +210,8 @@ pub fn render_arranger_wav(
             mr += sr;
         }
         let master = audio.master_volume.clamp(0.0, 1.0);
-        out[f * 2] = (ml * master).clamp(-1.0, 1.0);
-        out[f * 2 + 1] = (mr * master).clamp(-1.0, 1.0);
+        out[i * 2] = (ml * master).clamp(-1.0, 1.0);
+        out[i * 2 + 1] = (mr * master).clamp(-1.0, 1.0);
         let _ = &bufs;
     }
 
@@ -227,18 +239,135 @@ pub fn bounce_in_place(
     render_arranger_wav(shared, out_path, frames, None)
 }
 
+pub fn bounce_in_place_range(
+    shared: &SessionShared,
+    out_path: &str,
+    start_frame: usize,
+    frames: usize,
+) -> Result<(), String> {
+    render_arranger_wav_range(shared, out_path, start_frame, frames, None)
+}
+
+/// Bounce in place real: renderiza rango y crea clip de audio en la pista/posición.
+pub fn bounce_selection_to_clip(
+    shared: &SessionShared,
+    track_index: usize,
+    start_tick: u64,
+    length_tick: u64,
+    out_path: &str,
+) -> Result<u64, String> {
+    let sr = OFFLINE_SAMPLE_RATE as f64;
+    let bpm = shared.audio.latest().tempo as f64;
+    let frames_per_tick = sr / ((bpm / 60.0) * PPQ as f64);
+    let start_frame = (start_tick as f64 * frames_per_tick).max(0.0) as usize;
+    let frames = (length_tick as f64 * frames_per_tick).max(1.0) as usize;
+    render_arranger_wav_range(shared, out_path, start_frame, frames, Some(track_index))?;
+    let mut new_id = 0u64;
+    shared.edit(|st| {
+        let Some(track) = st.tracks.get(track_index) else {
+            return;
+        };
+        let track_id = track.id;
+        let src_id = st.arrangement.alloc_id();
+        let id = st.arrangement.alloc_id();
+        new_id = id;
+        st.arrangement
+            .sources
+            .push(lanzadera_core::arrangement::ClipSource {
+                id: src_id,
+                kind: lanzadera_core::arrangement::ClipSourceKind::Audio {
+                    path: out_path.to_string(),
+                    sample_rate: OFFLINE_SAMPLE_RATE,
+                    channels: 2,
+                    frames: frames as u64,
+                },
+                automation: vec![],
+            });
+        st.arrangement.add_clip(lanzadera_core::ArrangeClip {
+            id,
+            track_id,
+            source_id: src_id,
+            start_tick,
+            length_tick,
+            content_offset_tick: 0,
+            loop_start_tick: 0,
+            loop_length_tick: length_tick,
+            loop_count: 0,
+            name: "Bounce".into(),
+            color: [120, 180, 220],
+            muted: false,
+            gain_db: 0.0,
+            fade_in: lanzadera_core::Fade::default(),
+            fade_out: lanzadera_core::Fade::default(),
+            reverse: false,
+            take: None,
+            linked: false,
+            playback_rate: 1.0,
+            preserve_pitch: true,
+            warp_markers: Vec::new(),
+        });
+    });
+    Ok(new_id)
+}
+
+/// Freeze: bounce y marca pista como frozen (desactiva source_mode/render futuro TBD).
+pub fn freeze_track_range(
+    shared: &SessionShared,
+    track_index: usize,
+    start_tick: u64,
+    length_tick: u64,
+    out_path: &str,
+) -> Result<u64, String> {
+    let id = bounce_selection_to_clip(shared, track_index, start_tick, length_tick, out_path)?;
+    shared.edit(|st| {
+        // mute clips MIDI/audio originales de la pista en ese rango (freeze simple)
+        let tid = st.tracks.get(track_index).map(|t| t.id);
+        if let Some(tid) = tid {
+            for c in st.arrangement.clips.iter_mut() {
+                if c.track_id == tid && c.id != id {
+                    let c_end = c.start_tick + c.length_tick;
+                    let overlaps = c.start_tick < start_tick + length_tick && c_end > start_tick;
+                    if overlaps {
+                        c.muted = true;
+                    }
+                }
+            }
+        }
+    });
+    Ok(id)
+}
+
 /// Stems: one WAV per track. `dir` must exist.
 pub fn export_stems(
     shared: &SessionShared,
     dir: &str,
     frames: usize,
 ) -> Result<Vec<String>, String> {
+    export_stems_range(shared, dir, 0, frames)
+}
+
+pub fn export_stems_range(
+    shared: &SessionShared,
+    dir: &str,
+    start_frame: usize,
+    frames: usize,
+) -> Result<Vec<String>, String> {
     let n = shared.audio.latest().track_count as usize;
     let mut paths = Vec::new();
+    let _ = std::fs::create_dir_all(dir);
     for t in 0..n {
         let p = format!("{}/stem_{:02}.wav", dir.trim_end_matches('/'), t + 1);
-        render_arranger_wav(shared, &p, frames, Some(t))?;
+        render_arranger_wav_range(shared, &p, start_frame, frames, Some(t))?;
         paths.push(p);
     }
     Ok(paths)
+}
+
+pub fn export_master_range(
+    shared: &SessionShared,
+    out_path: &str,
+    start_frame: usize,
+    frames: usize,
+) -> Result<(), String> {
+    render_arranger_wav_range(shared, out_path, start_frame, frames, None)
 }
