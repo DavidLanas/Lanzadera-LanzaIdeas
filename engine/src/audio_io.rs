@@ -3069,7 +3069,13 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                         MAX_BLOCK as u32,
                         gui_id,
                     ) {
-                        Ok((mut inst, proc, name, _params, _latency, _supports_sc)) => {
+                        Ok((mut inst, proc, name, _params, latency, supports_sc)) => {
+                            shared.track_latency_samples[t].store(shared.track_latency_samples[t].load(std::sync::atomic::Ordering::Relaxed).max(latency), std::sync::atomic::Ordering::Relaxed);
+                            if supports_sc { shared.track_fx_sidechain_supported[t].store(true, std::sync::atomic::Ordering::Relaxed); }
+                            // recompute PDC max (hot-ish)
+                            let mut pdc_max = 0u32;
+                            for i in 0..MAX_TRACKS { let v = shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed); if v>pdc_max {pdc_max=v;} }
+                            shared.pdc_samples.store(pdc_max, std::sync::atomic::Ordering::Relaxed);
                             println!("[lanzadera] Note FX {} pista {}: {}", i + 1, t + 1, name);
                             crate::clap_gui::probe(&mut inst, gui_id);
                             if let Some(bytes) =
@@ -3156,7 +3162,13 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                         MAX_BLOCK as u32,
                         gui_id,
                     ) {
-                        Ok((mut inst, proc, name, _params, _latency, _supports_sc)) => {
+                        Ok((mut inst, proc, name, _params, latency, supports_sc)) => {
+                            shared.track_latency_samples[t].store(shared.track_latency_samples[t].load(std::sync::atomic::Ordering::Relaxed).max(latency), std::sync::atomic::Ordering::Relaxed);
+                            if supports_sc { shared.track_fx_sidechain_supported[t].store(true, std::sync::atomic::Ordering::Relaxed); }
+                            // recompute PDC max (hot-ish)
+                            let mut pdc_max = 0u32;
+                            for i in 0..MAX_TRACKS { let v = shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed); if v>pdc_max {pdc_max=v;} }
+                            shared.pdc_samples.store(pdc_max, std::sync::atomic::Ordering::Relaxed);
                             println!(
                                 "[lanzadera] FX CLAP {} en {}: {}",
                                 i + 1,

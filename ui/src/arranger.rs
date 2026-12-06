@@ -865,6 +865,28 @@ fn render_dock(
                                 });
                             }
                         });
+                        for (i, wm) in clip.warp_markers.iter().cloned().enumerate() {
+                            let mut lt = wm.local_tick as i64;
+                            let mut stt = wm.source_tick as i64;
+                            ui.horizontal(|ui| {
+                                ui.label(format!("#{}", i + 1));
+                                let r1 = ui.add(egui::DragValue::new(&mut lt).speed(10).prefix("loc ").suffix("t"));
+                                let r2 = ui.add(egui::DragValue::new(&mut stt).speed(10).prefix("src ").suffix("t"));
+                                if r1.changed() || r2.changed() {
+                                    let id = clip.id;
+                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    shared.edit(move |st| {
+                                        if let Some(c) = st.arrangement.clips.iter_mut().find(|c| c.id == id) {
+                                            if let Some(m) = c.warp_markers.get_mut(i) {
+                                                m.local_tick = lt.max(0) as u64;
+                                                m.source_tick = stt.max(0) as u64;
+                                            }
+                                            c.warp_markers.sort_by_key(|m| m.local_tick);
+                                        }
+                                    });
+                                }
+                            });
+                        }
                         ui.horizontal(|ui| {
                             ui.label("fade in");
                             if ui
