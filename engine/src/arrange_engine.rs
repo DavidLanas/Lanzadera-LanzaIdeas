@@ -69,7 +69,6 @@ impl RtClip {
             self.loop_count + 1
         }
     }
-
 }
 
 #[derive(Clone, Default)]
@@ -183,7 +182,6 @@ impl ArrangementRt {
             markers: st.arrangement.markers.iter().map(|m| m.tick).collect(),
         }
     }
-
 }
 
 pub struct ArrangeEngine {
@@ -372,7 +370,6 @@ impl ArrangeEngine {
             }
         }
     }
-
 }
 
 fn schedule_midi(
@@ -444,8 +441,6 @@ fn schedule_midi(
             }
         }
     }
-
-
 }
 
 fn gain_linear(db: f32) -> f32 {
@@ -702,8 +697,6 @@ fn apply_target(
             }
         }
     }
-
-
 }
 
 fn push_plugin_param(
@@ -996,5 +989,92 @@ mod gm4_groove_scene_tests {
         }
     }
 
+    #[test]
+    fn warp_markers_unsorted_edge_cases_no_panic() {
+        let mut rt = ArrangementRt::default();
+        rt.clips.push(RtClip {
+            id: 1,
+            automation: vec![],
+            track_index: 0,
+            source: RtSource::Audio {
+                source_id: 99,
+                sample_rate: 48000,
+                channels: 2,
+                frames: 48000,
+            },
+            start_tick: 0,
+            length_tick: TICKS_PER_BAR,
+            content_offset_tick: 0,
+            loop_start_tick: 0,
+            loop_length_tick: TICKS_PER_BAR,
+            loop_count: 0,
+            muted: false,
+            gain_db: 0.0,
+            reverse: false,
+            fade_in_tick: 0,
+            fade_out_tick: 0,
+            playback_rate: 1.0,
+            preserve_pitch: true,
+            warp_markers: vec![
+                lanzadera_core::arrangement::WarpMarker {
+                    local_tick: 480,
+                    source_tick: 240,
+                },
+                lanzadera_core::arrangement::WarpMarker {
+                    local_tick: 0,
+                    source_tick: 0,
+                },
+                lanzadera_core::arrangement::WarpMarker {
+                    local_tick: 960,
+                    source_tick: 1200,
+                },
+            ],
+        });
+        let a = ArrangeEngine::active_audio(&rt, 0, 0.0, 120.0, 48000.0).expect("audio");
+        let b = ArrangeEngine::active_audio(&rt, 0, 600.0, 120.0, 48000.0).expect("audio");
+        let c = ArrangeEngine::active_audio(&rt, 0, 1919.0, 120.0, 48000.0).expect("audio");
+        assert!(a.phase_frames.is_finite());
+        assert!(b.phase_frames.is_finite());
+        assert!(c.phase_frames.is_finite());
+        assert!(b.loop_frames > 0.0);
+    }
 
+    #[test]
+    fn playback_rate_changes_audio_phase_mapping_ab() {
+        let mut rt_a = ArrangementRt::default();
+        let mut rt_b = ArrangementRt::default();
+        let base = |rate: f32| RtClip {
+            id: 1,
+            automation: vec![],
+            track_index: 0,
+            source: RtSource::Audio {
+                source_id: 1,
+                sample_rate: 48000,
+                channels: 1,
+                frames: 480000,
+            },
+            start_tick: 0,
+            length_tick: TICKS_PER_BAR * 4,
+            content_offset_tick: 0,
+            loop_start_tick: 0,
+            loop_length_tick: TICKS_PER_BAR * 4,
+            loop_count: 0,
+            muted: false,
+            gain_db: 0.0,
+            reverse: false,
+            fade_in_tick: 0,
+            fade_out_tick: 0,
+            playback_rate: rate,
+            preserve_pitch: true,
+            warp_markers: vec![],
+        };
+        rt_a.clips.push(base(1.0));
+        rt_b.clips.push(base(2.0));
+        let a = ArrangeEngine::active_audio(&rt_a, 0, 480.0, 120.0, 48000.0).expect("a");
+        let b = ArrangeEngine::active_audio(&rt_b, 0, 480.0, 120.0, 48000.0).expect("b");
+        assert!(
+            (a.phase_frames - b.phase_frames).abs() > 1.0,
+            "rate 2x debe mapear distinto a 1x"
+        );
+    }
 }
