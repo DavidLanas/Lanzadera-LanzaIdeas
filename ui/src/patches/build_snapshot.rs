@@ -47,6 +47,8 @@ fn snapshot_track(t: &Track) -> TrackSnapshot {
 }
 
 fn snapshot_clip(c: &Clip) -> ClipSnapshot {
+    let is_groove = c.groove_sequence.is_some();
+    let kind_label = if is_groove { "Groove" } else if c.audio_path.is_some() { "Audio" } else { "MIDI" };
     ClipSnapshot {
         name: c.name.clone(),
         color: Color32::from_rgb(c.color[0], c.color[1], c.color[2]),
@@ -58,6 +60,8 @@ fn snapshot_clip(c: &Clip) -> ClipSnapshot {
             c.loop_bars.max(1) as u32 * lanzadera_core::TICKS_PER_BAR as u32, 64),
         follow_icon: follow_icon(&c.follow_action),
         muted: c.muted,
+        kind_label,
+        is_groove,
     }
 }
 

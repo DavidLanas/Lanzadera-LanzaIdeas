@@ -3066,6 +3066,28 @@ impl SessionView {
                     if widgets::knob_compact(ui, &mut groove_vol, 0.0, 1.0, 1.0, "GROOVE") {
                         cmds.push(ControlCmd::SetGrooveMasterVol { value: groove_vol });
                     }
+                    // REC master estéreo (improvisación Clip Launch)
+                    let master_rec = shared.master_rec_active.load(std::sync::atomic::Ordering::Relaxed);
+                    let rec_col = if master_rec { egui::Color32::from_rgb(220, 60, 60) } else { T.panel_raised };
+                    let rec_btn = ui.add(egui::Button::new(egui::RichText::new("● REC").size(9.0).color(if master_rec { egui::Color32::WHITE } else { T.text_dim })).fill(rec_col).min_size(egui::vec2(44.0, 18.0)));
+                    if rec_btn.on_hover_text("Grabar mezcla estéreo (WAV) de la improvisación").clicked() {
+                        if master_rec {
+                            shared.master_rec_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                            self.msg = format!("Grabación guardada: {}", self.master_rec_path);
+                        } else {
+                            let path = self.master_rec_target();
+                            if let Ok(mut p) = shared.master_rec_path.lock() { *p = path.clone(); }
+                            shared.master_rec_start.store(true, std::sync::atomic::Ordering::Relaxed);
+                            self.master_rec_started_at = self.now;
+                            self.master_rec_path = path.clone();
+                            self.msg = format!("Grabando WAV: {}", path);
+                        }
+                    }
+                    if master_rec {
+                        let secs = (self.now - self.master_rec_started_at).max(0.0);
+                        ui.label(egui::RichText::new(format!("{:02}:{:02}", (secs as u64)/60, (secs as u64)%60)).size(9.0).color(T.clip_rec));
+                        ui.label(egui::RichText::new(self.master_rec_path.rsplit('/').next().unwrap_or(&self.master_rec_path)).size(9.0).color(T.text_dim)).on_hover_text(format!("Ruta WAV: {}", self.master_rec_path));
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
@@ -3513,6 +3535,15 @@ impl SessionView {
             self.paste_clip(shared);
         }
         if let Some((t, s)) = actions.open_piano_roll {
+            let t = map_t(t);
+            self.roll.open_for(t, s);
+            shared.apply_control(ControlCmd::SelectClip {
+                track: t as u8,
+                scene: s as u8,
+            });
+            self.inspector_focus = InspectorFocus::Clip;
+        }
+        if let Some((t, s)) = actions.open_groove_editor {
             let t = map_t(t);
             self.roll.open_for(t, s);
             shared.apply_control(ControlCmd::SelectClip {

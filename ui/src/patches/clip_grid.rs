@@ -26,6 +26,7 @@ pub struct ClipGridActions {
     pub cut_clip: Option<(usize, usize)>,
     pub paste_clip: Option<(usize, usize)>,
     pub open_piano_roll: Option<(usize, usize)>,
+    pub open_groove_editor: Option<(usize, usize)>,
     pub open_audio_modal: Option<(usize, usize)>,
     pub load_file: Option<(usize, usize, String)>,
     pub select_track: Option<usize>,
@@ -491,6 +492,16 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
             FontId::proportional(theme::FONT_BASE),
             paint(name_col),
         );
+        // Leyenda tipo de clip (Audio/MIDI) entre nombre y compases/quant
+        if matches!(x.kind_label, "Audio" | "MIDI") {
+            ui.painter().text(
+                rect.center_top() + Vec2::new(0.0, 5.0),
+                Align2::CENTER_TOP,
+                x.kind_label,
+                FontId::proportional(9.0),
+                paint(theme::BADGE_TEXT),
+            );
+        }
         if x.muted {
             ui.painter().text(
                 rect.right_top() + Vec2::new(-28.0, 4.0),
@@ -501,7 +512,31 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
             );
         }
 
-        if !x.peaks.is_empty() {
+        if x.is_groove {
+            // Icono 4x4 pads para clips Groove
+            let area = Rect::from_min_max(
+                Pos2::new(rect.left() + 26.0, rect.top() + 18.0),
+                Pos2::new(rect.right() - 6.0, rect.bottom() - 12.0),
+            );
+            let pad = 2.0;
+            let cols = 4.0; let rows = 4.0;
+            let cell_w = ((area.width() - pad * (cols - 1.0)) / cols).max(4.0);
+            let cell_h = ((area.height() - pad * (rows - 1.0)) / rows).max(4.0);
+            let grid_w = cell_w * cols + pad * (cols - 1.0);
+            let grid_h = cell_h * rows + pad * (rows - 1.0);
+            let ox = area.left() + (area.width() - grid_w) * 0.5;
+            let oy = area.top() + (area.height() - grid_h) * 0.5;
+            for r in 0..4 {
+                for c in 0..4 {
+                    let x0 = ox + c as f32 * (cell_w + pad);
+                    let y0 = oy + r as f32 * (cell_h + pad);
+                    let cell = Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(cell_w, cell_h));
+                    let on = (r + c) % 2 == 0;
+                    let col = if on { x.color.gamma_multiply(0.85) } else { Color32::from_rgb(55, 58, 66) };
+                    ui.painter().rect_filled(cell, 2.0, paint(col));
+                }
+            }
+        } else if !x.peaks.is_empty() {
             let wv_l = rect.left() + 24.0;
             let wv_t = rect.top() + 18.0;
             let wv_r = (rect.right() - 4.0).max(wv_l + 10.0);
@@ -611,7 +646,13 @@ fn clip_cell(ui: &mut Ui, t: &TrackSnapshot, c: Option<&ClipSnapshot>, ti: usize
     }
 
     resp.context_menu(|ui| {
-        if has_clip && ui.button("Piano Roll").clicked() { a.open_piano_roll = Some((ti, si)); ui.close_menu(); }
+        if has_clip {
+            if c.as_ref().map(|x| x.is_groove).unwrap_or(false) {
+                if ui.button("Editor Groove").clicked() { a.open_groove_editor = Some((ti, si)); ui.close_menu(); }
+            } else {
+                if ui.button("Piano Roll").clicked() { a.open_piano_roll = Some((ti, si)); ui.close_menu(); }
+            }
+        }
         if !has_clip && ui.button("+ Crear clip").clicked() { a.create_clip = Some((ti, si)); ui.close_menu(); }
         if ui.button("📂 Cargar audio/MIDI…").clicked() { a.open_audio_modal = Some((ti, si)); ui.close_menu(); }
         ui.separator();
