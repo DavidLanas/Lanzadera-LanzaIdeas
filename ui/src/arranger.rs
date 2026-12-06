@@ -826,10 +826,203 @@ fn render_dock(
                         });
                         ui.horizontal(|ui| {
                             let mut pp = clip.preserve_pitch;
-                            if ui.checkbox(&mut pp, "Preservar tono").on_hover_text("Base: marcado para stretch con preserve-pitch (algoritmo HQ pendiente)").changed() {
+                            if ui
+                                .checkbox(&mut pp, "Preservar tono")
+                                .on_hover_text("Preserve-pitch (WSOLA)")
+                                .changed()
+                            {
                                 let id = clip.id;
+                                shared
+                                    .history_push_req
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                                shared.edit(move |st| {
+                                    if let Some(c) =
+                                        st.arrangement.clips.iter_mut().find(|c| c.id == id)
+                                    {
+                                        c.preserve_pitch = pp;
+                                    }
+                                });
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.small_button("Normalizar").on_hover_text("Normaliza pico del audio a ~-1 dBFS (ajusta gain, no destructivo)").clicked() {
+                                if let Some(src) = snap.arrangement.source(clip.source_id) {
+                                    if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, .. } = &src.kind {
+                                        if let Ok(mut r) = hound::WavReader::open(path) {
+                                            let mut peak = 0.0f32;
+                                            match r.spec().sample_format {
+                                                hound::SampleFormat::Float => { for s in r.samples::<f32>().flatten() { peak = peak.max(s.abs()); } }
+                                                hound::SampleFormat::Int => {
+                                                    let bits = r.spec().bits_per_sample.max(1) as f32;
+                                                    let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
+                                                    for s in r.samples::<i32>().flatten() { peak = peak.max((s as f32 / denom).abs()); }
+                                                }
+                                            }
+                                            if peak > 0.00001 {
+                                                let target = 0.8912509f32;
+                                                let new_gain = (20.0 * (target/peak).log10()).clamp(-60.0, 24.0);
+                                                let id = clip.id;
+                                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==id){ c.gain_db = new_gain; } });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if ui.small_button("Consolidar").on_hover_text("Renderiza clip de audio a WAV nuevo (aplica gain/fades/reverse/rate básico)").clicked() {
+                                if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
+                                    if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
+                                        if let Ok(mut r) = hound::WavReader::open(&path) {
+                                            let ch = (channels).max(1) as usize;
+                                            let samples: Vec<f32> = match r.spec().sample_format {
+                                                hound::SampleFormat::Float => r.samples::<f32>().flatten().collect(),
+                                                hound::SampleFormat::Int => {
+                                                    let bits = r.spec().bits_per_sample.max(1) as f32;
+                                                    let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
+                                                    r.samples::<i32>().flatten().map(|s| s as f32 / denom).collect()
+                                                }
+                                            };
+                                            let sr = (sample_rate).max(1) as f64;
+                                            let bpm = snap.tempo;
+                                            let frames_per_tick = sr / ((bpm/60.0) * lanzadera_core::PPQ as f64);
+                                            let start_f = ((clip.content_offset_tick as f64) * frames_per_tick) as usize;
+                                            let len_f = ((clip.length_tick as f64) * frames_per_tick).max(1.0) as usize;
+                                            let mut out: Vec<f32> = Vec::with_capacity(len_f*ch);
+                                            let gain = 10f32.powf(clip.gain_db/20.0);
+                                            for i in 0..len_f {
+                                                let mut src_i = start_f + ((i as f64) * clip.playback_rate as f64) as usize;
+                                                if clip.reverse { let end = start_f + ((len_f as f64 * clip.playback_rate as f64) as usize); src_i = end.saturating_sub(1+((i as f64)*clip.playback_rate as f64) as usize); }
+                                                let mut fade = 1.0f32;
+                                                let local = i as f64;
+                                                let fin = (clip.fade_in.length_tick as f64)*frames_per_tick;
+                                                let fout = (clip.fade_out.length_tick as f64)*frames_per_tick;
+                                                let rem = (len_f.saturating_sub(i)) as f64;
+                                                if fin>0.0 && local<fin { fade *= (local/fin) as f32; }
+                                                if fout>0.0 && rem<fout { fade *= (rem/fout) as f32; }
+                                                for cch in 0..ch {
+                                                    let idx = src_i*ch + cch;
+                                                    let v = samples.get(idx).copied().unwrap_or(0.0) * gain * fade;
+                                                    out.push(v.clamp(-1.0,1.0));
+                                                }
+                                            }
+                                            let out_dir = std::path::PathBuf::from("/tmp/lanzadera_consolidated");
+                                            let _ = std::fs::create_dir_all(&out_dir);
+                                            let out_path = out_dir.join(format!("clip_{}_{}.wav", clip.id, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+                                            let spec = hound::WavSpec { channels: ch as u16, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+                                            if let Ok(mut w) = hound::WavWriter::create(&out_path, spec) {
+                                                for s in &out { let _ = w.write_sample(*s); }
+                                                let _ = w.finalize();
+                                                let new_path = out_path.to_string_lossy().to_string();
+                                                let frames_out = (out.len()/ch) as u64;
+                                                let id = clip.id;
+                                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                shared.edit(move |st| {
+                                                    let src_id = st.arrangement.alloc_id();
+                                                    st.arrangement.sources.push(lanzadera_core::arrangement::ClipSource {
+                                                        id: src_id,
+                                                        kind: lanzadera_core::arrangement::ClipSourceKind::Audio { path: new_path, sample_rate, channels, frames: frames_out },
+                                                        automation: vec![],
+                                                    });
+                                                    if let Some(c) = st.arrangement.clips.iter_mut().find(|c| c.id==id) {
+                                                        c.source_id = src_id; c.content_offset_tick = 0; c.gain_db = 0.0; c.reverse = false;
+                                                        c.fade_in.length_tick = 0; c.fade_out.length_tick = 0; c.playback_rate = 1.0;
+                                                        c.name = format!("Cons {}", c.name);
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if ui.small_button("Crossfade").on_hover_text("Crea crossfade entre clips seleccionados/adyacentes (ajusta fade out/in)").clicked() {
+                                let sel_ids = view.arranger_selected.clone();
                                 shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==id){ c.preserve_pitch = pp; } });
+                                shared.edit(move |st| {
+                                    let mut clips: Vec<lanzadera_core::ArrangeClip> = if sel_ids.len() >= 2 {
+                                        sel_ids.iter().filter_map(|id| st.arrangement.clips.iter().find(|c| c.id==*id).cloned()).collect()
+                                    } else if let Some(id) = sel_ids.first() {
+                                        let Some(c) = st.arrangement.clips.iter().find(|c| c.id==*id).cloned() else { return; };
+                                        let mut same: Vec<_> = st.arrangement.clips.iter().filter(|x| x.track_id==c.track_id).cloned().collect();
+                                        same.sort_by_key(|x| x.start_tick);
+                                        if let Some(pos) = same.iter().position(|x| x.id==c.id) {
+                                            let mut v = vec![same[pos].clone()];
+                                            if let Some(n) = same.get(pos+1) { v.push(n.clone()); }
+                                            v
+                                        } else { vec![c] }
+                                    } else { return; };
+                                    clips.sort_by_key(|c| (c.track_id, c.start_tick));
+                                    for w in clips.windows(2) {
+                                        let a = w[0].clone(); let b = w[1].clone();
+                                        if a.track_id != b.track_id { continue; }
+                                        let a_end = a.start_tick + a.length_tick;
+                                        if b.start_tick <= a_end {
+                                            let overlap = a_end.saturating_sub(b.start_tick).max(lanzadera_core::PPQ as u64 / 8);
+                                            let overlap = overlap.min(a.length_tick/2).min(b.length_tick/2).max(1);
+                                            if let Some(ca) = st.arrangement.clips.iter_mut().find(|c| c.id==a.id) { ca.fade_out.length_tick = overlap; }
+                                            if let Some(cb) = st.arrangement.clips.iter_mut().find(|c| c.id==b.id) { cb.fade_in.length_tick = overlap; }
+                                        } else {
+                                            // adyacentes: crossfade corto
+                                            let gap = b.start_tick - a_end;
+                                            let cf = ((lanzadera_core::PPQ as u64 / 8).saturating_sub(gap)).max(lanzadera_core::PPQ as u64 / 16);
+                                            let cf = cf.min(a.length_tick/2).min(b.length_tick/2).max(1);
+                                            if let Some(ca) = st.arrangement.clips.iter_mut().find(|c| c.id==a.id) { ca.fade_out.length_tick = cf; }
+                                            if let Some(cb) = st.arrangement.clips.iter_mut().find(|c| c.id==b.id) { cb.fade_in.length_tick = cf; }
+                                        }
+                                    }
+                                });
+                            }
+                            if ui.small_button("Cortar transitorios").on_hover_text("Detecta transitorios y divide el clip de audio").clicked() {
+                                if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
+                                    if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
+                                        if let Ok(mut r) = hound::WavReader::open(&path) {
+                                            let ch = (channels).max(1) as usize;
+                                            let samples: Vec<f32> = match r.spec().sample_format {
+                                                hound::SampleFormat::Float => r.samples::<f32>().flatten().collect(),
+                                                hound::SampleFormat::Int => {
+                                                    let bits = r.spec().bits_per_sample.max(1) as f32;
+                                                    let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
+                                                    r.samples::<i32>().flatten().map(|s| s as f32 / denom).collect()
+                                                }
+                                            };
+                                            let sr = (sample_rate).max(1) as f64;
+                                            let bpm = snap.tempo;
+                                            let frames_per_tick = sr / ((bpm/60.0) * lanzadera_core::PPQ as f64);
+                                            let start_f = ((clip.content_offset_tick as f64) * frames_per_tick) as usize;
+                                            let len_f = ((clip.length_tick as f64) * frames_per_tick).max(1.0) as usize;
+                                            let win = ((sr * 0.01) as usize).max(64);
+                                            let mut prev = 0.0f32;
+                                            let mut cuts: Vec<u64> = Vec::new();
+                                            let mut i = 0usize;
+                                            while i + win < len_f {
+                                                let mut e = 0.0f32;
+                                                for j in 0..win { let idx=(start_f+i+j)*ch; let v=samples.get(idx).copied().unwrap_or(0.0); e += v*v; }
+                                                e /= win as f32;
+                                                let flux = (e - prev).max(0.0);
+                                                if flux > 0.01 && e > 0.0005 {
+                                                    let tick = ((i as f64) / frames_per_tick) as u64;
+                                                    if cuts.last().copied().unwrap_or(0) + (lanzadera_core::PPQ as u64 / 4) < tick { cuts.push(tick); }
+                                                }
+                                                prev = e; i += win;
+                                            }
+                                            if !cuts.is_empty() {
+                                                let id = clip.id;
+                                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                shared.edit(move |st| {
+                                                    let Some(orig) = st.arrangement.clips.iter().find(|c| c.id==id).cloned() else { return; };
+                                                    st.arrangement.clips.retain(|c| c.id!=id);
+                                                    let mut points = vec![0u64]; points.extend(cuts.into_iter().filter(|t| *t>0 && *t < orig.length_tick)); points.push(orig.length_tick); points.sort(); points.dedup();
+                                                    for w in points.windows(2) {
+                                                        let s0=w[0]; let e0=w[1]; if e0<=s0 { continue; }
+                                                        let mut seg = orig.clone(); seg.id = st.arrangement.alloc_id();
+                                                        seg.start_tick = orig.start_tick + s0; seg.length_tick = e0-s0;
+                                                        seg.content_offset_tick = orig.content_offset_tick + s0;
+                                                        st.arrangement.add_clip(seg);
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         });
                         ui.horizontal(|ui| {
