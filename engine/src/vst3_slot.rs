@@ -559,6 +559,18 @@ pub fn process(
     in_l: &[f32],
     in_r: &[f32],
 ) -> bool {
+    process_with_sidechain(slot, events, frames, in_l, in_r, &[], &[])
+}
+
+pub fn process_with_sidechain(
+    slot: &mut Vst3Slot,
+    events: &[PluginEv],
+    frames: usize,
+    in_l: &[f32],
+    in_r: &[f32],
+    sc_l: &[f32],
+    sc_r: &[f32],
+) -> bool {
     let Some(mut plugin) = lock_for_audio(&slot.plugin) else {
         for e in events {
             if slot.pending.len() < slot.pending.capacity() {
@@ -599,20 +611,41 @@ pub fn process(
     // sonido saturado/comprimido "como con poco buffer" y posible corrupción.
     slot.buffers.block_size = n;
 
-    // Alimentar buses de entrada activos (efectos). Mono -> estéreo si hace falta.
-    if !in_l.is_empty() || !in_r.is_empty() {
-        for bus in slot.buffers.inputs.iter_mut() {
+    // Alimentar buses de entrada activos (efectos). Bus 0 = main, bus 1 = sidechain (si hay).
+    if !in_l.is_empty() || !in_r.is_empty() || !sc_l.is_empty() {
+        for (bi, bus) in slot.buffers.inputs.iter_mut().enumerate() {
             if !bus.active {
                 continue;
             }
+            let use_sc = bi == 1 && (!sc_l.is_empty() || !sc_r.is_empty());
             for (ci, ch) in bus.channels.iter_mut().enumerate() {
-                let src = if ci == 1 && !in_r.is_empty() {
-                    in_r
+                let src = if use_sc {
+                    if ci == 1 && !sc_r.is_empty() {
+                        sc_r
+                    } else {
+                        sc_l
+                    }
+                } else if bi == 0 {
+                    if ci == 1 && !in_r.is_empty() {
+                        in_r
+                    } else {
+                        in_l
+                    }
                 } else {
-                    in_l
+                    // otros buses auxiliares: silencio por defecto
+                    &[]
                 };
-                let m = ch.len().min(src.len());
-                ch[..m].copy_from_slice(&src[..m]);
+                if src.is_empty() {
+                    for s in ch.iter_mut() {
+                        *s = 0.0;
+                    }
+                } else {
+                    let m = ch.len().min(src.len());
+                    ch[..m].copy_from_slice(&src[..m]);
+                    for s in ch[m..].iter_mut() {
+                        *s = 0.0;
+                    }
+                }
             }
         }
     }

@@ -780,13 +780,32 @@ impl Renderer {
             match &mut self.fx_chains[t][ci] {
                 #[cfg(feature = "vst3")]
                 FxInst::Vst3 { slot, .. } => {
-                    if !vst3_slot::process(
-                        slot,
-                        &[],
-                        frames,
-                        &self.bufs[t][0][..frames],
-                        &self.bufs[t][1][..frames],
-                    ) {
+                    let sc_src = self.sc_source[t] as usize;
+                    let use_sc = ci == 0 && sc_src < MAX_TRACKS && sc_src != t;
+                    let ok = if use_sc {
+                        // copiar SC a scratch para evitar aliasing con bufs[t]
+                        let [sl, sr] = &mut *self.sc_in;
+                        sl[..frames].copy_from_slice(&self.bufs[sc_src][0][..frames]);
+                        sr[..frames].copy_from_slice(&self.bufs[sc_src][1][..frames]);
+                        vst3_slot::process_with_sidechain(
+                            slot,
+                            &[],
+                            frames,
+                            &self.bufs[t][0][..frames],
+                            &self.bufs[t][1][..frames],
+                            &sl[..frames],
+                            &sr[..frames],
+                        )
+                    } else {
+                        vst3_slot::process(
+                            slot,
+                            &[],
+                            frames,
+                            &self.bufs[t][0][..frames],
+                            &self.bufs[t][1][..frames],
+                        )
+                    };
+                    if !ok {
                         continue;
                     }
                     if slot.buffers.outputs.is_empty() {
