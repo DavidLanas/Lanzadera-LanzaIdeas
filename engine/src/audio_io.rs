@@ -595,6 +595,7 @@ struct Renderer {
     sc_in: Box<[[f32; MAX_BLOCK]; 2]>,
     sc_error: [bool; MAX_TRACKS],
     sc_supported: [bool; MAX_TRACKS],
+    wsola: [crate::time_stretch::Wsola; MAX_TRACKS],
     was_playing: bool,
     /// Notas en vivo pendientes de cerrar (grabación).
     rec_pending: [Option<RecPendingNote>; 32],
@@ -1996,9 +1997,7 @@ impl Renderer {
                                 let p = info.start_frame as f64 + info.phase_frames;
                                 let gain = info.gain * info.fade;
                                 if info.preserve_pitch && !info.reverse {
-                                    let (sl, sr) = crate::time_stretch::read_preserve_pitch(
-                                        &sd.data, ch, df, p, 1024,
-                                    );
+                                    let (sl, sr) = self.wsola[t].next(&sd.data, ch, df, p, 1.0);
                                     l += sl * gain;
                                     r += sr * gain;
                                 } else {
@@ -2084,9 +2083,8 @@ impl Renderer {
                             let eff = (loop_frames * rate).min((df - start_f) as f64).max(1.0);
                             let p = start_f as f64 + (src_frames % eff);
                             if a.preserve_pitch && (rate - 1.0).abs() > 0.01 {
-                                let (sl, sr) = crate::time_stretch::read_preserve_pitch(
-                                    &sd.data, ch, df, p, 1024,
-                                );
+                                let data = &self.voices[t].audio.as_ref().unwrap().data;
+                                let (sl, sr) = self.wsola[t].next(data, ch, df, p, rate);
                                 l += sl;
                                 r += sr;
                             } else {
@@ -3536,6 +3534,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         sc_in: Box::new([[0.0; MAX_BLOCK]; 2]),
         sc_error: [false; MAX_TRACKS],
         sc_supported,
+        wsola: core::array::from_fn(|_| crate::time_stretch::Wsola::new()),
         was_playing: false,
         rec_pending: [None; 32],
         sustain_down: [false; MAX_TRACKS],
