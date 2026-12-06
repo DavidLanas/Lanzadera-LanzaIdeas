@@ -32,6 +32,7 @@ pub mod rt;
 pub mod shared;
 pub mod state_ctl;
 pub mod synth;
+pub mod time_stretch;
 #[cfg(feature = "clap")]
 pub mod xwin;
 

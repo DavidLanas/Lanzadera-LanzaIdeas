@@ -1994,27 +1994,35 @@ impl Renderer {
                             if df > 0 {
                                 let loop_len = info.loop_frames.max(1.0).min(df as f64).max(1.0);
                                 let p = info.start_frame as f64 + info.phase_frames;
-                                let i0 = (p as usize).min(df - 1);
-                                let i1 = if info.reverse {
-                                    i0.saturating_sub(1)
-                                } else {
-                                    (i0 + 1) % df
-                                };
-                                let fr = (p - i0 as f64) as f32;
                                 let gain = info.gain * info.fade;
-                                if ch == 1 {
-                                    let a = sd.data[i0];
-                                    let b = sd.data[i1];
-                                    let smp = a + (b - a) * fr;
-                                    l += smp * gain;
-                                    r += smp * gain;
+                                if info.preserve_pitch && !info.reverse {
+                                    let (sl, sr) = crate::time_stretch::read_preserve_pitch(
+                                        &sd.data, ch, df, p, 1024,
+                                    );
+                                    l += sl * gain;
+                                    r += sr * gain;
                                 } else {
-                                    let a = sd.data[i0 * ch];
-                                    let b = sd.data[i1 * ch];
-                                    let c = sd.data[i0 * ch + 1];
-                                    let d = sd.data[i1 * ch + 1];
-                                    l += (a + (b - a) * fr) * gain;
-                                    r += (c + (d - c) * fr) * gain;
+                                    let i0 = (p as usize).min(df - 1);
+                                    let i1 = if info.reverse {
+                                        i0.saturating_sub(1)
+                                    } else {
+                                        (i0 + 1) % df
+                                    };
+                                    let fr = (p - i0 as f64) as f32;
+                                    if ch == 1 {
+                                        let a = sd.data[i0];
+                                        let b = sd.data[i1];
+                                        let smp = a + (b - a) * fr;
+                                        l += smp * gain;
+                                        r += smp * gain;
+                                    } else {
+                                        let a = sd.data[i0 * ch];
+                                        let b = sd.data[i1 * ch];
+                                        let c = sd.data[i0 * ch + 1];
+                                        let d = sd.data[i1 * ch + 1];
+                                        l += (a + (b - a) * fr) * gain;
+                                        r += (c + (d - c) * fr) * gain;
+                                    }
                                 }
                             }
                         }
@@ -2075,17 +2083,26 @@ impl Renderer {
                                 * (sd.sample_rate as f64 / self.sample_rate.max(1) as f64);
                             let eff = (loop_frames * rate).min((df - start_f) as f64).max(1.0);
                             let p = start_f as f64 + (src_frames % eff);
-                            let i0 = (p as usize).min(df - 1);
-                            let i1 = (i0 + 1) % df;
-                            let fr = (p - i0 as f64) as f32;
-                            if ch == 1 {
-                                let s = sd.data[i0] + (sd.data[i1] - sd.data[i0]) * fr;
-                                l += s;
-                                r += s;
+                            if a.preserve_pitch && (rate - 1.0).abs() > 0.01 {
+                                let (sl, sr) = crate::time_stretch::read_preserve_pitch(
+                                    &sd.data, ch, df, p, 1024,
+                                );
+                                l += sl;
+                                r += sr;
                             } else {
-                                l += sd.data[i0 * ch] + (sd.data[i1 * ch] - sd.data[i0 * ch]) * fr;
-                                r += sd.data[i0 * ch + 1]
-                                    + (sd.data[i1 * ch + 1] - sd.data[i0 * ch + 1]) * fr;
+                                let i0 = (p as usize).min(df - 1);
+                                let i1 = (i0 + 1) % df;
+                                let fr = (p - i0 as f64) as f32;
+                                if ch == 1 {
+                                    let s = sd.data[i0] + (sd.data[i1] - sd.data[i0]) * fr;
+                                    l += s;
+                                    r += s;
+                                } else {
+                                    l += sd.data[i0 * ch]
+                                        + (sd.data[i1 * ch] - sd.data[i0 * ch]) * fr;
+                                    r += sd.data[i0 * ch + 1]
+                                        + (sd.data[i1 * ch + 1] - sd.data[i0 * ch + 1]) * fr;
+                                }
                             }
                         }
                     }

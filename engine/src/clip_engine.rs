@@ -58,6 +58,7 @@ pub struct ActiveClip {
     /// hasta el tick siguiente, así la primera pasada dispara el tick 0.
     just_started: bool,
     pub playback_rate: f32,
+    pub preserve_pitch: bool,
     pub warp_count: u8,
     pub warp_markers: [lanzadera_core::arrangement::WarpMarker; 4],
 }
@@ -643,6 +644,7 @@ impl ClipEngine {
             loop_start_sec: meta.loop_start_sec,
             just_started: true,
             playback_rate: meta.playback_rate,
+            preserve_pitch: meta.preserve_pitch,
             warp_count: meta.warp_count,
             warp_markers: meta.warp_markers,
         });

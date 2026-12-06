@@ -51,6 +51,7 @@ pub struct RtClip {
     pub fade_in_tick: u64,
     pub fade_out_tick: u64,
     pub playback_rate: f32,
+    pub preserve_pitch: bool,
     pub warp_markers: Vec<lanzadera_core::arrangement::WarpMarker>,
 }
 
@@ -161,6 +162,7 @@ impl ArrangementRt {
                 fade_in_tick: c.fade_in.length_tick,
                 fade_out_tick: c.fade_out.length_tick,
                 playback_rate: c.playback_rate,
+                preserve_pitch: c.preserve_pitch,
                 warp_markers: c.warp_markers.clone(),
             });
         }
@@ -195,6 +197,7 @@ pub struct ArrangeAudioInfo {
     pub start_frame: usize,
     pub gain: f32,
     pub reverse: bool,
+    pub preserve_pitch: bool,
     pub sample_rate: u32,
     pub channels: u8,
     pub total_frames: u64,
@@ -316,6 +319,7 @@ impl ArrangeEngine {
                 start_frame,
                 gain: 10f32.powf(c.gain_db / 20.0),
                 reverse: c.reverse,
+                preserve_pitch: c.preserve_pitch,
                 sample_rate: sample_rate.max(1),
                 channels: channels.max(1),
                 total_frames,
@@ -843,6 +847,7 @@ mod automation_tests {
                 fade_in_tick: 0,
                 fade_out_tick: 0,
                 playback_rate: 1.0,
+                preserve_pitch: true,
                 warp_markers: Vec::new(),
             }],
             loop_region: None,
