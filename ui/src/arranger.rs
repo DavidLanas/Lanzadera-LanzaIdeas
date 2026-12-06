@@ -1897,6 +1897,7 @@ fn render_timeline(
                     paint_cursor(&painter, snap, rect, zoom);
                     paint_drag_preview(ui, &painter, snap, &layout, rect, view, zoom);
                     paint_band(&painter, view);
+                    interact_warp_markers(ui, shared, &snap, &layout, rect, zoom);
                     interact_canvas(ui, shared, view, &snap, &layout, rect, &resp, zoom);
                     // Vista previa de herramienta (cuchilla/selección de tiempo)
                     match snap.arrangement.view.tool {
@@ -2092,6 +2093,76 @@ fn paint_track_bg(
             ],
             Stroke::new(1.0, track_col.gamma_multiply(0.18)),
         );
+    }
+}
+
+fn interact_warp_markers(
+    ui: &mut egui::Ui,
+    shared: &SessionShared,
+    snap: &ArrangerSnap,
+    layout: &TrackLayout,
+    rect: Rect,
+    zoom: f32,
+) {
+    let Some(sel_id) = snap.arrangement.view.selected_clip else {
+        return;
+    };
+    let Some(c) = snap.arrangement.clip(sel_id).cloned() else {
+        return;
+    };
+    if c.warp_markers.is_empty() {
+        return;
+    }
+    let Some(track_idx) = snap.tracks.iter().position(|tr| tr.id == c.track_id) else {
+        return;
+    };
+    let top = rect.top() + layout.tops.get(track_idx).copied().unwrap_or(0.0);
+    let h = main_track_h(snap, &snap.tracks[track_idx]);
+    let x0 = rect.left() + (c.start_tick as f32) * zoom;
+    let w = (c.length_tick as f32 * zoom).max(2.0);
+    let r = egui::Rect::from_min_max(pos2(x0, top + 3.0), pos2(x0 + w, top + h - 3.0));
+    let pointer = ui
+        .ctx()
+        .pointer_interact_pos()
+        .or_else(|| ui.ctx().pointer_hover_pos());
+    let down = ui.input(|i| i.pointer.primary_down());
+    let pressed = ui.input(|i| i.pointer.primary_pressed());
+    let released = ui.input(|i| i.pointer.primary_released());
+    let drag_id = egui::Id::new(("warp_drag", sel_id));
+    let mut active: Option<usize> = ui.ctx().data(|d| d.get_temp(drag_id));
+    if pressed {
+        if let Some(pos) = pointer {
+            for (i, wm) in c.warp_markers.iter().enumerate() {
+                let x = r.left() + (wm.local_tick as f32 * zoom);
+                if (pos.x - x).abs() <= 6.0 && pos.y >= r.top() && pos.y <= r.bottom() {
+                    active = Some(i);
+                    ui.ctx().data_mut(|d| d.insert_temp(drag_id, i));
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(i) = active {
+        if down {
+            if let Some(pos) = pointer {
+                let lt = (((pos.x - r.left()) / zoom).max(0.0) as u64).min(c.length_tick);
+                let id = c.id;
+                shared
+                    .history_push_req
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                shared.edit(move |st| {
+                    if let Some(cc) = st.arrangement.clips.iter_mut().find(|x| x.id == id) {
+                        if let Some(m) = cc.warp_markers.get_mut(i) {
+                            m.local_tick = lt;
+                        }
+                        cc.warp_markers.sort_by_key(|m| m.local_tick);
+                    }
+                });
+            }
+        }
+        if released {
+            ui.ctx().data_mut(|d| d.remove::<usize>(drag_id));
+        }
     }
 }
 
