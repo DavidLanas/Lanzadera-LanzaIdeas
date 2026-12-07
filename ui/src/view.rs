@@ -3488,9 +3488,9 @@ impl SessionView {
         let show_io = self.mixer_show_io;
         let meter_scale = self.meter_scale;
         let base_w = match self.mixer_layout {
-            lanzadera_core::MixerLayout::Compact => 64.0,
-            lanzadera_core::MixerLayout::Compact2 => 68.0,
-            lanzadera_core::MixerLayout::CompactAlt => 64.0,
+            lanzadera_core::MixerLayout::Compact => 56.0,
+            lanzadera_core::MixerLayout::Compact2 => 60.0,
+            lanzadera_core::MixerLayout::CompactAlt => 56.0,
             lanzadera_core::MixerLayout::Wide => 96.0,
             lanzadera_core::MixerLayout::Wide2 => 92.0,
             lanzadera_core::MixerLayout::Wide3 => 100.0,
@@ -3498,9 +3498,9 @@ impl SessionView {
             lanzadera_core::MixerLayout::ExtraLarge => 124.0,
         };
         let master_w = match self.mixer_layout {
-            lanzadera_core::MixerLayout::Compact => 72.0,
-            lanzadera_core::MixerLayout::Compact2 => 76.0,
-            lanzadera_core::MixerLayout::CompactAlt => 72.0,
+            lanzadera_core::MixerLayout::Compact => 64.0,
+            lanzadera_core::MixerLayout::Compact2 => 68.0,
+            lanzadera_core::MixerLayout::CompactAlt => 64.0,
             lanzadera_core::MixerLayout::Wide => 108.0,
             lanzadera_core::MixerLayout::Wide2 => 104.0,
             lanzadera_core::MixerLayout::Wide3 => 112.0,
@@ -3618,22 +3618,23 @@ impl SessionView {
 
                 if let Some(t) = track {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        if ui.add(egui::Button::new(egui::RichText::new("M").size(11.0))
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let bw = if self.mixer_layout.is_compact() { 16.0 } else { 20.0 };
+                        if ui.add(egui::Button::new(egui::RichText::new("M").size(10.0))
                             .fill(if mute { Color32::from_rgb(240, 200,  70).gamma_multiply(0.85) } else { T.panel_raised })
-                            .min_size(vec2(20.0, 18.0))).clicked()
+                            .min_size(vec2(bw, 18.0))).clicked()
                         {
                             cmds.push(ControlCmd::ToggleMute { track: t as u8 });
                         }
                         if ui.add(egui::Button::new(egui::RichText::new("S").size(11.0))
                             .fill(if solo { Color32::from_rgb(240, 152,  72).gamma_multiply(0.85) } else { T.panel_raised })
-                            .min_size(vec2(20.0, 18.0))).clicked()
+                            .min_size(vec2(bw, 18.0))).clicked()
                         {
                             cmds.push(ControlCmd::ToggleSolo { track: t as u8 });
                         }
                         if ui.add(egui::Button::new(egui::RichText::new("R").size(11.0))
                             .fill(if arm { T.clip_rec.gamma_multiply(0.7) } else { T.panel_raised })
-                            .min_size(vec2(20.0, 18.0)))
+                            .min_size(vec2(bw, 18.0)))
                             .on_hover_text("Armar para grabar")
                             .clicked()
                         {
@@ -3646,7 +3647,7 @@ impl SessionView {
                     let mono = shared.state.lock().unwrap().tracks.get(t).map(|tr| tr.mono).unwrap_or(false);
                     if ui.add(egui::Button::new(egui::RichText::new("Mono").size(10.0))
                         .fill(if mono { T.accent.gamma_multiply(0.6) } else { T.panel_raised })
-                        .min_size(vec2(62.0, 16.0)))
+                        .min_size(vec2(if self.mixer_layout.is_compact(){46.0}else{62.0}, 16.0)))
                         .on_hover_text("Suma L+R en ambos lados: útil para una entrada mono grabada en un solo canal")
                         .clicked()
                     {
