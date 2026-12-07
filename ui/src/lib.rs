@@ -3,6 +3,7 @@
 //! lanzadera-ui — widgets egui del launcher (Fase 3A).
 pub mod arranger;
 pub mod eq_view;
+pub mod icons;
 pub mod piano_roll;
 pub mod theme;
 pub mod view;

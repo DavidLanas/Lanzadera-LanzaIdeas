@@ -279,6 +279,24 @@ impl SessionView {
             crate::theme::apply_mode(ctx, mode);
         }
         ui.add_space(8.0);
+        ui.label(egui::RichText::new("Densidad").strong());
+        let old_density = self.density;
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.density,
+                crate::theme::Density::Comfortable,
+                "Cómodo",
+            );
+            ui.selectable_value(
+                &mut self.density,
+                crate::theme::Density::Compact,
+                "Compacto",
+            );
+        });
+        if self.density != old_density {
+            crate::theme::apply_density(ctx, self.density);
+        }
+        ui.add_space(8.0);
         ui.label(egui::RichText::new("Tamaño de la interfaz").strong());
         let r = ui.add(
             egui::Slider::new(&mut self.ui_scale_edit, 0.75..=1.6)

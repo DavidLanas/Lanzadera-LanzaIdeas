@@ -41,6 +41,54 @@ pub const RADIUS: Radius = Radius {
     lg: 8.0,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Density {
+    Compact,
+    Comfortable,
+}
+
+#[derive(Clone, Copy)]
+pub struct TextSizes {
+    pub xs: f32,
+    pub sm: f32,
+    pub md: f32,
+    pub lg: f32,
+    pub mono: f32,
+}
+
+pub const TEXT: TextSizes = TextSizes {
+    xs: 10.0,
+    sm: 11.0,
+    md: 12.0,
+    lg: 14.0,
+    mono: 12.0,
+};
+
+impl Density {
+    pub fn spacing(self) -> Spacing {
+        match self {
+            Density::Compact => Spacing {
+                xs: 2.0,
+                sm: 4.0,
+                md: 8.0,
+                lg: 12.0,
+            },
+            Density::Comfortable => Spacing {
+                xs: 4.0,
+                sm: 8.0,
+                md: 12.0,
+                lg: 16.0,
+            },
+        }
+    }
+    pub fn button_padding(self) -> egui::Vec2 {
+        match self {
+            Density::Compact => egui::vec2(6.0, 2.0),
+            Density::Comfortable => egui::vec2(8.0, 4.0),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Theme {
     // Superficies semánticas
@@ -317,6 +365,14 @@ fn install_fonts(ctx: &egui::Context) {
                 "/usr/share/fonts/dejavu/DejaVuSans.ttf",
             ],
         ),
+        (
+            "dejavu_mono",
+            &[
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+                "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+            ],
+        ),
     ];
     let mut loaded_regular = false;
     let mut loaded_semibold = false;
@@ -366,6 +422,14 @@ fn install_fonts(ctx: &egui::Context) {
             .or_default()
             .insert(0, "inter_regular".to_owned());
     }
+    let has_dejavu_mono = fonts.font_data.contains_key("dejavu_mono");
+    if has_dejavu_mono {
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, "dejavu_mono".to_owned());
+    }
     if has_dejavu {
         // Al final: los emojis siguen usando las fuentes de egui y el resto de
         // signos caen en DejaVu en vez de convertirse en tofu.
@@ -384,8 +448,20 @@ pub fn semibold_font(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name("semibold".into()))
 }
 
+pub fn mono_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Monospace)
+}
+
 pub fn apply(ctx: &egui::Context) {
     apply_mode(ctx, ThemeMode::Dark);
+}
+
+pub fn apply_density(ctx: &egui::Context, density: Density) {
+    let mut style = (*ctx.style()).clone();
+    let sp = density.spacing();
+    style.spacing.item_spacing = egui::vec2(sp.sm, sp.xs);
+    style.spacing.button_padding = density.button_padding();
+    ctx.set_style(style);
 }
 
 pub fn apply_mode(ctx: &egui::Context, mode: ThemeMode) {

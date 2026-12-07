@@ -417,7 +417,6 @@ fn render_toolbar(
         for tool in [
             ArrangerTool::Pointer, ArrangerTool::Pencil, ArrangerTool::Blade, ArrangerTool::Eraser, ArrangerTool::Mute, ArrangerTool::TimeSelect,
         ] {
-            let label = tool_short_label(tool);
             let tip = match tool {
                 ArrangerTool::Pointer => "Herramienta Puntero: seleccionar/mover/redimensionar clips (Tab cicla herramientas)",
                 ArrangerTool::Pencil => "Herramienta Lápiz: crear clips MIDI",
@@ -426,11 +425,18 @@ fn render_toolbar(
                 ArrangerTool::Mute => "Herramienta Mute: silenciar/activar clip",
                 ArrangerTool::TimeSelect => "Herramienta Selección de tiempo: arrastrar para seleccionar rango/loop",
             };
+            let icon = match tool {
+                ArrangerTool::Pointer => crate::icons::Icon::Pointer,
+                ArrangerTool::Pencil => crate::icons::Icon::Pencil,
+                ArrangerTool::Blade => crate::icons::Icon::Scissors,
+                ArrangerTool::Eraser => crate::icons::Icon::Eraser,
+                ArrangerTool::Mute => crate::icons::Icon::Mute,
+                ArrangerTool::TimeSelect => crate::icons::Icon::TimeSelect,
+            };
             let selected = snap.arrangement.view.tool == tool;
-            let r = ui.add(egui::Button::new(egui::RichText::new(label).size(14.0).color(if selected { Color32::WHITE } else { T.text_dim })).fill(if selected { T.accent.gamma_multiply(0.35) } else { T.panel_raised }).min_size(vec2(28.0, 24.0)));
+            let r = crate::icons::icon_button(ui, icon, selected, tip);
             if r.clicked() { set_view(shared, move |v| v.tool = tool); }
             if r.hovered() { view.hover_hint = tip.into(); }
-            r.on_hover_text(tip);
         }
         ui.separator();
         let mut snap_sel = snap.arrangement.view.grid.snap;
