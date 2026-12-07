@@ -503,4 +503,185 @@ impl SessionView {
             _ => {}
         }
     }
+
+    pub(super) fn project_tick(&mut self, ctx: &egui::Context, shared: &SessionShared) {
+        self.now = ctx.input(|i| i.time);
+        let now = self.now;
+        self.ctx_cache = Some(ctx.clone());
+
+        // REC global: refleja el resultado que publica el callback de audio.
+        if let Ok(info) = shared.master_rec_info.lock() {
+            if !info.is_empty() && *info != self.master_rec_info_seen {
+                self.master_rec_info_seen = info.clone();
+                if !shared
+                    .master_rec_active
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    self.msg = info.clone();
+                }
+            }
+        }
+
+        // Guardado en dos tiempos: cuando el hilo principal ya capturó los plugins, se escribe.
+        if self.save_pending && !lanzadera_engine::state_ctl::capture_pending() {
+            self.save_pending = false;
+            let ok = self.project_save_now(shared);
+            // Nuevo / Abrir / Salir solo siguen si el guardado salió bien.
+            if let Some(a) = self.after_save.take() {
+                if ok {
+                    self.run_action(shared, a);
+                }
+            }
+        }
+        if self.autosave_pending && !lanzadera_engine::state_ctl::capture_pending() {
+            self.autosave_pending = false;
+            if self.recover_prompt.is_none() {
+                self.write_autosave(shared);
+            }
+        }
+        if self.save_pending || self.autosave_pending {
+            ctx.request_repaint();
+        }
+        // Un plugin CLAP avisó de que su estado cambió: el proyecto tiene cambios.
+        if lanzadera_engine::state_ctl::take_plugin_dirty()
+            && self.baseline_at.is_none()
+            && self.saved_fp.is_some()
+        {
+            self.force_dirty = true;
+            self.dirty = true;
+        }
+
+        if !self.startup_checked {
+            self.startup_checked = true;
+            let sc = lanzadera_core::config::get().ui_scale;
+            self.ui_scale_edit = sc;
+            if (sc - 1.0).abs() > 0.01 {
+                ctx.set_zoom_factor(sc);
+            }
+            if let Some((a, o)) = Self::autosave_paths() {
+                if a.exists() {
+                    self.recover_prompt = Some(
+                        std::fs::read_to_string(&o)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                    );
+                }
+            }
+            self.baseline_at = Some(now + 2.0);
+        }
+        if let Some(t) = self.baseline_at {
+            if now >= t {
+                self.saved_fp = Some(shared.project_fingerprint());
+                self.baseline_at = None;
+                self.history_last = Self::history_snapshot(shared);
+                self.history_fp = shared.edit_rev();
+            }
+        }
+        self.history_tick(shared);
+        if now - self.last_fp_check >= 1.0 {
+            self.last_fp_check = now;
+            if self.baseline_at.is_none() {
+                if let Some(b) = self.saved_fp {
+                    self.dirty = self.force_dirty || shared.project_fingerprint() != b;
+                }
+            }
+            // Autoguardado: nunca mientras se decide si recuperar el anterior.
+            if self.dirty
+                && self.recover_prompt.is_none()
+                && !self.autosave_pending
+                && now - self.last_autosave >= 60.0
+            {
+                self.last_autosave = now;
+                lanzadera_engine::state_ctl::request_capture();
+                self.autosave_pending = true;
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+
+        // Cierre de la ventana: si hay cambios, se pregunta antes.
+        if self.force_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if ctx.input(|i| i.viewport().close_requested()) && self.dirty {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.confirm.is_none() {
+                self.confirm = Some(PendingAction::Quit);
+            }
+        }
+    }
+
+    pub(super) fn poll_dialog(&mut self, shared: &SessionShared) {
+        let Some(rx) = &self.dialog_rx else { return };
+        match rx.try_recv() {
+            Ok((kind, Some(mut path))) => {
+                self.dialog_rx = None;
+                match kind {
+                    DialogKind::Open => {
+                        self.project_open(shared, path.to_string_lossy().into_owned())
+                    }
+                    DialogKind::Save => {
+                        if path.extension().is_none() {
+                            path.set_extension("lanzadera");
+                        }
+                        self.project_path = path.to_string_lossy().into_owned();
+                        self.project_save(shared);
+                    }
+                }
+            }
+            // Cancelado, o el sistema no tiene portal de diálogos: queda la opción «por ruta».
+            Ok((_, None)) => {
+                self.dialog_rx = None;
+                self.after_save = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.dialog_rx = None;
+                self.after_save = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    pub(super) fn spawn_folder_dialog(&mut self, fmt: BrowserMode) {
+        if self.folder_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.folder_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = rfd::FileDialog::new()
+                .set_title("Elige la carpeta de plugins")
+                .pick_folder();
+            let _ = tx.send((fmt, res));
+        });
+    }
+
+    pub(super) fn poll_folder_dialog(&mut self) {
+        let Some(rx) = &self.folder_rx else { return };
+        match rx.try_recv() {
+            Ok((fmt, Some(path))) => {
+                self.folder_rx = None;
+                let p = path.to_string_lossy().into_owned();
+                lanzadera_core::config::update(|c| {
+                    let list = if fmt == BrowserMode::Clap {
+                        &mut c.clap_paths
+                    } else {
+                        &mut c.vst3_paths
+                    };
+                    if !list.contains(&p) {
+                        list.push(p.clone());
+                    }
+                });
+                self.browser_list = None;
+                self.msg = format!("Carpeta de plugins añadida: {}", p);
+            }
+            Ok((_, None)) => {
+                self.folder_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.folder_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
 }
