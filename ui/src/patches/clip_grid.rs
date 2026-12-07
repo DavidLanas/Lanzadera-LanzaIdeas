@@ -301,7 +301,7 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
         Vec2::new(18.0, 18.0),
     );
     ui.painter()
-        .rect_filled(btn_rect, 3.0, Color32::from_rgb(52, 56, 66));
+        .rect_filled(btn_rect, 3.0, crate::theme::T.surface_3);
     ui.painter()
         .rect_stroke(btn_rect, 3.0, Stroke::new(1.0, theme::GRID_LINE));
     ui.painter().text(
@@ -421,17 +421,17 @@ fn track_header(
     let stop = solo.translate(Vec2::new(bw + 3.0, 0.0));
 
     for (r, label, active, col) in [
-        (arm, "●", t.armed, Color32::from_rgb(232, 92, 92)),
-        (mute, "M", t.muted, Color32::from_rgb(240, 200, 70)),
-        (solo, "S", t.soloed, Color32::from_rgb(240, 152, 72)),
+        (arm, "●", t.armed, crate::theme::T.state_rec),
+        (mute, "M", t.muted, crate::theme::T.state_trigger),
+        (solo, "S", t.soloed, crate::theme::T.state_stop),
     ] {
         let fill = if active {
             col
         } else {
-            Color32::from_rgb(52, 56, 66)
+            crate::theme::T.surface_3
         };
         let txt = if active && label == "M" {
-            Color32::from_rgb(30, 30, 30)
+            crate::theme::T.surface_0
         } else {
             theme::TEXT_COLOR
         };
@@ -445,7 +445,7 @@ fn track_header(
             txt,
         );
     }
-    p.rect_filled(stop, 3.0, Color32::from_rgb(52, 56, 66));
+    p.rect_filled(stop, 3.0, crate::theme::T.surface_3);
     p.rect_stroke(stop, 3.0, Stroke::new(1.0, theme::GRID_LINE));
     p.text(
         stop.center(),
@@ -503,7 +503,7 @@ fn groove_track_header(
 ) {
     let (outer, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let p = ui.painter();
-    let accent = Color32::from_rgb(240, 170, 60);
+    let accent = crate::theme::T.state_trigger;
     p.rect_filled(outer, 2.0, theme::TRACK_HEADER_BG);
     p.rect_filled(
         Rect::from_min_size(outer.min, Vec2::new(5.0, h)),
@@ -543,9 +543,9 @@ fn groove_track_header(
         arm,
         3.0,
         if armed {
-            Color32::from_rgb(232, 92, 92)
+            crate::theme::T.state_rec
         } else {
-            Color32::from_rgb(52, 56, 66)
+            crate::theme::T.surface_3
         },
     );
     p.rect_stroke(arm, 3.0, Stroke::new(1.0, theme::GRID_LINE));
@@ -584,7 +584,7 @@ fn groove_cell(
         ClipStateView::Triggered | ClipStateView::RecQueued => Color32::from_rgb(92, 68, 32),
         ClipStateView::Recording | ClipStateView::Overdubbing => Color32::from_rgb(102, 44, 38),
         _ if c.is_some() => Color32::from_rgb(58, 46, 28),
-        _ => Color32::from_rgb(24, 26, 31),
+        _ => crate::theme::T.surface_0,
     };
     ui.painter().rect_filled(rect, 4.0, theme::CLIP_BORDER);
     ui.painter().rect_filled(rect.shrink(1.0), 4.0, bg);
@@ -620,7 +620,7 @@ fn groove_cell(
                 let col = if on {
                     x.color.gamma_multiply(0.85)
                 } else {
-                    Color32::from_rgb(55, 58, 66)
+                    crate::theme::T.border
                 };
                 ui.painter().rect_filled(cell, 2.0, col);
             }
@@ -752,11 +752,11 @@ fn clip_cell(
     }
 
     let btn = Rect::from_min_size(rect.min + Vec2::new(4.0, 4.0), Vec2::new(18.0, 18.0));
-    const YELLOW: Color32 = Color32::from_rgb(240, 200, 70);
+    const YELLOW: Color32 = crate::theme::T.state_trigger;
     const YELLOW_DIM: Color32 = Color32::from_rgb(110, 90, 30);
-    const GREEN: Color32 = Color32::from_rgb(63, 212, 90);
-    const REC_RED: Color32 = Color32::from_rgb(232, 70, 70);
-    const IDLE: Color32 = Color32::from_rgb(141, 144, 152);
+    const GREEN: Color32 = crate::theme::T.state_play;
+    const REC_RED: Color32 = crate::theme::T.state_rec;
+    const IDLE: Color32 = crate::theme::T.text_secondary;
     let time = ui.input(|i| i.time) as f32;
     let blink_on = (time * 5.0).sin() > 0.0;
     let blinking = has_clip && matches!(st, ClipStateView::Triggered | ClipStateView::RecQueued);
@@ -769,7 +769,7 @@ fn clip_cell(
         match st {
             ClipStateView::Empty => ("■", IDLE),
             ClipStateView::Playing => ("▶", GREEN),
-            ClipStateView::Stopping => ("■", Color32::from_rgb(240, 152, 72)),
+            ClipStateView::Stopping => ("■", crate::theme::T.state_stop),
             ClipStateView::Recording | ClipStateView::Overdubbing => ("●", REC_RED),
             ClipStateView::RecQueued => ("●", if blink_on { YELLOW } else { YELLOW_DIM }),
             ClipStateView::Triggered => ("▶", if blink_on { YELLOW } else { YELLOW_DIM }),
@@ -822,7 +822,7 @@ fn clip_cell(
                 Align2::RIGHT_TOP,
                 "M",
                 FontId::monospace(9.0),
-                paint(Color32::from_rgb(240, 152, 72)),
+                paint(crate::theme::T.state_stop),
             );
         }
 
@@ -850,7 +850,7 @@ fn clip_cell(
                     let col = if on {
                         x.color.gamma_multiply(0.85)
                     } else {
-                        Color32::from_rgb(55, 58, 66)
+                        crate::theme::T.border
                     };
                     ui.painter().rect_filled(cell, 2.0, paint(col));
                 }
@@ -1102,7 +1102,7 @@ mod tests {
         let tracks = (0..3)
             .map(|i| TrackSnapshot {
                 name: format!("Pista {}", i + 1),
-                color: Color32::from_rgb(63, 212, 90),
+                color: crate::theme::T.state_play,
                 armed: false,
                 muted: false,
                 soloed: false,
