@@ -49,8 +49,15 @@ pub struct Config {
     #[serde(default = "yes")]
     pub mixer_show_io: bool,
     /// Estado del mixer: vista ancha (medidor dB) o estrecha.
+    /// (Legado: se migra a `mixer_layout`.)
     #[serde(default = "yes")]
     pub mixer_wide: bool,
+    /// Layout del mixer: compact/compact2/compact_alt/wide/wide2/wide3/wide_alt/extra_large.
+    #[serde(default = "default_mixer_layout")]
+    pub mixer_layout: String,
+    /// Ley de escala de medidores: linear_db | fl_log.
+    #[serde(default = "default_meter_scale")]
+    pub meter_scale: String,
     /// Orden/visibilidad de la barra superior: "transport,-master,...".
     /// Vacío = layout por defecto.
     #[serde(default)]
@@ -66,6 +73,12 @@ pub struct Config {
 fn default_toolbar_icon_size() -> String {
     "medium".to_string()
 }
+fn default_mixer_layout() -> String {
+    String::new() // vacío = derivar de mixer_wide (migración)
+}
+fn default_meter_scale() -> String {
+    "linear_db".to_string()
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -79,6 +92,8 @@ impl Default for Config {
             window_layout_template: None,
             mixer_show_io: true,
             mixer_wide: true,
+            mixer_layout: String::new(),
+            meter_scale: default_meter_scale(),
             toolbar_order: String::new(),
             toolbar_icon_size: default_toolbar_icon_size(),
             toolbar_visible: true,

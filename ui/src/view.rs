@@ -634,8 +634,18 @@ pub struct SessionView {
     pub inspector_bus: Option<BusFocus>,
     /// Mostrar la fila CH/IN/MONO en las tiras del mixer.
     pub mixer_show_io: bool,
-    /// Vista ancha (medidor con escala dB) o estrecha (medidor fino).
-    pub mixer_wide: bool,
+    /// Layout del mixer (Lynx-like).
+    pub mixer_layout: lanzadera_core::MixerLayout,
+    /// Ley de escala de medidores.
+    pub meter_scale: lanzadera_core::MeterScaleLaw,
+    /// Hold de pico por pista (+ master en MAX_TRACKS).
+    pub meter_peak_hold: [f32; lanzadera_core::MAX_TRACKS + 1],
+    /// Clip latch por pista (+ master).
+    pub meter_clip_latch: [bool; lanzadera_core::MAX_TRACKS + 1],
+    /// Memoria de solos para chip S del mixer.
+    pub mixer_solo_mem: Vec<bool>,
+    /// Memoria de mutes para chip M del mixer.
+    pub mixer_mute_mem: Vec<bool>,
     /// REC global: ruta del WAV en curso y marca de tiempo de inicio.
     pub master_rec_path: String,
     pub master_rec_started_at: f64,
@@ -782,7 +792,16 @@ impl Default for SessionView {
             inspector_focus: InspectorFocus::default(),
             inspector_bus: None,
             mixer_show_io: cfg.mixer_show_io,
-            mixer_wide: cfg.mixer_wide,
+            mixer_layout: if cfg.mixer_layout.is_empty() {
+                lanzadera_core::MixerLayout::from_wide_bool(cfg.mixer_wide)
+            } else {
+                lanzadera_core::MixerLayout::from_id(&cfg.mixer_layout)
+            },
+            meter_scale: lanzadera_core::MeterScaleLaw::from_id(&cfg.meter_scale),
+            meter_peak_hold: [0.0; lanzadera_core::MAX_TRACKS + 1],
+            meter_clip_latch: [false; lanzadera_core::MAX_TRACKS + 1],
+            mixer_solo_mem: Vec::new(),
+            mixer_mute_mem: Vec::new(),
             master_rec_path: String::new(),
             master_rec_started_at: 0.0,
             master_rec_info_seen: String::new(),
@@ -3464,8 +3483,10 @@ impl SessionView {
         hover_track: &mut Option<usize>,
         hover_bus: &mut Option<BusFocus>,
     ) {
-        let wide = self.mixer_wide;
+        let _spec = self.mixer_layout.spec();
+        let wide = !self.mixer_layout.is_compact();
         let show_io = self.mixer_show_io;
+        let meter_scale = self.meter_scale;
         let (name, mut vol, mut pan, mute, solo, arm, selected) = match track {
             Some(t) => {
                 let st = shared.state.lock().unwrap();
@@ -3554,7 +3575,7 @@ impl SessionView {
                 }
 
                 let eff_vol = track.map(|t| shared.rt.mod_volume(t));
-                if widgets::fader_mixer(ui, &mut vol, 120.0, level, eff_vol, wide) {
+                if widgets::fader_mixer(ui, &mut vol, 120.0, level, eff_vol, wide, meter_scale) {
                     cmds.push(match track {
                         Some(t) => ControlCmd::SetVolume { track: t as u8, value: vol },
                         None => ControlCmd::SetMasterVol { value: vol },

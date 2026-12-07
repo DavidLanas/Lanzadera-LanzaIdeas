@@ -17,7 +17,11 @@ impl SessionView {
             .inner_margin(6.0)
             .show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(if self.mixer_wide { 88.0 } else { 68.0 });
+                    ui.set_width(if self.mixer_layout.is_compact() {
+                        68.0
+                    } else {
+                        88.0
+                    });
                     ui.label(
                         egui::RichText::new("GROOVE")
                             .size(11.0)
@@ -32,7 +36,8 @@ impl SessionView {
                         120.0,
                         level,
                         Some(shared.rt.mod_groove_master()),
-                        self.mixer_wide,
+                        !self.mixer_layout.is_compact(),
+                        self.meter_scale,
                     ) {
                         cmds.push(ControlCmd::SetGrooveMasterVol { value: vol });
                     }

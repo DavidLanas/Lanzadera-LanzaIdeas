@@ -39,7 +39,15 @@ impl SessionView {
         ui.separator();
 
         ui.horizontal(|ui| {
-            if widgets::fader_mixer(ui, &mut vol, 120.0, level, eff, self.mixer_wide) {
+            if widgets::fader_mixer(
+                ui,
+                &mut vol,
+                120.0,
+                level,
+                eff,
+                !self.mixer_layout.is_compact(),
+                self.meter_scale,
+            ) {
                 shared.apply_control(if groove {
                     ControlCmd::SetGrooveMasterVol { value: vol }
                 } else {

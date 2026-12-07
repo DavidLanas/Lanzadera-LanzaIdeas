@@ -31,6 +31,10 @@ contrario, **no se copia código**: implementaciones son limpias.
     `fit` por prioridad con transporte fijo, `extra_gap`, tamaños de icono y escala).
     Implementación limpia en Rust para Lanzadera; no se copia código C++ línea a
     línea. Se adaptan solo grupos/funciones reales de Lanzadera.
+  - `core/src/mixer_layout.rs` y `core/src/meter_scale.rs` (Fase 2, mixer):
+    layouts/escala dB inspirados en los patrones de `MixerLayout`/`MeterScale` de
+    Lynx Share, adaptados a Lanzadera (mono pico real, sin estéreo/CPU/polyphony
+    ficticios). Implementación limpia en Rust.
 
 ## Componentes de terceros ya incluidos
 

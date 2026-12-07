@@ -167,12 +167,22 @@ pub fn fader_with_effective(
     level: f32,
     effective: Option<f32>,
 ) -> bool {
-    fader_impl(ui, value, height, level, effective, 34.0, 24.0, 6.0, false)
+    fader_impl(
+        ui,
+        value,
+        height,
+        level,
+        effective,
+        34.0,
+        24.0,
+        6.0,
+        false,
+        lanzadera_core::MeterScaleLaw::LinearDb,
+    )
 }
 
 /// Fader del mixer. En vista ancha el medidor es más grande y lleva
-/// graduaciones en dB (escala de -60 a 0); en vista estrecha mide 6 px como
-/// el fader clásico.
+/// graduaciones en dB; en vista estrecha mide 6 px como el fader clásico.
 pub fn fader_mixer(
     ui: &mut egui::Ui,
     value: &mut f32,
@@ -180,11 +190,34 @@ pub fn fader_mixer(
     level: f32,
     effective: Option<f32>,
     wide: bool,
+    meter_scale: lanzadera_core::MeterScaleLaw,
 ) -> bool {
     if wide {
-        fader_impl(ui, value, height, level, effective, 60.0, 22.0, 14.0, true)
+        fader_impl(
+            ui,
+            value,
+            height,
+            level,
+            effective,
+            60.0,
+            22.0,
+            14.0,
+            true,
+            meter_scale,
+        )
     } else {
-        fader_with_effective(ui, value, height, level, effective)
+        fader_impl(
+            ui,
+            value,
+            height,
+            level,
+            effective,
+            34.0,
+            24.0,
+            6.0,
+            false,
+            meter_scale,
+        )
     }
 }
 
@@ -199,6 +232,7 @@ fn fader_impl(
     meter_x: f32,
     meter_w: f32,
     db_scale: bool,
+    meter_scale: lanzadera_core::MeterScaleLaw,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
     let mut changed = false;
@@ -253,19 +287,18 @@ fn fader_impl(
         }
     }
 
-    // Medidor. En vista ancha usa escala dB con graduaciones; si no, el LED
-    // clásico de 6 px.
+    // Medidor. En vista ancha usa escala dB (fuente única en core).
     let m = Rect::from_min_size(rect.min + vec2(meter_x, 0.0), vec2(meter_w, height));
     p.rect_filled(m, Rounding::same(2.0), T.fader_track);
     let denom = height.max(1.0);
     if db_scale {
-        const MIN_DB: f32 = -60.0;
-        let pos_db = |db: f32| m.bottom() - (db - MIN_DB) / -MIN_DB * denom;
+        let pos_db = |db: f32| m.bottom() - lanzadera_core::db_to_norm(db, meter_scale) * denom;
         let db = if level <= 0.00001 {
-            MIN_DB
+            -60.0
         } else {
-            (20.0 * level.max(1e-6).log10()).clamp(MIN_DB, 0.0)
+            20.0 * level.max(1e-6).log10()
         };
+        let db = db.clamp(-60.0, 6.0);
         let fill_top = pos_db(db).clamp(m.top(), m.bottom());
         let green_top = pos_db(-12.0);
         let yellow_top = pos_db(-3.0);
@@ -288,25 +321,28 @@ fn fader_impl(
                 p.rect_filled(hr, Rounding::same(2.0), T.meter_high);
             }
         }
-        for tick in [0.0f32, -12.0, -24.0, -36.0, -48.0, -60.0] {
-            let ty = pos_db(tick).clamp(m.top() + 1.0, m.bottom() - 1.0);
+        for dbm in lanzadera_core::scale_marks_for_law(height, 11.0, meter_scale) {
+            let ty = pos_db(dbm as f32).clamp(m.top() + 1.0, m.bottom() - 1.0);
             p.line_segment(
                 [pos2(m.left(), ty), pos2(m.right(), ty)],
                 Stroke::new(0.8, Color32::from_rgba_unmultiplied(0, 0, 0, 120)),
             );
-            let label = if tick == 0.0 {
-                "0".to_string()
-            } else {
-                format!("{}", tick as i32)
-            };
+            let label = lanzadera_core::format_db_mark(dbm);
+            let col = if dbm == 0 { T.text_bright } else { T.text_dim };
             p.text(
                 pos2(m.right() + 2.0, ty),
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(7.5),
-                T.text_dim,
+                col,
             );
         }
+        // marca 0dB en riel
+        let y0 = pos_db(0.0);
+        p.line_segment(
+            [pos2(track.min.x - 2.0, y0), pos2(track.max.x + 2.0, y0)],
+            Stroke::new(1.0, T.text_dim.gamma_multiply(0.5)),
+        );
     } else {
         let lv = level.clamp(0.0, 1.0).sqrt();
         let mh = lv * height;

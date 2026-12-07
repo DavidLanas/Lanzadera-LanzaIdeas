@@ -9,119 +9,314 @@ impl SessionView {
         let mut hover_track: Option<usize> = None;
         let mut hover_bus: Option<BusFocus> = None;
 
-        ui.horizontal_top(|ui| {
-            let col_w = 34.0;
-            let content_w = (ui.available_width() - col_w - 6.0).max(160.0);
-            let content_h = ui.available_height();
-            ui.allocate_ui_with_layout(
-                vec2(content_w, content_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("MIXER")
-                                .size(11.0)
-                                .strong()
-                                .color(T.accent_gold),
-                        );
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} pistas · vista {}",
-                                n,
-                                if self.mixer_wide { "ancha" } else { "estrecha" }
-                            ))
-                            .size(10.0)
-                            .color(T.text_dim),
-                        );
-                    });
-                    ui.add_space(4.0);
+        let layout = self.mixer_layout;
+        let spec = layout.spec();
 
-                    egui::ScrollArea::horizontal()
-                        .id_source("mixer_scroll")
-                        .show(ui, |ui| {
-                            ui.horizontal_top(|ui| {
-                                for t in 0..n {
+        // Precompute S/M chip state
+        let (any_solo, any_mute) = {
+            let st = shared.state.lock().unwrap();
+            let any_solo = st.tracks.iter().any(|t| t.solo);
+            let any_mute = st.tracks.iter().any(|t| t.mute);
+            (any_solo, any_mute)
+        };
+
+        ui.vertical(|ui| {
+            // ── Título / toolbar del mixer ──
+            ui.horizontal(|ui| {
+                let title_resp = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("MIXER")
+                            .size(11.0)
+                            .strong()
+                            .color(T.accent_gold),
+                    )
+                    .sense(egui::Sense::click()),
+                );
+                title_resp.context_menu(|ui| {
+                    ui.label(egui::RichText::new("Mixer").strong());
+                    ui.separator();
+                    ui.label("Layout");
+                    for (i, l) in lanzadera_core::ALL_MIXER_LAYOUTS
+                        .iter()
+                        .copied()
+                        .enumerate()
+                    {
+                        let sel = self.mixer_layout == l;
+                        if ui.selectable_label(sel, l.name()).clicked() {
+                            self.mixer_layout = l;
+                            let id = l.id().to_string();
+                            lanzadera_core::config::update(|c| c.mixer_layout = id);
+                            ui.close_menu();
+                        }
+                        if i == 2 || i == 6 {
+                            ui.separator();
+                        }
+                    }
+                    ui.separator();
+                    ui.label("Ley de escala");
+                    for law in [
+                        lanzadera_core::MeterScaleLaw::LinearDb,
+                        lanzadera_core::MeterScaleLaw::FlLog,
+                    ] {
+                        let sel = self.meter_scale == law;
+                        if ui.selectable_label(sel, law.name()).clicked() {
+                            self.meter_scale = law;
+                            let id = law.id().to_string();
+                            lanzadera_core::config::update(|c| c.meter_scale = id);
+                            ui.close_menu();
+                        }
+                    }
+                    ui.separator();
+                    let mut show_io = self.mixer_show_io;
+                    if ui
+                        .checkbox(&mut show_io, "Mostrar CH / IN / MONO")
+                        .changed()
+                    {
+                        self.mixer_show_io = show_io;
+                        lanzadera_core::config::update(|c| c.mixer_show_io = show_io);
+                    }
+                });
+
+                ui.separator();
+                // Selector de layout (caja)
+                egui::ComboBox::from_id_source("mixer_layout_combo")
+                    .selected_text(self.mixer_layout.name())
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for (i, l) in lanzadera_core::ALL_MIXER_LAYOUTS
+                            .iter()
+                            .copied()
+                            .enumerate()
+                        {
+                            if ui
+                                .selectable_label(self.mixer_layout == l, l.name())
+                                .clicked()
+                            {
+                                self.mixer_layout = l;
+                                let id = l.id().to_string();
+                                lanzadera_core::config::update(|c| c.mixer_layout = id);
+                            }
+                            if i == 2 || i == 6 {
+                                ui.separator();
+                            }
+                        }
+                    });
+
+                // Botón +
+                let add_resp = ui.add_sized(
+                    vec2(24.0, 22.0),
+                    egui::Button::new("+").fill(T.panel_raised),
+                );
+                let add_resp = add_resp.on_hover_text("Añadir pista de audio/instrumento");
+                if add_resp.clicked() {
+                    add_track = true;
+                }
+                if add_resp.hovered() {
+                    set_hover_hint_simple(ui.ctx(), "Añadir pista de audio/instrumento");
+                }
+
+                // Chips S / M
+                let s_active = any_solo;
+                let s_mem = !self.mixer_solo_mem.is_empty();
+                let s_fill = if s_active {
+                    T.accent_gold.gamma_multiply(0.55)
+                } else if s_mem {
+                    T.panel_raised
+                } else {
+                    T.panel_raised
+                };
+                let s_resp = ui.add(
+                    egui::Button::new(egui::RichText::new("S").size(10.0).color(if s_active {
+                        T.text_bright
+                    } else if s_mem {
+                        T.accent_gold
+                    } else {
+                        T.text_dim
+                    }))
+                    .fill(s_fill)
+                    .min_size(vec2(22.0, 20.0)),
+                );
+                if s_resp
+                    .on_hover_text(if s_active {
+                        "Hay solos activos: clic para limpiar (y recordar)"
+                    } else if s_mem {
+                        "Restaurar solos anteriores"
+                    } else {
+                        "Sin solos activos"
+                    })
+                    .clicked()
+                {
+                    if any_solo {
+                        let mem = {
+                            shared
+                                .state
+                                .lock()
+                                .unwrap()
+                                .tracks
+                                .iter()
+                                .map(|t| t.solo)
+                                .collect::<Vec<_>>()
+                        };
+                        self.mixer_solo_mem = mem;
+                        shared.edit(|st| {
+                            for t in st.tracks.iter_mut() {
+                                t.solo = false;
+                            }
+                        });
+                    } else if !self.mixer_solo_mem.is_empty() {
+                        let mem = std::mem::take(&mut self.mixer_solo_mem);
+                        shared.edit(|st| {
+                            for (t, v) in st.tracks.iter_mut().zip(mem.iter().copied()) {
+                                t.solo = v;
+                            }
+                        });
+                    }
+                }
+                let m_active = any_mute;
+                let m_mem = !self.mixer_mute_mem.is_empty();
+                let m_fill = if m_active {
+                    T.accent.gamma_multiply(0.35)
+                } else {
+                    T.panel_raised
+                };
+                let m_resp = ui.add(
+                    egui::Button::new(egui::RichText::new("M").size(10.0).color(if m_active {
+                        T.text_bright
+                    } else if m_mem {
+                        T.accent
+                    } else {
+                        T.text_dim
+                    }))
+                    .fill(m_fill)
+                    .min_size(vec2(22.0, 20.0)),
+                );
+                if m_resp
+                    .on_hover_text(if m_active {
+                        "Hay mutes activos: clic para limpiar (y recordar)"
+                    } else if m_mem {
+                        "Restaurar mutes anteriores"
+                    } else {
+                        "Sin mutes activos"
+                    })
+                    .clicked()
+                {
+                    if any_mute {
+                        let mem = {
+                            shared
+                                .state
+                                .lock()
+                                .unwrap()
+                                .tracks
+                                .iter()
+                                .map(|t| t.mute)
+                                .collect::<Vec<_>>()
+                        };
+                        self.mixer_mute_mem = mem;
+                        shared.edit(|st| {
+                            for t in st.tracks.iter_mut() {
+                                t.mute = false;
+                            }
+                        });
+                    } else if !self.mixer_mute_mem.is_empty() {
+                        let mem = std::mem::take(&mut self.mixer_mute_mem);
+                        shared.edit(|st| {
+                            for (t, v) in st.tracks.iter_mut().zip(mem.iter().copied()) {
+                                t.mute = v;
+                            }
+                        });
+                    }
+                }
+
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!("{} pistas · {}", n, self.mixer_layout.name()))
+                        .size(10.0)
+                        .color(T.text_dim),
+                );
+
+                // CH/IN/MONO toggle (keep)
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let ch = ui.selectable_label(self.mixer_show_io, "CH/IN");
+                    if ch
+                        .on_hover_text("Mostrar u ocultar los controles CH · IN · MONO")
+                        .clicked()
+                    {
+                        self.mixer_show_io = !self.mixer_show_io;
+                        lanzadera_core::config::update(|c| c.mixer_show_io = self.mixer_show_io);
+                    }
+                    // ley de escala quick toggle
+                    let law_lbl = match self.meter_scale {
+                        lanzadera_core::MeterScaleLaw::LinearDb => "dB",
+                        lanzadera_core::MeterScaleLaw::FlLog => "FL",
+                    };
+                    let law_btn = ui.selectable_label(false, law_lbl);
+                    if law_btn
+                        .on_hover_text("Ley de escala de medidores (clic para alternar)")
+                        .clicked()
+                    {
+                        self.meter_scale = match self.meter_scale {
+                            lanzadera_core::MeterScaleLaw::LinearDb => {
+                                lanzadera_core::MeterScaleLaw::FlLog
+                            }
+                            lanzadera_core::MeterScaleLaw::FlLog => {
+                                lanzadera_core::MeterScaleLaw::LinearDb
+                            }
+                        };
+                        let id = self.meter_scale.id().to_string();
+                        lanzadera_core::config::update(|c| c.meter_scale = id);
+                    }
+                });
+            });
+
+            ui.add_space(2.0);
+
+            // ── Área principal: escala fija izquierda + scroll de pistas ──
+            let content_h = ui.available_height().max(120.0);
+            ui.horizontal_top(|ui| {
+                // Columna de escala dB fija (no scroll)
+                let scale_w = if self.mixer_layout.is_compact() {
+                    26.0
+                } else {
+                    34.0
+                };
+                self.paint_db_scale_column(ui, scale_w, content_h);
+
+                let tracks_w = (ui.available_width() - 4.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    vec2(tracks_w, content_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_source("mixer_scroll")
+                            .show(ui, |ui| {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = spec.gap as f32;
+                                    for t in 0..n {
+                                        self.strip(
+                                            ui,
+                                            shared,
+                                            Some(t),
+                                            audio_on,
+                                            &mut cmds,
+                                            &mut hover_track,
+                                            &mut hover_bus,
+                                        );
+                                    }
                                     self.strip(
                                         ui,
                                         shared,
-                                        Some(t),
+                                        None,
                                         audio_on,
                                         &mut cmds,
                                         &mut hover_track,
                                         &mut hover_bus,
                                     );
-                                }
-                                self.strip(
-                                    ui,
-                                    shared,
-                                    None,
-                                    audio_on,
-                                    &mut cmds,
-                                    &mut hover_track,
-                                    &mut hover_bus,
-                                );
-                                self.groove_master_strip(ui, shared, &mut cmds, &mut hover_bus);
-                                self.fx_return_strip(ui, shared, &mut cmds);
+                                    self.groove_master_strip(ui, shared, &mut cmds, &mut hover_bus);
+                                    self.fx_return_strip(ui, shared, &mut cmds);
+                                });
                             });
-                        });
-                },
-            );
-
-            ui.add_space(4.0);
-            // Columna de iconos del borde derecho: CH/IN/MONO, vista y pistas.
-            ui.vertical(|ui| {
-                ui.set_width(30.0);
-                let btn = |ui: &mut egui::Ui, label: &str, tip: &str, active: bool| {
-                    let r = ui
-                        .add_sized(
-                            vec2(26.0, 24.0),
-                            egui::Button::new(egui::RichText::new(label).size(11.0)).fill(
-                                if active {
-                                    T.accent.gamma_multiply(0.55)
-                                } else {
-                                    T.panel_raised
-                                },
-                            ),
-                        )
-                        .on_hover_text(tip);
-                    if r.hovered() {
-                        set_hover_hint_simple(ui.ctx(), tip.to_string());
-                    }
-                    r.clicked()
-                };
-                if btn(
-                    ui,
-                    "CH",
-                    "Mostrar u ocultar los controles CH · IN · MONO",
-                    self.mixer_show_io,
-                ) {
-                    self.mixer_show_io = !self.mixer_show_io;
-                    lanzadera_core::config::update(|c| c.mixer_show_io = self.mixer_show_io);
-                }
-                ui.add_space(4.0);
-                let view_lbl = if self.mixer_wide { "⇔" } else { "⇥" };
-                if btn(
-                    ui,
-                    view_lbl,
-                    if self.mixer_wide {
-                        "Vista ancha con medidor en dB · pulsa para vista estrecha"
-                    } else {
-                        "Vista estrecha · pulsa para vista ancha con medidor en dB"
                     },
-                    self.mixer_wide,
-                ) {
-                    self.mixer_wide = !self.mixer_wide;
-                    lanzadera_core::config::update(|c| c.mixer_wide = self.mixer_wide);
-                }
-                ui.separator();
-                if btn(ui, "+", "Añadir pista de audio/instrumento", false) {
-                    add_track = true;
-                }
-                ui.add_space(2.0);
-                if btn(ui, "−", "Eliminar la pista seleccionada", false) {
-                    remove_track = true;
-                }
+                );
             });
         });
 
@@ -153,14 +348,68 @@ impl SessionView {
             self.msg = if ok {
                 "Pista añadida".into()
             } else {
-                format!("Máximo {} pistas", MAX_TRACKS)
+                format!("Máximo {} pistas", lanzadera_core::MAX_TRACKS)
             };
         }
-        if remove_track {
-            let sel = { shared.state.lock().unwrap().selected_track };
-            if !remove_track_at(shared, sel) {
-                self.msg = "No se puede eliminar: queda una sola pista".into();
-            }
+        let _ = remove_track;
+    }
+}
+
+impl SessionView {
+    pub(super) fn paint_db_scale_column(&self, ui: &mut egui::Ui, width: f32, total_h: f32) {
+        let (rect, _resp) = ui.allocate_exact_size(vec2(width, total_h), Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 0.0, Color32::TRANSPARENT);
+
+        // Alinear con el área del fader de los strips.
+        // El fader en strip() mide 120 px y empieza tras cabecera.
+        // Estimamos offset superior según layout.
+        let spec = self.mixer_layout.spec();
+        let header_h: f32 = if self.mixer_layout.is_compact() {
+            126.0
+        } else if self.mixer_show_io {
+            170.0
+        } else {
+            146.0
+        };
+        let fader_h: f32 = 120.0;
+        let top = rect.top() + header_h;
+        let bottom = (top + fader_h).min(rect.bottom() - 2.0);
+        if bottom <= top + 20.0 {
+            return;
         }
+        let h = bottom - top;
+
+        let marks = lanzadera_core::scale_marks_for_law(h, 11.0, self.meter_scale);
+        let law = self.meter_scale;
+        for db in marks {
+            let norm = lanzadera_core::db_to_norm(db as f32, law);
+            let y = bottom - norm * h;
+            let col = if db == 0 { T.text_bright } else { T.text_dim };
+            let tick_x0 = rect.right() - 8.0;
+            let tick_x1 = rect.right() - 2.0;
+            p.line_segment([pos2(tick_x0, y), pos2(tick_x1, y)], Stroke::new(1.0, col));
+            let label = lanzadera_core::format_db_mark(db);
+            let font = egui::FontId::proportional(if self.mixer_layout.is_compact() {
+                7.0
+            } else {
+                8.0
+            });
+            p.text(
+                pos2(tick_x0 - 2.0, y),
+                Align2::RIGHT_CENTER,
+                label,
+                font,
+                col,
+            );
+        }
+        // borde sutil a la derecha
+        p.line_segment(
+            [
+                pos2(rect.right() - 1.0, top),
+                pos2(rect.right() - 1.0, bottom),
+            ],
+            Stroke::new(1.0, T.strip_border.gamma_multiply(0.5)),
+        );
     }
 }

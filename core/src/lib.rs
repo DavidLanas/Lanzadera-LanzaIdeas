@@ -13,6 +13,8 @@ pub mod control;
 pub mod edit;
 pub mod groove;
 pub mod json;
+pub mod meter_scale;
+pub mod mixer_layout;
 pub mod modulation;
 pub mod remote;
 pub mod scene;
@@ -47,6 +49,13 @@ pub use session::{
 };
 pub use spsc::Spsc;
 pub use track::{PluginKind, PluginSlot, Track, TrackKind};
+
+pub use meter_scale::{
+    db_to_gain, db_to_norm, format_db_mark, gain_to_db, norm_to_db, scale_marks_for_law,
+    MeterScaleLaw, DB_MAX as METER_DB_MAX, DB_MIN as METER_DB_MIN,
+    SCALE_MARKS_PRIORITY as METER_SCALE_MARKS_PRIORITY,
+};
+pub use mixer_layout::{MixerLayout, MixerLayoutSpec, ALL_MIXER_LAYOUTS};
 
 pub use toolbar_layout::{
     clamp_scale, effective_icon_size, extra_gap, fit, widths_for_groups, Entry as ToolbarEntry,
