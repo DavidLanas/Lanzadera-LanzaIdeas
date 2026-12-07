@@ -78,7 +78,7 @@ impl PluginBrowser {
                             self.tab = f; self.selected = 0;
                         }
                     }
-                    if ui.button("⟳").clicked() {
+                    if crate::icons::small_icon_button(ui, crate::icons::Icon::Refresh, "Refrescar").clicked() {
                         self.scanning.store(true, Ordering::SeqCst);
                     }
                     if self.scanning.load(Ordering::SeqCst) { ui.spinner(); }

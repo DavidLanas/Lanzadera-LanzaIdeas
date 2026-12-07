@@ -230,10 +230,12 @@ impl SessionView {
                 self.browser_list = None;
             }
             ui.checkbox(&mut self.browser_show_all, "Mostrar todos");
-            if ui
-                .button("⟳")
-                .on_hover_text("Re-escanear plugins (caché incremental)")
-                .clicked()
+            if crate::icons::small_icon_button(
+                ui,
+                crate::icons::Icon::Refresh,
+                "Re-escanear plugins (caché incremental)",
+            )
+            .clicked()
             {
                 self.browser_list = None;
                 lanzadera_engine::plugin_scan_start();

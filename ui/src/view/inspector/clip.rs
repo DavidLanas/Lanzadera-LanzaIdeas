@@ -172,10 +172,12 @@ impl SessionView {
                                 }
                             }
                         });
-                    if ui
-                        .add(egui::Button::new("◀").small())
-                        .on_hover_text("Paleta anterior")
-                        .clicked()
+                    if crate::icons::small_icon_button(
+                        ui,
+                        crate::icons::Icon::ChevronLeft,
+                        "Paleta anterior",
+                    )
+                    .clicked()
                     {
                         pal_idx = if pal_idx == 0 {
                             palettes.len() - 1
@@ -184,10 +186,12 @@ impl SessionView {
                         };
                         ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
                     }
-                    if ui
-                        .small_button("▶")
-                        .on_hover_text("Paleta siguiente")
-                        .clicked()
+                    if crate::icons::small_icon_button(
+                        ui,
+                        crate::icons::Icon::ChevronRight,
+                        "Paleta siguiente",
+                    )
+                    .clicked()
                     {
                         pal_idx = (pal_idx + 1) % palettes.len();
                         ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
@@ -813,10 +817,12 @@ impl SessionView {
                             self.browser_list = None;
                         }
                         if cur.is_some()
-                            && ui
-                                .small_button("✕")
-                                .on_hover_text("Quitar instrumento")
-                                .clicked()
+                            && crate::icons::small_icon_button(
+                                ui,
+                                crate::icons::Icon::Close,
+                                "Quitar instrumento",
+                            )
+                            .clicked()
                         {
                             plugin_clear = Some(t);
                         }
@@ -1110,11 +1116,7 @@ impl SessionView {
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
-                                                    if ui
-                                                        .small_button("✕")
-                                                        .on_hover_text("Quitar de la cadena")
-                                                        .clicked()
-                                                    {
+                                                    if crate::icons::small_icon_button(ui, crate::icons::Icon::Close, "Quitar de la cadena").clicked() {
                                                         if target == BrowserTarget::NoteFx {
                                                             shared.remove_note_fx(t, i);
                                                         } else {

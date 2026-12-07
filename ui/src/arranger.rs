@@ -1159,10 +1159,7 @@ fn render_dock(
                                 .map(|t| format!("T{}", t))
                                 .unwrap_or_else(|| "-".into());
                             ui.label(format!("Take: {}", take_txt));
-                            if ui
-                                .small_button("◀")
-                                .on_hover_text("Take anterior (misma posición/pista)")
-                                .clicked()
+                            if crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronLeft, "Take anterior (misma posición/pista)").clicked()
                             {
                                 let id = clip.id;
                                 let tid = clip.track_id;
@@ -1199,10 +1196,7 @@ fn render_dock(
                                     }
                                 });
                             }
-                            if ui
-                                .small_button("▶")
-                                .on_hover_text("Take siguiente (misma posición/pista)")
-                                .clicked()
+                            if crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronRight, "Take siguiente (misma posición/pista)").clicked()
                             {
                                 let id = clip.id;
                                 let tid = clip.track_id;

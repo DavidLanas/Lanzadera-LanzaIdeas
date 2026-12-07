@@ -443,7 +443,13 @@ impl SessionView {
                             .color(T.accent_gold)
                             .strong(),
                     );
-                    if ui.small_button("◀").clicked() {
+                    if crate::icons::small_icon_button(
+                        ui,
+                        crate::icons::Icon::ChevronLeft,
+                        "Anterior",
+                    )
+                    .clicked()
+                    {
                         shared.groove.cycle_genre(-1);
                     }
                     egui::ComboBox::from_id_source("gm_genre_main")
@@ -456,7 +462,13 @@ impl SessionView {
                                 }
                             }
                         });
-                    if ui.small_button("▶").clicked() {
+                    if crate::icons::small_icon_button(
+                        ui,
+                        crate::icons::Icon::ChevronRight,
+                        "Siguiente",
+                    )
+                    .clicked()
+                    {
                         shared.groove.cycle_genre(1);
                     }
                     ui.add(
@@ -1204,7 +1216,9 @@ impl SessionView {
                 self.groove_follow_playhead = false;
             }
             ui.add_enabled_ui(!self.groove_follow_playhead, |ui| {
-                if ui.small_button("◀").clicked() {
+                if crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronLeft, "Anterior")
+                    .clicked()
+                {
                     self.groove_bar = self.groove_bar.saturating_sub(1);
                     shared
                         .groove_bar
@@ -1214,7 +1228,13 @@ impl SessionView {
                     egui::RichText::new(format!("Bar {}/{}", self.groove_bar + 1, pages))
                         .size(10.0),
                 );
-                if ui.small_button("▶").clicked() {
+                if crate::icons::small_icon_button(
+                    ui,
+                    crate::icons::Icon::ChevronRight,
+                    "Siguiente",
+                )
+                .clicked()
+                {
                     self.groove_bar = (self.groove_bar + 1).min(pages - 1);
                     shared
                         .groove_bar
@@ -1641,7 +1661,9 @@ impl SessionView {
                 }
             });
             ui.separator();
-            if ui.button("◀").clicked() {
+            if crate::icons::icon_button(ui, crate::icons::Icon::ChevronLeft, false, "Anterior")
+                .clicked()
+            {
                 if rack_like {
                     self.groove_bar = self.groove_bar.saturating_sub(1);
                     shared
@@ -1680,7 +1702,9 @@ impl SessionView {
                     pages
                 ));
             }
-            if ui.button("▶").clicked() {
+            if crate::icons::icon_button(ui, crate::icons::Icon::ChevronRight, false, "Siguiente")
+                .clicked()
+            {
                 if rack_like {
                     self.groove_bar = (self.groove_bar + 1).min(bars - 1);
                     shared

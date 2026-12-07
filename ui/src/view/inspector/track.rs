@@ -226,10 +226,12 @@ impl SessionView {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui
-                                            .small_button("✕")
-                                            .on_hover_text("Quitar de la cadena")
-                                            .clicked()
+                                        if crate::icons::small_icon_button(
+                                            ui,
+                                            crate::icons::Icon::Close,
+                                            "Quitar de la cadena",
+                                        )
+                                        .clicked()
                                         {
                                             shared.remove_bus_fx(groove, i);
                                         }

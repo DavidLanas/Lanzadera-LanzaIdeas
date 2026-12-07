@@ -612,7 +612,9 @@ impl SessionView {
                         }
                     }
                 });
-            if ui.small_button("◀").clicked() {
+            if crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronLeft, "Anterior")
+                .clicked()
+            {
                 pal_idx = if pal_idx == 0 {
                     palettes.len() - 1
                 } else {
@@ -620,7 +622,9 @@ impl SessionView {
                 };
                 ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
             }
-            if ui.small_button("▶").clicked() {
+            if crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronRight, "Siguiente")
+                .clicked()
+            {
                 pal_idx = (pal_idx + 1) % palettes.len();
                 ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_idx));
             }

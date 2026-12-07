@@ -77,10 +77,12 @@ impl SessionView {
             }
             for (i, p) in list.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui
-                        .small_button("✕")
-                        .on_hover_text("Quitar carpeta")
-                        .clicked()
+                    if crate::icons::small_icon_button(
+                        ui,
+                        crate::icons::Icon::Close,
+                        "Quitar carpeta",
+                    )
+                    .clicked()
                     {
                         remove = Some(i);
                     }
