@@ -3483,10 +3483,31 @@ impl SessionView {
         hover_track: &mut Option<usize>,
         hover_bus: &mut Option<BusFocus>,
     ) {
-        let _spec = self.mixer_layout.spec();
+        let spec = self.mixer_layout.spec();
         let wide = !self.mixer_layout.is_compact();
         let show_io = self.mixer_show_io;
         let meter_scale = self.meter_scale;
+        let base_w = match self.mixer_layout {
+            lanzadera_core::MixerLayout::Compact => 64.0,
+            lanzadera_core::MixerLayout::Compact2 => 68.0,
+            lanzadera_core::MixerLayout::CompactAlt => 64.0,
+            lanzadera_core::MixerLayout::Wide => 96.0,
+            lanzadera_core::MixerLayout::Wide2 => 92.0,
+            lanzadera_core::MixerLayout::Wide3 => 100.0,
+            lanzadera_core::MixerLayout::WideAlt => 96.0,
+            lanzadera_core::MixerLayout::ExtraLarge => 124.0,
+        };
+        let master_w = match self.mixer_layout {
+            lanzadera_core::MixerLayout::Compact => 72.0,
+            lanzadera_core::MixerLayout::Compact2 => 76.0,
+            lanzadera_core::MixerLayout::CompactAlt => 72.0,
+            lanzadera_core::MixerLayout::Wide => 108.0,
+            lanzadera_core::MixerLayout::Wide2 => 104.0,
+            lanzadera_core::MixerLayout::Wide3 => 112.0,
+            lanzadera_core::MixerLayout::WideAlt => 108.0,
+            lanzadera_core::MixerLayout::ExtraLarge => 136.0,
+        };
+        let strip_w = if track.is_none() { master_w } else { base_w };
         let (name, mut vol, mut pan, mute, solo, arm, selected) = match track {
             Some(t) => {
                 let st = shared.state.lock().unwrap();
@@ -3531,13 +3552,15 @@ impl SessionView {
             .inner_margin(6.0)
             .show(ui, |ui| {
             ui.vertical(|ui| {
-                ui.set_width(if wide { 88.0 } else { 68.0 });
+                ui.set_width(strip_w);
 
                 let head_col = if selected { T.accent_gold } else { T.text_bright };
-                let head = ui.add(
-                    egui::Label::new(egui::RichText::new(trunc(&name, 9)).size(11.0).color(head_col).strong())
-                        .sense(egui::Sense::click()),
-                );
+                let head = if spec.vertical_name && !spec.name_low {
+                    let vert = trunc(&name, 10).chars().map(|c| c.to_string()).collect::<Vec<_>>().join("\n");
+                    ui.add(egui::Label::new(egui::RichText::new(vert).size(9.0).color(head_col).strong()).sense(egui::Sense::click()))
+                } else {
+                    ui.add(egui::Label::new(egui::RichText::new(trunc(&name, 9)).size(11.0).color(head_col).strong()).sense(egui::Sense::click()))
+                };
                 if head.clicked() {
                     if let Some(t) = track {
                         let cur = shared.state.lock().unwrap().selected_track;
@@ -3588,8 +3611,10 @@ impl SessionView {
                         None => ControlCmd::SetMasterVol { value: vol },
                     });
                 }
-                let db = if vol <= 0.0001 { "-inf".to_string() } else { format!("{:.1}", 20.0 * vol.log10()) };
-                ui.label(egui::RichText::new(db).size(9.0).color(T.text_dim));
+                if spec.db_readout {
+                    let db = if vol <= 0.0001 { "-inf".to_string() } else { format!("{:.1}", 20.0 * vol.log10()) };
+                    ui.label(egui::RichText::new(db).size(9.0).color(T.text_dim));
+                }
 
                 if let Some(t) = track {
                     ui.horizontal(|ui| {
