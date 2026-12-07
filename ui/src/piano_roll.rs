@@ -1457,11 +1457,11 @@ impl PianoRoll {
                 continue;
             }
             let col = if is_black(key) {
-                Color32::from_rgb(24, 26, 31)
+                T.surface_0
             } else if key % 12 == 0 {
-                Color32::from_rgb(36, 39, 46)
+                T.surface_2
             } else {
-                Color32::from_rgb(30, 33, 39)
+                T.surface_1
             };
             p.rect_filled(
                 Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), self.row_h)),
@@ -1593,9 +1593,9 @@ impl PianoRoll {
             if self.px_per_tick >= LABEL_ZOOM_THRESHOLD && w > 18.0 {
                 let lum = (col.r() as u16 + col.g() as u16 + col.b() as u16) / 3;
                 let txt_col = if lum > 140 {
-                    Color32::from_rgb(20, 24, 28)
+                    T.surface_0
                 } else {
-                    Color32::from_rgb(236, 237, 240)
+                    T.text_primary
                 };
                 p.text(
                     pos2(x + 3.0, y + self.row_h * 0.5),
@@ -1629,7 +1629,7 @@ impl PianoRoll {
                 p.rect_filled(
                     r,
                     Rounding::same(2.0),
-                    Color32::from_rgba_unmultiplied(63, 212, 90, 24),
+                    Color32::from_rgba_unmultiplied(T.accent.r(), T.accent.g(), T.accent.b(), 24),
                 );
                 p.rect_stroke(
                     r,
@@ -1642,7 +1642,7 @@ impl PianoRoll {
 
     fn paint_ruler(&self, ui: &egui::Ui, rect: Rect, loop_ticks: u32) {
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, Rounding::ZERO, Color32::from_rgb(30, 32, 38));
+        p.rect_filled(rect, Rounding::ZERO, T.surface_1);
         let px = self.px_per_tick;
         let bar_ticks = TICKS_PER_BAR as u32;
         if let Some((a, b)) = self.time_selection {
@@ -1665,14 +1665,7 @@ impl PianoRoll {
                     pos2(x, rect.bottom() - if strong { 10.0 } else { 6.0 }),
                     pos2(x, rect.bottom()),
                 ],
-                Stroke::new(
-                    1.0,
-                    if strong {
-                        T.text_dim
-                    } else {
-                        Color32::from_rgb(70, 74, 84)
-                    },
-                ),
+                Stroke::new(1.0, if strong { T.text_dim } else { T.border_strong }),
             );
             if strong {
                 let bar = t / bar_ticks + 1;
@@ -2058,7 +2051,7 @@ impl PianoRoll {
 
     fn paint_keyboard(&self, ui: &egui::Ui, rect: Rect, notes: &[MidiNote]) {
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, Rounding::ZERO, Color32::from_rgb(27, 29, 35));
+        p.rect_filled(rect, Rounding::ZERO, T.surface_1);
         let top = self.top_key();
         let bottom = self.scroll_key as i32;
         for key in (bottom..=top).rev() {
@@ -2083,16 +2076,12 @@ impl PianoRoll {
                 let bg = if selected_pitch {
                     T.accent.gamma_multiply(0.7)
                 } else if has_note {
-                    Color32::from_rgb(45, 48, 58)
+                    T.surface_2
                 } else {
-                    Color32::from_rgb(20, 22, 28)
+                    T.surface_0
                 };
                 p.rect_filled(r, Rounding::same(2.0), bg);
-                p.rect_stroke(
-                    r,
-                    Rounding::same(2.0),
-                    Stroke::new(1.0, Color32::from_rgb(52, 56, 66)),
-                );
+                p.rect_stroke(r, Rounding::same(2.0), Stroke::new(1.0, T.border));
             } else {
                 let bg = if selected_pitch {
                     T.accent.gamma_multiply(0.45)
@@ -2121,7 +2110,7 @@ impl PianoRoll {
                         Align2::RIGHT_CENTER,
                         key_name(key),
                         FontId::proportional(9.0),
-                        Color32::from_rgb(55, 60, 70),
+                        T.border,
                     );
                 }
             }
@@ -2131,7 +2120,7 @@ impl PianoRoll {
                 pos2(rect.right() - 1.0, rect.top()),
                 pos2(rect.right() - 1.0, rect.bottom()),
             ],
-            Stroke::new(1.0, Color32::from_rgb(52, 56, 66)),
+            Stroke::new(1.0, T.border),
         );
     }
 
@@ -2186,13 +2175,13 @@ impl PianoRoll {
         shared: &SessionShared,
     ) {
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, Rounding::ZERO, Color32::from_rgb(24, 26, 31));
+        p.rect_filled(rect, Rounding::ZERO, T.surface_0);
         p.line_segment(
             [
                 pos2(rect.left(), rect.top()),
                 pos2(rect.right(), rect.top()),
             ],
-            Stroke::new(1.0, Color32::from_rgb(52, 56, 66)),
+            Stroke::new(1.0, T.border),
         );
         let px = self.px_per_tick;
         let track_col = shared
@@ -2219,7 +2208,7 @@ impl PianoRoll {
         ) {
             p.line_segment(
                 [pos2(rect.left(), mid), pos2(rect.right(), mid)],
-                Stroke::new(1.0, Color32::from_rgb(70, 74, 84)),
+                Stroke::new(1.0, T.border_strong),
             );
         }
         for (i, n) in notes.iter().enumerate() {
