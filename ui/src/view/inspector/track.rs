@@ -1,0 +1,244 @@
+use super::super::*;
+
+impl SessionView {
+    pub(in crate::view) fn inspector_bus_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        shared: &SessionShared,
+        bus: BusFocus,
+    ) {
+        let groove = matches!(bus, BusFocus::Groove);
+        let (title, ruta) = if groove {
+            ("GROOVE", "Master solo de la batería del Groove Machine")
+        } else {
+            ("MASTER", "Mezcla completa de pistas, Groove y retorno FX")
+        };
+        let (mut vol, level, eff) = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if groove {
+                (
+                    st.groove_master,
+                    shared.rt.groove_peak(),
+                    Some(shared.rt.mod_groove_master()),
+                )
+            } else {
+                (st.master_volume, shared.rt.peak(MAX_TRACKS), None)
+            }
+        };
+
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(title)
+                    .size(14.0)
+                    .strong()
+                    .color(T.accent_gold),
+            );
+            ui.label(egui::RichText::new("· bus").size(10.0).color(T.text_dim));
+        });
+        ui.label(egui::RichText::new(ruta).size(9.0).color(T.text_dim));
+        ui.separator();
+
+        ui.horizontal(|ui| {
+            if widgets::fader_mixer(ui, &mut vol, 120.0, level, eff, self.mixer_wide) {
+                shared.apply_control(if groove {
+                    ControlCmd::SetGrooveMasterVol { value: vol }
+                } else {
+                    ControlCmd::SetMasterVol { value: vol }
+                });
+            }
+            ui.vertical(|ui| {
+                ui.add_space(8.0);
+                let db = if vol <= 0.0001 {
+                    "-inf".to_string()
+                } else {
+                    format!("{:.1} dB", 20.0 * vol.log10())
+                };
+                ui.label(egui::RichText::new(db).size(10.0).color(T.text_dim));
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Solo inserciones FX")
+                        .size(9.0)
+                        .color(T.accent),
+                );
+            });
+        });
+
+        ui.separator();
+        let chain: Vec<lanzadera_core::track::PluginSlot> = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if groove {
+                st.groove_fx_chain.clone()
+            } else {
+                st.master_fx_chain.clone()
+            }
+        };
+        egui::Frame::none()
+            .fill(T.panel_raised)
+            .rounding(egui::Rounding::same(6.0))
+            .stroke(egui::Stroke::new(1.0, T.strip_border))
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("FX · bus")
+                            .size(11.0)
+                            .strong()
+                            .color(T.text_bright),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !chain.is_empty()
+                            && ui
+                                .small_button("🗑")
+                                .on_hover_text("Vaciar la cadena")
+                                .clicked()
+                        {
+                            shared.set_bus_fx(groove, None, None);
+                        }
+                        if ui
+                            .button("+ FX")
+                            .on_hover_text("Añadir efecto a la cadena del bus")
+                            .clicked()
+                        {
+                            self.windows.browser_visible = true;
+                            self.browser_tab = BrowserTab::Fx;
+                            self.browser_target = if groove {
+                                BrowserTarget::GrooveFx
+                            } else {
+                                BrowserTarget::MasterFx
+                            };
+                            self.browser_mode = if lanzadera_engine::CLAP_ENABLED {
+                                BrowserMode::Clap
+                            } else {
+                                BrowserMode::Vst3
+                            };
+                            self.browser_show_all = false;
+                            self.browser_list = None;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                if chain.is_empty() {
+                    egui::Frame::none()
+                        .fill(T.bg.gamma_multiply(0.85))
+                        .rounding(egui::Rounding::same(4.0))
+                        .stroke(egui::Stroke::new(1.0, T.strip_border.gamma_multiply(0.7)))
+                        .inner_margin(egui::vec2(8.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Sin FX — añade un EQ o un analizador de espectro",
+                                )
+                                .size(10.0)
+                                .color(T.text_dim),
+                            );
+                        });
+                }
+                let bus_id = if groove {
+                    lanzadera_engine::clap_gui::GROOVE_BUS
+                } else {
+                    lanzadera_engine::clap_gui::MASTER_BUS
+                };
+                for (i, slot) in chain.iter().enumerate() {
+                    let stem = std::path::Path::new(&slot.path)
+                        .file_stem()
+                        .and_then(|x| x.to_str())
+                        .unwrap_or(&slot.path)
+                        .to_string();
+                    let slot_fill = if slot.bypass {
+                        T.bg
+                    } else {
+                        Color32::from_rgb(
+                            T.panel.r().saturating_add(12),
+                            T.panel.g().saturating_add(12),
+                            T.panel.b().saturating_add(14),
+                        )
+                    };
+                    let slot_stroke = if slot.bypass {
+                        T.strip_border.gamma_multiply(0.7)
+                    } else {
+                        T.accent.gamma_multiply(0.35)
+                    };
+                    egui::Frame::none()
+                        .fill(slot_fill)
+                        .rounding(egui::Rounding::same(4.0))
+                        .stroke(egui::Stroke::new(1.0, slot_stroke))
+                        .inner_margin(egui::vec2(6.0, 4.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let gui_id = lanzadera_engine::clap_gui::fx_gui_id(bus_id, i);
+                                let (has_gui, gui_open) = lanzadera_engine::clap_gui::state(gui_id);
+                                if ui
+                                    .add_enabled(
+                                        has_gui,
+                                        egui::Button::new(if gui_open {
+                                            "🖥 Cerrar"
+                                        } else {
+                                            "🖥"
+                                        })
+                                        .min_size(vec2(26.0, 18.0)),
+                                    )
+                                    .on_hover_text(if has_gui {
+                                        "Abrir o cerrar la interfaz de este plugin"
+                                    } else {
+                                        "Sin interfaz: al pulsar verás aviso"
+                                    })
+                                    .clicked()
+                                {
+                                    lanzadera_engine::clap_gui::request_toggle(gui_id);
+                                }
+                                let mut by = slot.bypass;
+                                if ui
+                                    .checkbox(&mut by, "")
+                                    .on_hover_text("Bypass (se aplica al reiniciar el audio)")
+                                    .changed()
+                                {
+                                    shared.edit(|st| {
+                                        let chain = if groove {
+                                            &mut st.groove_fx_chain
+                                        } else {
+                                            &mut st.master_fx_chain
+                                        };
+                                        if let Some(sl) = chain.get_mut(i) {
+                                            sl.bypass = by;
+                                        }
+                                    });
+                                    shared
+                                        .audio_restart
+                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                let name_col = if slot.bypass {
+                                    T.text_dim
+                                } else {
+                                    T.text_bright
+                                };
+                                ui.label(
+                                    egui::RichText::new(trunc(&stem, 18))
+                                        .size(10.0)
+                                        .color(name_col),
+                                )
+                                .on_hover_text(&slot.path);
+                                if slot.state.is_some() {
+                                    ui.label(
+                                        egui::RichText::new("●").size(9.0).color(T.accent_green),
+                                    )
+                                    .on_hover_text("Con parámetros guardados");
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button("✕")
+                                            .on_hover_text("Quitar de la cadena")
+                                            .clicked()
+                                        {
+                                            shared.remove_bus_fx(groove, i);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(2.0);
+                }
+            });
+    }
+}
