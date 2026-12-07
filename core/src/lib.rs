@@ -19,6 +19,7 @@ pub mod scene;
 pub mod schedule;
 pub mod session;
 pub mod spsc;
+pub mod toolbar_layout;
 pub mod track;
 
 pub use arrangement::{
@@ -46,6 +47,13 @@ pub use session::{
 };
 pub use spsc::Spsc;
 pub use track::{PluginKind, PluginSlot, Track, TrackKind};
+
+pub use toolbar_layout::{
+    clamp_scale, effective_icon_size, extra_gap, fit, widths_for_groups, Entry as ToolbarEntry,
+    Group as ToolbarGroup, IconSize as ToolbarIconSize, Layout as ToolbarLayout,
+    ALL_GROUPS as TOOLBAR_GROUPS, GROUP_COUNT as TOOLBAR_GROUP_COUNT,
+    UI_SCALES as TOOLBAR_UI_SCALES, WIDE_WINDOW_PX as TOOLBAR_WIDE_WINDOW_PX,
+};
 
 pub const MAX_TRACKS: usize = 32;
 pub const MAX_SCENES: usize = 32;

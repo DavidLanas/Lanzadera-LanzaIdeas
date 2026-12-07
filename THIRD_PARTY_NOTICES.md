@@ -22,6 +22,16 @@ contrario, **no se copia código**: implementaciones son limpias.
 - **hikaru-openlive** — URL listada no disponible (404). No se analiza.
 - **Bitwig / Zrythm** — inspiración de ergonomía; sin clonar UI literal ni assets.
 
+## Inspiración / adaptación de patrones (con atribución)
+
+- **Lynx Share** — https://github.com/Ka1-S/LYNX-SHARE — autor: Ka1-S — AGPL-3.0.
+  - `core/src/toolbar_layout.rs` (Fase 1, barra superior): modelo de layout de
+    toolbar inspirado en el patrón de `src/core/ToolbarLayout.h` de Lynx Share
+    (grupos con id estable/prioridad/alineación, visibilidad, orden serializable,
+    `fit` por prioridad con transporte fijo, `extra_gap`, tamaños de icono y escala).
+    Implementación limpia en Rust para Lanzadera; no se copia código C++ línea a
+    línea. Se adaptan solo grupos/funciones reales de Lanzadera.
+
 ## Componentes de terceros ya incluidos
 
 Ver `README.md` (sección Componentes de terceros) y `vendor/vst3-host`.

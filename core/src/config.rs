@@ -51,6 +51,20 @@ pub struct Config {
     /// Estado del mixer: vista ancha (medidor dB) o estrecha.
     #[serde(default = "yes")]
     pub mixer_wide: bool,
+    /// Orden/visibilidad de la barra superior: "transport,-master,...".
+    /// Vacío = layout por defecto.
+    #[serde(default)]
+    pub toolbar_order: String,
+    /// Tamaño de icono de la barra superior: "small" | "medium" | "large".
+    #[serde(default = "default_toolbar_icon_size")]
+    pub toolbar_icon_size: String,
+    /// Mostrar la barra superior.
+    #[serde(default = "yes")]
+    pub toolbar_visible: bool,
+}
+
+fn default_toolbar_icon_size() -> String {
+    "medium".to_string()
 }
 
 impl Default for Config {
@@ -65,6 +79,9 @@ impl Default for Config {
             window_layout_template: None,
             mixer_show_io: true,
             mixer_wide: true,
+            toolbar_order: String::new(),
+            toolbar_icon_size: default_toolbar_icon_size(),
+            toolbar_visible: true,
         }
     }
 }

@@ -603,6 +603,8 @@ pub struct SessionView {
     pub msg: String,
     /// Hint contextual mostrado en la barra superior al pasar el ratón.
     pub hover_hint: String,
+    /// Layout de la barra superior (orden/visibilidad/icono), persistido en config.
+    pub toolbar_layout: lanzadera_core::ToolbarLayout,
     pub project_path: String,
     /// Proyectos recientes (más nuevo primero, máx. 10). Se guardan en ~/.config/lanzadera/recent.txt
     pub recent_projects: Vec<String>,
@@ -748,6 +750,15 @@ impl Default for SessionView {
             browser_favorites_only: false,
             msg: String::new(),
             hover_hint: String::new(),
+            toolbar_layout: {
+                let mut l = lanzadera_core::ToolbarLayout::make_default();
+                if !cfg.toolbar_order.is_empty() {
+                    l.order_from_string(&cfg.toolbar_order);
+                }
+                l.icon_size = lanzadera_core::ToolbarIconSize::from_id(&cfg.toolbar_icon_size);
+                l.visible = cfg.toolbar_visible;
+                l
+            },
             project_path: "proyecto.lanzadera".into(),
             recent_projects: Self::load_recent_projects(),
             dialog_rx: None,

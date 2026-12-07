@@ -320,6 +320,78 @@ impl SessionView {
                 .size(10.0)
                 .color(T.text_dim),
         );
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.label(egui::RichText::new("Barra superior").strong());
+        let mut tb_changed = false;
+        ui.horizontal(|ui| {
+            ui.label("Iconos:");
+            for (id, label) in [
+                ("small", "Pequeños"),
+                ("medium", "Medios"),
+                ("large", "Grandes"),
+            ] {
+                let sel = self.toolbar_layout.icon_size.id() == id;
+                if ui.selectable_label(sel, label).clicked() {
+                    self.toolbar_layout.icon_size = lanzadera_core::ToolbarIconSize::from_id(id);
+                    tb_changed = true;
+                }
+            }
+        });
+        if ui
+            .checkbox(
+                &mut self.toolbar_layout.visible,
+                "Mostrar paneles de la barra superior",
+            )
+            .changed()
+        {
+            tb_changed = true;
+        }
+        ui.label(
+            egui::RichText::new("Grupos (visibilidad y orden)")
+                .size(10.0)
+                .color(T.text_dim),
+        );
+        let groups: Vec<_> = self
+            .toolbar_layout
+            .entries
+            .iter()
+            .map(|e| (e.group, e.shown))
+            .collect();
+        for (g, shown) in groups {
+            ui.horizontal(|ui| {
+                let mut v = shown;
+                if ui.checkbox(&mut v, g.name()).changed() {
+                    self.toolbar_layout.set_shown(g, v);
+                    tb_changed = true;
+                }
+                if ui.small_button("↑").on_hover_text("Mover arriba").clicked() {
+                    if self.toolbar_layout.move_by(g, -1) {
+                        tb_changed = true;
+                    }
+                }
+                if ui.small_button("↓").on_hover_text("Mover abajo").clicked() {
+                    if self.toolbar_layout.move_by(g, 1) {
+                        tb_changed = true;
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Restablecer barra").clicked() {
+                self.toolbar_layout = lanzadera_core::ToolbarLayout::make_default();
+                tb_changed = true;
+            }
+            ui.label(
+                egui::RichText::new("También: clic derecho sobre la barra de ayuda.")
+                    .size(10.0)
+                    .color(T.text_dim),
+            );
+        });
+        if tb_changed {
+            self.save_toolbar_layout();
+        }
     }
 
     // ── Modal de carga de audio ────────────────────────────────────────────
