@@ -173,7 +173,7 @@ impl SessionView {
                             }
                         });
                     if ui
-                        .small_button("◀")
+                        .add(egui::Button::new("◀").small())
                         .on_hover_text("Paleta anterior")
                         .clicked()
                     {

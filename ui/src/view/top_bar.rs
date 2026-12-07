@@ -32,7 +32,8 @@ impl SessionView {
                     .stroke(egui::Stroke::new(1.0, T.strip_border)),
             )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
+                let sp = self.density.spacing();
+                ui.spacing_mut().item_spacing = egui::vec2(sp.sm, sp.xs * 0.5);
                 // Fila 0: barra de menús (Archivo · Edición · Ver · Pista · Opciones · Ayuda)
                 self.menu_bar(ui, ctx, shared);
                 ui.add_space(1.0);

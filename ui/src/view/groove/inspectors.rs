@@ -495,7 +495,13 @@ impl SessionView {
                                         ))
                                         .size(9.0),
                                     );
-                                    if ui.small_button("✕").clicked() {
+                                    if crate::icons::small_icon_button(
+                                        ui,
+                                        crate::icons::Icon::Close,
+                                        "Quitar",
+                                    )
+                                    .clicked()
+                                    {
                                         remove = Some(rel);
                                     }
                                 });
@@ -1109,7 +1115,13 @@ impl SessionView {
                                 }
                                 ui.label(egui::RichText::new(trunc(&name, 24)).size(10.0))
                                     .on_hover_text(rel);
-                                if ui.small_button("✕").clicked() {
+                                if crate::icons::small_icon_button(
+                                    ui,
+                                    crate::icons::Icon::Close,
+                                    "Quitar",
+                                )
+                                .clicked()
+                                {
                                     remove = Some(rel.clone());
                                 }
                             });

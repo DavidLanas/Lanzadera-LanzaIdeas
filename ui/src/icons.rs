@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Iconos vectoriales simples para la UI (egui painter, sin dependencias).
 
-use egui::{pos2, vec2, Color32, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
+use egui::{pos2, vec2, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -11,10 +11,22 @@ pub enum Icon {
     Eraser,
     Mute,
     TimeSelect,
+    Close,
+    ChevronLeft,
+    ChevronRight,
+    Refresh,
 }
 
 pub fn icon_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Response {
-    let size = Vec2::splat(22.0);
+    icon_button_sized(ui, icon, selected, tip, 22.0)
+}
+
+pub fn small_icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
+    icon_button_sized(ui, icon, false, tip, 16.0)
+}
+
+fn icon_button_sized(ui: &mut Ui, icon: Icon, selected: bool, tip: &str, side: f32) -> Response {
+    let size = Vec2::splat(side);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_text(tip);
     let p = ui.painter();
@@ -36,7 +48,6 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Respon
     let s = Stroke::new(1.2, col);
     match icon {
         Icon::Pointer => {
-            // cursor arrow
             let pts = [
                 pos2(c.x - 4.0, c.y - 6.0),
                 pos2(c.x - 4.0, c.y + 6.0),
@@ -83,6 +94,36 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Respon
             p.line_segment([pos2(c.x - 6.0, c.y), pos2(c.x - 3.0, c.y + 3.0)], s);
             p.line_segment([pos2(c.x + 6.0, c.y), pos2(c.x + 3.0, c.y - 3.0)], s);
             p.line_segment([pos2(c.x + 6.0, c.y), pos2(c.x + 3.0, c.y + 3.0)], s);
+        }
+        Icon::Close => {
+            p.line_segment([pos2(c.x - 4.0, c.y - 4.0), pos2(c.x + 4.0, c.y + 4.0)], s);
+            p.line_segment([pos2(c.x - 4.0, c.y + 4.0), pos2(c.x + 4.0, c.y - 4.0)], s);
+        }
+        Icon::ChevronLeft => {
+            p.line_segment([pos2(c.x + 2.0, c.y - 5.0), pos2(c.x - 3.0, c.y)], s);
+            p.line_segment([pos2(c.x - 3.0, c.y), pos2(c.x + 2.0, c.y + 5.0)], s);
+        }
+        Icon::ChevronRight => {
+            p.line_segment([pos2(c.x - 2.0, c.y - 5.0), pos2(c.x + 3.0, c.y)], s);
+            p.line_segment([pos2(c.x + 3.0, c.y), pos2(c.x - 2.0, c.y + 5.0)], s);
+        }
+        Icon::Refresh => {
+            let r = Rect::from_center_size(c, vec2(9.0, 9.0));
+            p.circle_stroke(c, 4.5, s);
+            p.line_segment(
+                [
+                    pos2(r.right() - 1.0, r.top() - 1.0),
+                    pos2(r.right() - 1.0, r.top() + 3.0),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    pos2(r.right() - 4.0, r.top() + 2.0),
+                    pos2(r.right() - 1.0, r.top() + 3.0),
+                ],
+                s,
+            );
         }
     }
     resp

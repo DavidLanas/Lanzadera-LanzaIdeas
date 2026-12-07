@@ -1644,7 +1644,7 @@ fn render_dock(
                                                 let sid = clip.source_id;
                                                 shared.edit(move |st| { if let Some(l) = st.arrangement.source_mut(sid).and_then(|s| s.automation.get_mut(li)) { l.points.clear(); } });
                                             }
-                                            if ui.small_button("✕").clicked() {
+                                            if crate::icons::small_icon_button(ui, crate::icons::Icon::Close, "Quitar").clicked() {
                                                 let sid = clip.source_id;
                                                 shared.edit(move |st| { if let Some(src) = st.arrangement.source_mut(sid) { if li < src.automation.len() { src.automation.remove(li); } } });
                                             }

@@ -1151,7 +1151,9 @@ impl PianoRoll {
                         }
                     });
                 }
-                if ui.small_button("✕").clicked() {
+                if crate::icons::small_icon_button(ui, crate::icons::Icon::Close, "Quitar")
+                    .clicked()
+                {
                     shared.edit(|st| {
                         if let Some(c) = st
                             .tracks

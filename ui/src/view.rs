@@ -3195,7 +3195,7 @@ impl SessionView {
                                         }
                                     }
                                 });
-                            if ui.small_button("✕").clicked() {
+                            if crate::icons::small_icon_button(ui, crate::icons::Icon::Close, "Quitar").clicked() {
                                 shared.queue_mod_cmd(ModCmd::RemoveRouting { track, id: r.id });
                             }
                         });
@@ -3380,7 +3380,7 @@ impl SessionView {
                                         }
                                     }
                                 });
-                            if ui.small_button("✕").clicked() {
+                            if crate::icons::small_icon_button(ui, crate::icons::Icon::Close, "Quitar").clicked() {
                                 shared.queue_mod_cmd(ModCmd::RemoveRouting { track, id: r.id });
                             }
                         });

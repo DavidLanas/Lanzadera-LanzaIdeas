@@ -270,7 +270,9 @@ impl SessionView {
                     .desired_width(220.0)
                     .hint_text("buscar plugin por nombre o ruta"),
             );
-            if ui.small_button("✕").clicked() {
+            if crate::icons::small_icon_button(ui, crate::icons::Icon::Close, "Limpiar filtro")
+                .clicked()
+            {
                 self.browser_plugin_filter.clear();
             }
         });
