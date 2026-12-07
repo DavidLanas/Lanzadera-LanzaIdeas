@@ -257,6 +257,28 @@ impl SessionView {
     }
 
     pub(super) fn prefs_look(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(egui::RichText::new("Tema").strong());
+        let mut mode = self.theme_mode;
+        egui::ComboBox::from_id_source("theme_mode")
+            .selected_text(match mode {
+                crate::theme::ThemeMode::Dark => "Oscuro",
+                crate::theme::ThemeMode::Light => "Claro",
+                crate::theme::ThemeMode::HighContrast => "Alto contraste",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut mode, crate::theme::ThemeMode::Dark, "Oscuro");
+                ui.selectable_value(&mut mode, crate::theme::ThemeMode::Light, "Claro");
+                ui.selectable_value(
+                    &mut mode,
+                    crate::theme::ThemeMode::HighContrast,
+                    "Alto contraste",
+                );
+            });
+        if mode != self.theme_mode {
+            self.theme_mode = mode;
+            crate::theme::apply_mode(ctx, mode);
+        }
+        ui.add_space(8.0);
         ui.label(egui::RichText::new("Tamaño de la interfaz").strong());
         let r = ui.add(
             egui::Slider::new(&mut self.ui_scale_edit, 0.75..=1.6)
@@ -683,5 +705,4 @@ impl SessionView {
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
     }
-
 }

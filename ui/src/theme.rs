@@ -1,12 +1,76 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 David Lanas
-//! Tokens de color — estética DAW oscura para Lanzadera.
-//! Fase 1: paleta neutral black-gray inspirada visualmente en Futureboard,
-//! acento verde inspirado visualmente en Ponzik. Solo valores visuales;
-//! no cambia semántica de estado ni lógica.
+//! Tokens de diseño — sistema semántico para Lanzadera.
+//! Superficies 0–3, borde, texto primario/secundario/deshabilitado, acento,
+//! estados play/trigger/stop/rec, escala de espaciado y radios.
+//! Mantiene alias legacy (`bg/panel/panel_raised/...`) para compatibilidad.
 use egui::{vec2, Color32, Rounding};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeMode {
+    Dark,
+    Light,
+    HighContrast,
+}
+
+#[derive(Clone, Copy)]
+pub struct Spacing {
+    pub xs: f32, // 4
+    pub sm: f32, // 8
+    pub md: f32, // 12
+    pub lg: f32, // 16
+}
+
+pub const SPACE: Spacing = Spacing {
+    xs: 4.0,
+    sm: 8.0,
+    md: 12.0,
+    lg: 16.0,
+};
+
+#[derive(Clone, Copy)]
+pub struct Radius {
+    pub sm: f32, // 4
+    pub md: f32, // 6
+    pub lg: f32, // 8
+}
+
+pub const RADIUS: Radius = Radius {
+    sm: 4.0,
+    md: 6.0,
+    lg: 8.0,
+};
+
+#[derive(Clone, Copy)]
 pub struct Theme {
+    // Superficies semánticas
+    pub surface_0: Color32,
+    pub surface_1: Color32,
+    pub surface_2: Color32,
+    pub surface_3: Color32,
+    pub border: Color32,
+    pub border_strong: Color32,
+
+    // Texto
+    pub text_primary: Color32,
+    pub text_secondary: Color32,
+    pub text_disabled: Color32,
+
+    // Acento / marca
+    pub accent: Color32,
+    pub accent_hover: Color32,
+    pub accent_active: Color32,
+    pub accent_dim: Color32,
+    pub accent_hot: Color32,
+    pub accent_on: Color32,
+
+    // Estados de transporte/clip
+    pub state_play: Color32,
+    pub state_trigger: Color32,
+    pub state_stop: Color32,
+    pub state_rec: Color32,
+
+    // Legacy aliases (compat)
     pub clip_empty: Color32,
     pub clip_playing: Color32,
     pub clip_triggered: Color32,
@@ -27,12 +91,6 @@ pub struct Theme {
     pub piano_head: Color32,
     pub text_dim: Color32,
     pub text_bright: Color32,
-    pub accent: Color32,
-    pub accent_hover: Color32,
-    pub accent_active: Color32,
-    pub accent_dim: Color32,
-    pub accent_hot: Color32,
-    pub accent_on: Color32,
     pub accent_gold: Color32,
     pub accent_green: Color32,
     pub bg: Color32,
@@ -41,58 +99,179 @@ pub struct Theme {
     pub transport_bg: Color32,
 }
 
-pub const T: Theme = Theme {
-    // Clip states — semántica preservada: play=green, trigger=amber, rec=red.
-    clip_empty: Color32::from_rgb(39, 41, 48), // neutral raised slot
-    clip_playing: Color32::from_rgb(63, 212, 90), // green accent/play
-    clip_triggered: Color32::from_rgb(240, 190, 55), // amber
-    clip_stopping: Color32::from_rgb(230, 140, 50), // orange
-    clip_rec: Color32::from_rgb(220, 55, 55),  // red
+impl Theme {
+    pub const fn dark() -> Self {
+        let surface_0 = Color32::from_rgb(20, 21, 25);
+        let surface_1 = Color32::from_rgb(29, 30, 35);
+        let surface_2 = Color32::from_rgb(39, 41, 48);
+        let surface_3 = Color32::from_rgb(52, 56, 66);
+        let border = Color32::from_rgb(56, 59, 68);
+        let border_strong = Color32::from_rgb(84, 88, 100);
+        let text_primary = Color32::from_rgb(236, 237, 240);
+        let text_secondary = Color32::from_rgb(141, 144, 152);
+        let text_disabled = Color32::from_rgb(96, 99, 108);
+        let accent = Color32::from_rgb(63, 212, 90);
+        let accent_hover = Color32::from_rgb(88, 224, 112);
+        let accent_active = Color32::from_rgb(35, 168, 58);
+        let accent_dim = Color32::from_rgb(35, 168, 58);
+        let accent_hot = Color32::from_rgb(194, 255, 185);
+        let accent_on = Color32::from_rgb(4, 35, 11);
+        let state_play = Color32::from_rgb(63, 212, 90);
+        let state_trigger = Color32::from_rgb(240, 190, 55);
+        let state_stop = Color32::from_rgb(230, 140, 50);
+        let state_rec = Color32::from_rgb(220, 55, 55);
+        Self {
+            surface_0,
+            surface_1,
+            surface_2,
+            surface_3,
+            border,
+            border_strong,
+            text_primary,
+            text_secondary,
+            text_disabled,
+            accent,
+            accent_hover,
+            accent_active,
+            accent_dim,
+            accent_hot,
+            accent_on,
+            state_play,
+            state_trigger,
+            state_stop,
+            state_rec,
+            // legacy
+            clip_empty: surface_2,
+            clip_playing: state_play,
+            clip_triggered: state_trigger,
+            clip_stopping: state_stop,
+            clip_rec: state_rec,
+            strip_bg: Color32::from_rgb(31, 33, 39),
+            strip_border: border,
+            fader_track: Color32::from_rgb(16, 17, 21),
+            fader_thumb: Color32::from_rgb(224, 226, 232),
+            meter_low: state_play,
+            meter_mid: Color32::from_rgb(230, 200, 60),
+            meter_high: Color32::from_rgb(235, 80, 70),
+            knob_bg: Color32::from_rgb(46, 49, 58),
+            knob_arc: accent,
+            piano_white: Color32::from_rgb(236, 237, 240),
+            piano_black: Color32::from_rgb(28, 30, 36),
+            piano_note: accent,
+            piano_head: accent_hot,
+            text_dim: text_secondary,
+            text_bright: text_primary,
+            accent_gold: Color32::from_rgb(200, 165, 80),
+            accent_green: accent,
+            bg: surface_0,
+            panel: surface_1,
+            panel_raised: surface_2,
+            transport_bg: Color32::from_rgb(23, 24, 29),
+        }
+    }
 
-    // Mixer / strips
-    strip_bg: Color32::from_rgb(31, 33, 39),
-    strip_border: Color32::from_rgb(56, 59, 68),
-    fader_track: Color32::from_rgb(16, 17, 21),
-    fader_thumb: Color32::from_rgb(224, 226, 232),
+    pub const fn light() -> Self {
+        let surface_0 = Color32::from_rgb(242, 243, 246);
+        let surface_1 = Color32::from_rgb(255, 255, 255);
+        let surface_2 = Color32::from_rgb(230, 233, 238);
+        let surface_3 = Color32::from_rgb(214, 219, 227);
+        let border = Color32::from_rgb(196, 201, 210);
+        let border_strong = Color32::from_rgb(150, 156, 168);
+        let text_primary = Color32::from_rgb(28, 30, 36);
+        let text_secondary = Color32::from_rgb(86, 90, 100);
+        let text_disabled = Color32::from_rgb(140, 144, 154);
+        let accent = Color32::from_rgb(28, 160, 70);
+        let accent_hover = Color32::from_rgb(40, 180, 85);
+        let accent_active = Color32::from_rgb(20, 120, 52);
+        let accent_dim = Color32::from_rgb(20, 120, 52);
+        let accent_hot = Color32::from_rgb(210, 255, 220);
+        let accent_on = Color32::from_rgb(255, 255, 255);
+        let state_play = Color32::from_rgb(28, 160, 70);
+        let state_trigger = Color32::from_rgb(220, 160, 20);
+        let state_stop = Color32::from_rgb(220, 120, 30);
+        let state_rec = Color32::from_rgb(210, 50, 50);
+        Self {
+            surface_0,
+            surface_1,
+            surface_2,
+            surface_3,
+            border,
+            border_strong,
+            text_primary,
+            text_secondary,
+            text_disabled,
+            accent,
+            accent_hover,
+            accent_active,
+            accent_dim,
+            accent_hot,
+            accent_on,
+            state_play,
+            state_trigger,
+            state_stop,
+            state_rec,
+            clip_empty: surface_2,
+            clip_playing: state_play,
+            clip_triggered: state_trigger,
+            clip_stopping: state_stop,
+            clip_rec: state_rec,
+            strip_bg: Color32::from_rgb(236, 238, 242),
+            strip_border: border,
+            fader_track: Color32::from_rgb(210, 214, 222),
+            fader_thumb: Color32::from_rgb(60, 64, 74),
+            meter_low: state_play,
+            meter_mid: Color32::from_rgb(210, 180, 40),
+            meter_high: Color32::from_rgb(220, 70, 60),
+            knob_bg: Color32::from_rgb(220, 224, 232),
+            knob_arc: accent,
+            piano_white: Color32::from_rgb(252, 252, 252),
+            piano_black: Color32::from_rgb(50, 52, 60),
+            piano_note: accent,
+            piano_head: accent_hover,
+            text_dim: text_secondary,
+            text_bright: text_primary,
+            accent_gold: Color32::from_rgb(170, 130, 40),
+            accent_green: accent,
+            bg: surface_0,
+            panel: surface_1,
+            panel_raised: surface_2,
+            transport_bg: Color32::from_rgb(236, 238, 242),
+        }
+    }
 
-    // Meters — semántica preservada
-    meter_low: Color32::from_rgb(63, 212, 90),
-    meter_mid: Color32::from_rgb(230, 200, 60),
-    meter_high: Color32::from_rgb(235, 80, 70),
+    pub const fn high_contrast() -> Self {
+        let mut t = Self::dark();
+        t.surface_0 = Color32::from_rgb(0, 0, 0);
+        t.surface_1 = Color32::from_rgb(18, 18, 18);
+        t.surface_2 = Color32::from_rgb(34, 34, 34);
+        t.surface_3 = Color32::from_rgb(56, 56, 56);
+        t.border = Color32::from_rgb(140, 140, 140);
+        t.border_strong = Color32::from_rgb(220, 220, 220);
+        t.text_primary = Color32::from_rgb(255, 255, 255);
+        t.text_secondary = Color32::from_rgb(220, 220, 220);
+        t.text_disabled = Color32::from_rgb(160, 160, 160);
+        t.text_dim = t.text_secondary;
+        t.text_bright = t.text_primary;
+        t.bg = t.surface_0;
+        t.panel = t.surface_1;
+        t.panel_raised = t.surface_2;
+        t.strip_bg = t.surface_1;
+        t.strip_border = t.border;
+        t
+    }
+}
 
-    // Controls
-    knob_bg: Color32::from_rgb(46, 49, 58),
-    knob_arc: Color32::from_rgb(63, 212, 90),
+pub const T: Theme = Theme::dark();
+pub const T_LIGHT: Theme = Theme::light();
+pub const T_HIGH_CONTRAST: Theme = Theme::high_contrast();
 
-    // Piano roll
-    piano_white: Color32::from_rgb(236, 237, 240),
-    piano_black: Color32::from_rgb(28, 30, 36),
-    piano_note: Color32::from_rgb(63, 212, 90),
-    piano_head: Color32::from_rgb(194, 255, 185),
-
-    // Text
-    text_dim: Color32::from_rgb(141, 144, 152),
-    text_bright: Color32::from_rgb(236, 237, 240),
-
-    // Accent family — Ponzik-inspired green, reimplemented as original tokens.
-    accent: Color32::from_rgb(63, 212, 90), // #3FD45A
-    accent_hover: Color32::from_rgb(88, 224, 112),
-    accent_active: Color32::from_rgb(35, 168, 58), // deep/dim
-    accent_dim: Color32::from_rgb(35, 168, 58),
-    accent_hot: Color32::from_rgb(194, 255, 185), // glow/highlight
-    accent_on: Color32::from_rgb(4, 35, 11),      // text on accent
-
-    // Legacy semantic accents preserved for existing call sites.
-    accent_gold: Color32::from_rgb(200, 165, 80),
-    accent_green: Color32::from_rgb(63, 212, 90),
-
-    // Surfaces — Futureboard-inspired neutral dark scale.
-    bg: Color32::from_rgb(20, 21, 25),           // near #141519
-    panel: Color32::from_rgb(29, 30, 35),        // near #1D1E23
-    panel_raised: Color32::from_rgb(39, 41, 48), // near #272830
-    transport_bg: Color32::from_rgb(23, 24, 29), // near #17181D
-};
-
+pub fn theme_for_mode(mode: ThemeMode) -> &'static Theme {
+    match mode {
+        ThemeMode::Dark => &T,
+        ThemeMode::Light => &T_LIGHT,
+        ThemeMode::HighContrast => &T_HIGH_CONTRAST,
+    }
+}
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let candidates: &[(&str, &[&str])] = &[
@@ -198,26 +377,34 @@ pub fn semibold_font(size: f32) -> egui::FontId {
 }
 
 pub fn apply(ctx: &egui::Context) {
+    apply_mode(ctx, ThemeMode::Dark);
+}
+
+pub fn apply_mode(ctx: &egui::Context, mode: ThemeMode) {
     install_fonts(ctx);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = T.bg;
-    v.window_fill = T.panel;
-    v.extreme_bg_color = T.fader_track;
-    v.faint_bg_color = T.panel_raised;
-    v.window_rounding = Rounding::same(8.0);
-    v.menu_rounding = Rounding::same(8.0);
-    v.widgets.noninteractive.rounding = Rounding::same(5.0);
-    v.widgets.inactive.rounding = Rounding::same(5.0);
-    v.widgets.hovered.rounding = Rounding::same(5.0);
-    v.widgets.active.rounding = Rounding::same(5.0);
-    v.widgets.noninteractive.bg_fill = T.panel;
-    v.widgets.noninteractive.fg_stroke.color = T.text_bright;
-    v.widgets.inactive.bg_fill = T.panel_raised;
-    v.widgets.inactive.fg_stroke.color = T.text_bright;
-    v.widgets.hovered.bg_fill = Color32::from_rgb(52, 56, 66);
-    v.widgets.hovered.fg_stroke.color = T.text_bright;
-    v.widgets.active.bg_fill = Color32::from_rgb(45, 72, 52);
-    v.widgets.active.fg_stroke.color = T.text_bright;
+    let t = theme_for_mode(mode);
+    let mut v = match mode {
+        ThemeMode::Light => egui::Visuals::light(),
+        ThemeMode::Dark | ThemeMode::HighContrast => egui::Visuals::dark(),
+    };
+    v.panel_fill = t.bg;
+    v.window_fill = t.panel;
+    v.extreme_bg_color = t.fader_track;
+    v.faint_bg_color = t.panel_raised;
+    v.window_rounding = Rounding::same(RADIUS.lg);
+    v.menu_rounding = Rounding::same(RADIUS.lg);
+    v.widgets.noninteractive.rounding = Rounding::same(RADIUS.md - 1.0);
+    v.widgets.inactive.rounding = Rounding::same(RADIUS.md - 1.0);
+    v.widgets.hovered.rounding = Rounding::same(RADIUS.md - 1.0);
+    v.widgets.active.rounding = Rounding::same(RADIUS.md - 1.0);
+    v.widgets.noninteractive.bg_fill = t.panel;
+    v.widgets.noninteractive.fg_stroke.color = t.text_bright;
+    v.widgets.inactive.bg_fill = t.panel_raised;
+    v.widgets.inactive.fg_stroke.color = t.text_bright;
+    v.widgets.hovered.bg_fill = t.surface_3;
+    v.widgets.hovered.fg_stroke.color = t.text_bright;
+    v.widgets.active.bg_fill = t.accent_active;
+    v.widgets.active.fg_stroke.color = t.text_bright;
     v.selection.bg_fill = Color32::from_rgba_unmultiplied(63, 212, 90, 45);
     v.selection.stroke.color = T.accent;
     v.hyperlink_color = T.accent;
