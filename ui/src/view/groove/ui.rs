@@ -160,7 +160,7 @@ impl SessionView {
                             egui::Frame::none()
                                 .fill(Color32::from_rgb(34, 31, 28))
                                 .rounding(Rounding::same(6.0))
-                                .stroke(Stroke::new(1.0, Color32::from_rgb(72, 66, 58)))
+                                .stroke(Stroke::new(1.0, T.border))
                                 .inner_margin(8.0)
                                 .show(ui, |ui| {
                                     egui::ScrollArea::vertical()
@@ -194,7 +194,7 @@ impl SessionView {
     ) {
         let frame = egui::Frame::none()
             .fill(Color32::from_rgb(43, 39, 35))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(78, 70, 60)))
+            .stroke(Stroke::new(1.0, T.border))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::symmetric(10.0, 8.0));
         frame.show(ui, |ui| {
@@ -305,7 +305,7 @@ impl SessionView {
                     .fill(if enabled {
                         Color32::from_rgb(52, 88, 58)
                     } else {
-                        Color32::from_rgb(56, 50, 44)
+                        T.surface_2
                     })
                     .stroke(Stroke::new(
                         1.0,
@@ -334,7 +334,7 @@ impl SessionView {
                 );
                 let (rect, _) = ui.allocate_exact_size(vec2(170.0, 14.0), Sense::hover());
                 let p = ui.painter_at(rect);
-                p.rect_filled(rect, 3.0, Color32::from_rgb(22, 20, 18));
+                p.rect_filled(rect, 3.0, T.surface_0);
                 let cw = rect.width() / 16.0;
                 for i in 0..16 {
                     let r = Rect::from_min_size(
@@ -349,9 +349,9 @@ impl SessionView {
                         if on {
                             T.accent_green
                         } else if beat {
-                            Color32::from_rgb(70, 64, 56)
+                            T.border
                         } else {
-                            Color32::from_rgb(48, 44, 40)
+                            T.surface_2
                         },
                     );
                 }
@@ -369,7 +369,7 @@ impl SessionView {
                 );
                 let meter_rect = ui.allocate_exact_size(vec2(100.0, 12.0), Sense::hover()).0;
                 let mp = ui.painter_at(meter_rect);
-                mp.rect_filled(meter_rect, 2.0, Color32::from_rgb(20, 18, 16));
+                mp.rect_filled(meter_rect, 2.0, T.surface_0);
                 let lvl = gpeak.clamp(0.0, 1.0).sqrt();
                 let fill = Rect::from_min_size(
                     meter_rect.min,
@@ -426,8 +426,8 @@ impl SessionView {
         let cur_rate = kit.snapshot_cfg().get(sel_pad).map(|c| c.rate).unwrap_or(4);
 
         egui::Frame::none()
-            .fill(Color32::from_rgb(40, 36, 32))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(74, 67, 58)))
+            .fill(T.surface_1)
+            .stroke(Stroke::new(1.0, T.border))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::symmetric(8.0, 4.0))
             .show(ui, |ui| {
@@ -564,7 +564,7 @@ impl SessionView {
                                 if on {
                                     T.accent_gold.gamma_multiply(0.85)
                                 } else {
-                                    Color32::from_rgb(52, 48, 42)
+                                    T.surface_2
                                 },
                             ))
                             .clicked()
@@ -626,8 +626,8 @@ impl SessionView {
         let live = kit.snapshot_live();
 
         egui::Frame::none()
-            .fill(Color32::from_rgb(36, 33, 30))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(72, 66, 58)))
+            .fill(T.surface_1)
+            .stroke(Stroke::new(1.0, T.border))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::symmetric(10.0, 8.0))
             .show(ui, |ui| {
@@ -710,22 +710,14 @@ impl SessionView {
                                 ui.allocate_exact_size(vec2(pad_w, pad_h), Sense::click());
                             let p = ui.painter_at(rect);
                             let base = if pattern_mode && filled[slot] {
-                                Color32::from_rgb(52, 47, 40)
+                                T.surface_2
                             } else {
-                                Color32::from_rgb(44, 40, 36)
+                                T.surface_2
                             };
-                            let bg = if selected {
-                                Color32::from_rgb(66, 58, 46)
-                            } else {
-                                base
-                            };
+                            let bg = if selected { T.border } else { base };
                             p.rect_filled(rect, 5.0, bg);
                             let hue = PAD_PALETTE[i % PAD_PALETTE.len()];
-                            let border_col = if selected {
-                                hue
-                            } else {
-                                Color32::from_rgb(84, 76, 66)
-                            };
+                            let border_col = if selected { hue } else { T.border_strong };
                             p.rect_stroke(
                                 rect,
                                 5.0,
@@ -747,11 +739,7 @@ impl SessionView {
                             if !pattern_mode {
                                 let peaks = self.groove_pad_wave_peaks(shared, i);
                                 if peaks.is_empty() {
-                                    p.rect_stroke(
-                                        wf_rect,
-                                        3.0,
-                                        Stroke::new(1.0, Color32::from_rgb(72, 66, 58)),
-                                    );
+                                    p.rect_stroke(wf_rect, 3.0, Stroke::new(1.0, T.border));
                                     p.text(
                                         wf_rect.center(),
                                         Align2::CENTER_CENTER,
@@ -766,9 +754,9 @@ impl SessionView {
                                         &peaks,
                                         None,
                                         &crate::waveform::WaveStyle {
-                                            bg: Color32::from_rgb(28, 26, 24),
+                                            bg: T.surface_0,
                                             wave: hue.gamma_multiply(0.95),
-                                            center: Color32::from_rgb(72, 66, 58),
+                                            center: T.border,
                                             head: T.accent_green,
                                         },
                                     );
@@ -1442,8 +1430,7 @@ impl SessionView {
                                                     egui::RichText::new("M").size(10.0),
                                                 )
                                                 .fill(if mute {
-                                                    Color32::from_rgb(240, 200, 70)
-                                                        .gamma_multiply(0.85)
+                                                    T.state_trigger.gamma_multiply(0.85)
                                                 } else {
                                                     T.panel_raised
                                                 })
@@ -1462,8 +1449,7 @@ impl SessionView {
                                                     egui::RichText::new("S").size(10.0),
                                                 )
                                                 .fill(if solo {
-                                                    Color32::from_rgb(240, 152, 72)
-                                                        .gamma_multiply(0.85)
+                                                    T.state_stop.gamma_multiply(0.85)
                                                 } else {
                                                     T.panel_raised
                                                 })

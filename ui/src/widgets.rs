@@ -103,7 +103,7 @@ fn knob_impl(
     let c = rect.center() - vec2(0.0, size.y * 0.12);
     let p = ui.painter();
     p.circle_filled(c, r, T.knob_bg);
-    p.circle_stroke(c, r, Stroke::new(1.0, Color32::from_gray(70)));
+    p.circle_stroke(c, r, Stroke::new(1.0, T.border_strong));
     let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
     let mut pts = Vec::new();
     let steps = 24;
