@@ -219,14 +219,24 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
             p.rect_filled(
                 Rect::from_min_max(rect.min, Pos2::new(rect.max.x, mid)),
                 4.0,
-                Color32::from_rgba_unmultiplied(63, 212, 90, 26),
+                Color32::from_rgba_unmultiplied(
+                    crate::theme::T.state_play.r(),
+                    crate::theme::T.state_play.g(),
+                    crate::theme::T.state_play.b(),
+                    26,
+                ),
             );
         }
         if bot_hover {
             p.rect_filled(
                 Rect::from_min_max(Pos2::new(rect.min.x, mid), rect.max),
                 4.0,
-                Color32::from_rgba_unmultiplied(232, 92, 92, 26),
+                Color32::from_rgba_unmultiplied(
+                    crate::theme::T.state_rec.r(),
+                    crate::theme::T.state_rec.g(),
+                    crate::theme::T.state_rec.b(),
+                    26,
+                ),
             );
         }
         p.line_segment(
@@ -321,8 +331,16 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
     }
 
     if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(63, 212, 90, 18));
+        ui.painter().rect_filled(
+            rect,
+            4.0,
+            Color32::from_rgba_unmultiplied(
+                crate::theme::T.state_play.r(),
+                crate::theme::T.state_play.g(),
+                crate::theme::T.state_play.b(),
+                18,
+            ),
+        );
     }
     resp.context_menu(|ui| {
         let del = ui.button("🗑 Eliminar escena");
@@ -639,7 +657,12 @@ fn groove_cell(
         ui.painter().rect_filled(
             rect.shrink(0.5),
             4.0,
-            Color32::from_rgba_unmultiplied(240, 170, 60, 28),
+            Color32::from_rgba_unmultiplied(
+                crate::theme::T.state_trigger.r(),
+                crate::theme::T.state_trigger.g(),
+                crate::theme::T.state_trigger.b(),
+                28,
+            ),
         );
     }
     // Groove slots: doble clic abre editor groove (piano roll groove)
@@ -782,7 +805,7 @@ fn clip_cell(
 
     // Botón de estado: indicador + control de transporte/grabación.
     ui.painter()
-        .rect_filled(btn, 3.0, paint(Color32::from_rgb(46, 49, 58)));
+        .rect_filled(btn, 3.0, paint(crate::theme::T.panel_raised));
     ui.painter()
         .rect_stroke(btn, 3.0, Stroke::new(1.0, paint(theme::GRID_LINE)));
     ui.painter().text(
@@ -927,7 +950,12 @@ fn clip_cell(
         ui.painter().rect_filled(
             rect.shrink(0.5),
             4.0,
-            Color32::from_rgba_unmultiplied(63, 212, 90, 14),
+            Color32::from_rgba_unmultiplied(
+                crate::theme::T.state_play.r(),
+                crate::theme::T.state_play.g(),
+                crate::theme::T.state_play.b(),
+                14,
+            ),
         );
     }
 

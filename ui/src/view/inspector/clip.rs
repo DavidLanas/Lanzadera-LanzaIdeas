@@ -299,7 +299,7 @@ impl SessionView {
                         .add(
                             egui::Button::new(egui::RichText::new("M").size(11.0))
                                 .fill(if mute {
-                                    Color32::from_rgb(240, 200, 70).gamma_multiply(0.85)
+                                    T.state_trigger.gamma_multiply(0.85)
                                 } else {
                                     T.panel_raised
                                 })
@@ -313,7 +313,7 @@ impl SessionView {
                         .add(
                             egui::Button::new(egui::RichText::new("S").size(11.0))
                                 .fill(if solo {
-                                    Color32::from_rgb(240, 152, 72).gamma_multiply(0.85)
+                                    T.state_stop.gamma_multiply(0.85)
                                 } else {
                                     T.panel_raised
                                 })

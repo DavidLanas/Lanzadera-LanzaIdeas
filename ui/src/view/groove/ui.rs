@@ -158,7 +158,7 @@ impl SessionView {
                             });
                             ui.add_space(4.0);
                             egui::Frame::none()
-                                .fill(Color32::from_rgb(34, 31, 28))
+                                .fill(T.surface_1)
                                 .rounding(Rounding::same(6.0))
                                 .stroke(Stroke::new(1.0, T.border))
                                 .inner_margin(8.0)
@@ -193,7 +193,7 @@ impl SessionView {
         shared: &Arc<SessionShared>,
     ) {
         let frame = egui::Frame::none()
-            .fill(Color32::from_rgb(43, 39, 35))
+            .fill(T.surface_2)
             .stroke(Stroke::new(1.0, T.border))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::symmetric(10.0, 8.0));
@@ -303,7 +303,12 @@ impl SessionView {
                         .strong(),
                     )
                     .fill(if enabled {
-                        Color32::from_rgb(52, 88, 58)
+                        Color32::from_rgba_unmultiplied(
+                            T.state_play.r(),
+                            T.state_play.g(),
+                            T.state_play.b(),
+                            90,
+                        )
                     } else {
                         T.surface_2
                     })
@@ -312,7 +317,7 @@ impl SessionView {
                         if enabled {
                             T.accent_green
                         } else {
-                            Color32::from_rgb(90, 80, 68)
+                            T.border_strong
                         },
                     )),
                 );
@@ -460,7 +465,7 @@ impl SessionView {
                             .hint_text("frase / idea…"),
                     );
                     if ui
-                        .add(egui::Button::new("Generar").fill(Color32::from_rgb(74, 64, 50)))
+                        .add(egui::Button::new("Generar").fill(T.surface_3))
                         .clicked()
                     {
                         shared.groove.generate(&self.groove_phrase);
@@ -474,7 +479,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(&reading)
                         .size(10.0)
-                        .color(Color32::from_rgb(188, 176, 158)),
+                        .color(T.text_secondary),
                 );
 
                 ui.add_space(4.0);
@@ -778,9 +783,9 @@ impl SessionView {
                                 &name,
                                 FontId::proportional(10.0),
                                 if selected {
-                                    Color32::from_rgb(244, 236, 222)
+                                    T.text_primary
                                 } else {
-                                    Color32::from_rgb(196, 184, 166)
+                                    T.text_secondary
                                 },
                             );
                             let sub = if pattern_mode {
@@ -1098,7 +1103,12 @@ impl SessionView {
                 p.rect_filled(
                     Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom())),
                     0.0,
-                    Color32::from_rgba_unmultiplied(120, 190, 255, 45),
+                    Color32::from_rgba_unmultiplied(
+                        T.selection.r(),
+                        T.selection.g(),
+                        T.selection.b(),
+                        45,
+                    ),
                 );
             }
         }

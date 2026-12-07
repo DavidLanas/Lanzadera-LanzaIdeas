@@ -521,7 +521,7 @@ impl SessionView {
                     }
                     // REC master estéreo (improvisación Clip Launch)
                     let master_rec = shared.master_rec_active.load(std::sync::atomic::Ordering::Relaxed);
-                    let rec_col = if master_rec { egui::Color32::from_rgb(220, 60, 60) } else { T.panel_raised };
+                    let rec_col = if master_rec { T.state_rec } else { T.panel_raised };
                     let rec_btn = ui.add(egui::Button::new(egui::RichText::new("● REC").size(9.0).color(if master_rec { egui::Color32::WHITE } else { T.text_dim })).fill(rec_col).min_size(egui::vec2(44.0, 18.0)));
                     if rec_btn.on_hover_text("Grabar mezcla estéreo (WAV) de la improvisación").clicked() {
                         if master_rec {

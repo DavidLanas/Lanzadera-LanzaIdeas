@@ -413,8 +413,9 @@ pub fn apply_mode(ctx: &egui::Context, mode: ThemeMode) {
     v.widgets.hovered.fg_stroke.color = t.text_bright;
     v.widgets.active.bg_fill = t.accent_active;
     v.widgets.active.fg_stroke.color = t.text_bright;
-    v.selection.bg_fill = Color32::from_rgba_unmultiplied(63, 212, 90, 45);
-    v.selection.stroke.color = T.accent;
+    v.selection.bg_fill =
+        Color32::from_rgba_unmultiplied(t.selection.r(), t.selection.g(), t.selection.b(), 45);
+    v.selection.stroke.color = t.accent;
     v.hyperlink_color = T.accent;
     v.warn_fg_color = Color32::from_rgb(240, 190, 55);
     v.error_fg_color = Color32::from_rgb(235, 80, 70);
