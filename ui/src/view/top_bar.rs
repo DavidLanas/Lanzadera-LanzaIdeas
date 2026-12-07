@@ -161,18 +161,26 @@ impl SessionView {
                             ui.output_mut(|o| o.copied_text = resting.clone());
                             ui.close_menu();
                         }
-                        if active && ui.button("Copiar ayuda").clicked() {
-                            let mut s = hint.text.clone();
+                        if active {
                             if let Some(v) = &hint.value {
-                                if !v.is_empty() {
-                                    if !s.is_empty() {
-                                        s.push(' ');
-                                    }
-                                    s.push_str(v);
+                                if !v.trim().is_empty() && ui.button("Copiar valor").clicked() {
+                                    ui.output_mut(|o| o.copied_text = v.clone());
+                                    ui.close_menu();
                                 }
                             }
-                            ui.output_mut(|o| o.copied_text = s);
-                            ui.close_menu();
+                            if ui.button("Copiar ayuda").clicked() {
+                                let mut s = hint.text.clone();
+                                if let Some(v) = &hint.value {
+                                    if !v.is_empty() {
+                                        if !s.is_empty() {
+                                            s.push(' ');
+                                        }
+                                        s.push_str(v);
+                                    }
+                                }
+                                ui.output_mut(|o| o.copied_text = s);
+                                ui.close_menu();
+                            }
                         }
                         ui.separator();
                         if ui

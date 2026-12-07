@@ -378,7 +378,11 @@ fn op_button(ui: &mut egui::Ui, glyph: OpGlyph, enabled: bool, tip: &str) -> boo
         }
         resp
     });
-    resp.inner.on_hover_text(tip).clicked()
+    let resp = resp.inner.on_hover_text(tip);
+    if resp.hovered() {
+        set_hover_hint_simple(ui.ctx(), tip);
+    }
+    resp.clicked()
 }
 
 /// Estado de visibilidad de ventanas flotantes (estilo FL Studio/LMMS)
