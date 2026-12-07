@@ -3,9 +3,9 @@ use super::*;
 impl SessionView {
     pub(super) fn window_frame() -> egui::Frame {
         egui::Frame::none()
-            .fill(Color32::from_rgb(18, 18, 22))
-            .stroke(Stroke::new(1.0, Color32::from_gray(55)))
-            .rounding(6.0)
+            .fill(T.surface_0)
+            .stroke(Stroke::new(1.0, T.border))
+            .rounding(crate::theme::RADIUS.md)
     }
 
     /// Área útil para las ventanas flotantes: debajo de la barra superior y

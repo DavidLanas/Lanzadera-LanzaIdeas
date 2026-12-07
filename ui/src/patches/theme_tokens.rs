@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 David Lanas
 //! Tokens visuales del Clip Launch / grid.
-//! Fase 1: neutral dark + acento verde, inspirados visualmente en
-//! Futureboard/Ponzik. Reimplementación original; sin cambios de lógica.
+//! Deriva de `theme::T` para mantener una sola fuente de verdad.
+use crate::theme::T;
 use egui::Color32;
 
 // Grid / surfaces
-pub const GRID_LINE: Color32 = Color32::from_rgb(52, 55, 64);
-pub const TRACK_HEADER_BG: Color32 = Color32::from_rgb(31, 33, 39);
-pub const SCENE_COL_BG: Color32 = Color32::from_rgb(21, 23, 27);
-pub const CLIP_BORDER: Color32 = Color32::from_rgb(66, 70, 80);
+pub const GRID_LINE: Color32 = T.border;
+pub const TRACK_HEADER_BG: Color32 = T.strip_bg;
+pub const SCENE_COL_BG: Color32 = T.transport_bg;
+pub const CLIP_BORDER: Color32 = T.border_strong;
 
 // Meters / progress
-pub const METER_BG: Color32 = Color32::from_rgb(20, 21, 25);
-pub const METER_FILL: Color32 = Color32::from_rgb(63, 212, 90);
-pub const PROGRESS_FILL: Color32 = Color32::from_rgb(63, 212, 90);
+pub const METER_BG: Color32 = T.fader_track;
+pub const METER_FILL: Color32 = T.state_play;
+pub const PROGRESS_FILL: Color32 = T.state_play;
 
 // Clip background states — semántica preservada
 pub const CLIP_BG_PLAYING: Color32 = Color32::from_rgb(42, 78, 52);
 pub const CLIP_BG_TRIGGERED: Color32 = Color32::from_rgb(82, 74, 34);
 pub const CLIP_BG_RECORDING: Color32 = Color32::from_rgb(110, 42, 42);
-pub const CLIP_BG_STOPPED: Color32 = Color32::from_rgb(38, 41, 48);
+pub const CLIP_BG_STOPPED: Color32 = T.panel_raised;
 
 // Text / semantic
-pub const BADGE_TEXT: Color32 = Color32::from_rgb(141, 144, 152);
-pub const TEXT_COLOR: Color32 = Color32::from_rgb(236, 237, 240);
-pub const RED: Color32 = Color32::from_rgb(220, 60, 60);
-pub const GRAY: Color32 = Color32::from_rgb(88, 91, 99);
+pub const BADGE_TEXT: Color32 = T.text_secondary;
+pub const TEXT_COLOR: Color32 = T.text_primary;
+pub const RED: Color32 = T.state_rec;
+pub const GRAY: Color32 = T.text_disabled;
 
 // Layout (unchanged)
 pub const HEADER_H: f32 = 48.0;

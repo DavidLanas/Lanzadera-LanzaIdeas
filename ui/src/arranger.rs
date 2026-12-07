@@ -2380,7 +2380,7 @@ fn render_timeline(
     play_tick: u64,
 ) {
     egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(Color32::from_rgb(10, 10, 12)))
+        .frame(egui::Frame::none().fill(T.bg))
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let zoom = snap.arrangement.view.zoom_x.max(0.002);
@@ -2554,15 +2554,15 @@ fn paint_ruler(ui: &mut egui::Ui, st: &mut RulerPaintState) {
             painter.rect_filled(
                 egui::Rect::from_min_max(pos2(x0, ruler.top()), pos2(x1, ruler.bottom())),
                 0.0,
-                egui::Color32::from_rgba_unmultiplied(80, 160, 255, 24),
+                Color32::from_rgba_unmultiplied(T.accent.r(), 140, 255, 24),
             );
             painter.line_segment(
                 [pos2(x0, ruler.top()), pos2(x0, ruler.bottom())],
-                Stroke::new(1.0, egui::Color32::from_rgb(80, 160, 255)),
+                Stroke::new(1.0, Color32::from_rgb(80, 160, 255)),
             );
             painter.line_segment(
                 [pos2(x1, ruler.top()), pos2(x1, ruler.bottom())],
-                Stroke::new(1.0, egui::Color32::from_rgb(80, 160, 255)),
+                Stroke::new(1.0, Color32::from_rgb(80, 160, 255)),
             );
         }
     }
@@ -2603,11 +2603,7 @@ fn paint_track_bg(
             snap.tracks[i].color[2],
         );
         // Pista tintada por color asignado (diferenciación clara vs clip launch)
-        let base = if i % 2 == 0 {
-            Color32::from_rgb(16, 16, 18)
-        } else {
-            Color32::from_rgb(13, 13, 15)
-        };
+        let base = if i % 2 == 0 { T.surface_0 } else { T.bg };
         painter.rect_filled(row, 0.0, base);
         painter.rect_filled(row, 0.0, track_col.gamma_multiply(0.10));
         painter.rect_filled(
@@ -2880,9 +2876,14 @@ fn paint_clips(
                     label,
                     egui::FontId::proportional(9.0),
                     if c.muted {
-                        Color32::from_rgba_unmultiplied(220, 220, 220, 120)
+                        Color32::from_rgba_unmultiplied(
+                            T.text_primary.r(),
+                            T.text_primary.g(),
+                            T.text_primary.b(),
+                            120,
+                        )
                     } else {
-                        Color32::from_rgb(245, 245, 245)
+                        T.text_primary
                     },
                 );
             }
@@ -3339,11 +3340,11 @@ fn paint_loop_region(
         );
         painter.line_segment(
             [pos2(x0, rect.top()), pos2(x0, rect.bottom())],
-            Stroke::new(1.0, egui::Color32::from_rgb(80, 160, 255)),
+            Stroke::new(1.0, Color32::from_rgb(80, 160, 255)),
         );
         painter.line_segment(
             [pos2(x1, rect.top()), pos2(x1, rect.bottom())],
-            Stroke::new(1.0, egui::Color32::from_rgb(80, 160, 255)),
+            Stroke::new(1.0, Color32::from_rgb(80, 160, 255)),
         );
     }
 }
@@ -3426,11 +3427,7 @@ fn paint_band(painter: &egui::Painter, view: &SessionView) {
             0.0,
             egui::Color32::from_rgba_unmultiplied(80, 160, 255, 18),
         );
-        painter.rect_stroke(
-            r,
-            1.0,
-            Stroke::new(1.0, egui::Color32::from_rgb(80, 160, 255)),
-        );
+        painter.rect_stroke(r, 1.0, Stroke::new(1.0, Color32::from_rgb(80, 160, 255)));
     }
 }
 

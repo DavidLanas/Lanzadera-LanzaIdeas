@@ -1214,7 +1214,7 @@ impl SessionView {
 
         // Fondo oscuro global estilo FL Studio / LMMS / Lemon Studio.
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::from_rgb(10, 10, 12)))
+            .frame(egui::Frame::none().fill(T.bg))
             .show(ctx, |_ui| {});
 
         // Clip Launch: grid + mixer + piano roll.
