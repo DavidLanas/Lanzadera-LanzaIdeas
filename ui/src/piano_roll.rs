@@ -667,7 +667,7 @@ impl PianoRoll {
                     }
                 }
                 if resp.hovered() {
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Groove piano roll: clic ciclo (golpe/suave/ghost/vacío) · clic derecho ghost · arrastrar vertical velocidad".to_string()));
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Groove piano roll: clic ciclo (golpe/suave/ghost/vacío) · clic derecho ghost · arrastrar vertical velocidad".to_string())));
                 }
             });
         });
@@ -923,7 +923,7 @@ impl PianoRoll {
                     }
                 }
                 if resp.hovered() {
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Groove piano roll: clic ciclo (golpe/suave/ghost/vacío) · clic derecho ghost · arrastrar vertical velocidad".to_string()));
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Groove piano roll: clic ciclo (golpe/suave/ghost/vacío) · clic derecho ghost · arrastrar vertical velocidad".to_string())));
                 }
             });
         });
@@ -1261,7 +1261,7 @@ impl PianoRoll {
                 }
             }
             if resp.hovered() {
-                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Automatización de clip: clic añade punto, clic derecho borra punto cercano".to_string()));
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Automatización de clip: clic añade punto, clic derecho borra punto cercano".to_string())));
             }
         }
     }
@@ -1285,10 +1285,10 @@ impl PianoRoll {
                     format!("{} · P{} · S{}", clip.name, t+1, s+1))
                     .strong().color(T.accent_gold));
                 ui.separator();
-                let b = ui.small_button("Copiar").on_hover_text("Copiar notas (Ctrl+C)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Copiar notas seleccionadas (Ctrl+C)".to_string())); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Copy); }
-                let b = ui.small_button("Pegar").on_hover_text("Pegar notas (Ctrl+V)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Pegar notas (Ctrl+V)".to_string())); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Paste); }
-                let b = ui.small_button("Duplicar").on_hover_text("Duplicar selección (Ctrl+D)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Duplicar selección (Ctrl+D)".to_string())); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Duplicate); }
-                let b = ui.small_button("Cortar").on_hover_text("Cortar notas (Ctrl+X)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Cortar notas (Ctrl+X)".to_string())); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Cut); }
+                let b = ui.small_button("Copiar").on_hover_text("Copiar notas (Ctrl+C)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Copiar notas seleccionadas (Ctrl+C)".to_string()))); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Copy); }
+                let b = ui.small_button("Pegar").on_hover_text("Pegar notas (Ctrl+V)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Pegar notas (Ctrl+V)".to_string()))); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Paste); }
+                let b = ui.small_button("Duplicar").on_hover_text("Duplicar selección (Ctrl+D)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Duplicar selección (Ctrl+D)".to_string()))); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Duplicate); }
+                let b = ui.small_button("Cortar").on_hover_text("Cortar notas (Ctrl+X)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Cortar notas (Ctrl+X)".to_string()))); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Cut); }
                 ui.separator();
                 for (m, lbl, tip) in [(RollMode::Draw, "✏ D", "Dibujar notas (D)"),
                                        (RollMode::Select, "⬚ S", "Seleccionar notas (S)"),
@@ -1298,7 +1298,7 @@ impl PianoRoll {
                     let r = ui.add(egui::Button::new(egui::RichText::new(lbl).size(11.0)).small()
                         .fill(if active { T.accent.gamma_multiply(0.45) } else { T.panel_raised }))
                         .on_hover_text(tip);
-                    if r.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), tip.to_string())); }
+                    if r.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple(tip.to_string()))); }
                     if r.clicked() { self.mode = m; }
                 }
                 ui.separator();
@@ -1309,7 +1309,7 @@ impl PianoRoll {
                 ui.add(egui::DragValue::new(&mut self.quant_amount).range(0.0..=1.0).speed(0.01).prefix("Q start ")).on_hover_text("Cantidad de cuantización (inicio)");
                 ui.add(egui::DragValue::new(&mut self.quant_end_amount).range(0.0..=1.0).speed(0.01).prefix("Q end ")).on_hover_text("Cantidad de cuantización (final)");
                 let qbtn = ui.small_button("Cuantizar").on_hover_text("Cuantizar notas al grid seleccionado");
-                if qbtn.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Cuantizar notas al grid (inicio/final)".to_string())); }
+                if qbtn.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Cuantizar notas al grid (inicio/final)".to_string()))); }
                 if qbtn.clicked() {
                     let q = self.quant.max(1) as f32;
                     let amt_s = self.quant_amount.clamp(0.0, 1.0);

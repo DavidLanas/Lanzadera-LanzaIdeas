@@ -91,13 +91,31 @@ fn knob_impl(
         *value = default;
         changed = true;
     }
-    let hint = format!(
-        "{label}: arrastrar para ajustar · doble clic = valor por defecto · Shift = ajuste fino"
-    );
-    resp.clone().on_hover_text(hint.clone());
-    if resp.hovered() {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), hint));
+    let hint_text = if label.is_empty() {
+        "Arrastrar para ajustar · doble clic = valor por defecto · Shift = ajuste fino".to_string()
+    } else {
+        format!("{label}: arrastrar · doble clic = defecto · Shift = fino")
+    };
+    let val_str = if (max - min) >= 10.0 {
+        format!("{:.1}", *value)
+    } else {
+        format!("{:.2}", *value)
+    };
+    resp.clone()
+        .on_hover_text(format!("{hint_text}  [{val_str}]"));
+    if resp.hovered() || resp.dragged() {
+        crate::view::set_hover_hint(
+            ui.ctx(),
+            crate::view::HoverHint::with_value(
+                if label.is_empty() {
+                    "Valor".to_string()
+                } else {
+                    label.to_string()
+                },
+                val_str.clone(),
+                resp.dragged(),
+            ),
+        );
     }
 
     let c = rect.center() - vec2(0.0, size.y * 0.12);
@@ -199,11 +217,20 @@ fn fader_impl(
             changed = true;
         }
     }
-    let hint = "Fader: arrastrar o clic para ajustar · Shift = ajuste fino · doble clic en knobs = valor por defecto".to_string();
-    resp.clone().on_hover_text(hint.clone());
-    if resp.hovered() {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), hint));
+    let db_val = if *value <= 0.00001 {
+        -60.0
+    } else {
+        20.0 * (*value).max(1e-6).log10()
+    };
+    let hint_text = "Fader: arrastrar o clic para ajustar · Shift = ajuste fino".to_string();
+    let val_str = format!("{db_val:+.1} dB");
+    resp.clone()
+        .on_hover_text(format!("{hint_text}  [{val_str}]"));
+    if resp.hovered() || resp.dragged() {
+        crate::view::set_hover_hint(
+            ui.ctx(),
+            crate::view::HoverHint::with_value("Volumen", val_str, resp.dragged()),
+        );
     }
     let track = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(10.0, height));
     let p = ui.painter();

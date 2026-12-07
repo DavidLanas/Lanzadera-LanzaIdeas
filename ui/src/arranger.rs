@@ -436,7 +436,7 @@ fn render_toolbar(
             let selected = snap.arrangement.view.tool == tool;
             let r = crate::icons::icon_button(ui, icon, selected, tip);
             if r.clicked() { set_view(shared, move |v| v.tool = tool); }
-            if r.hovered() { view.hover_hint = tip.into(); }
+            if r.hovered() { view.hover_hint = crate::view::HoverHint::simple(tip); }
         }
         ui.separator();
         let mut snap_sel = snap.arrangement.view.grid.snap;
@@ -445,31 +445,31 @@ fn render_toolbar(
                 if ui.selectable_value(&mut snap_sel, s, s.label()).clicked() { let s = snap_sel; set_view(shared, move |v| v.grid.snap = s); }
             }
         });
-        if snap_resp.response.hovered() { view.hover_hint = "Snap de la grilla (cuantización al mover/crear)".into(); }
+        if snap_resp.response.hovered() { view.hover_hint = crate::view::HoverHint::simple("Snap de la grilla (cuantización al mover/crear)"); }
         let mut triplet = snap.arrangement.view.grid.triplet;
         let trip = ui.checkbox(&mut triplet, "3");
         if trip.changed() { set_view(shared, move |v| v.grid.triplet = triplet); }
-        if trip.hovered() { view.hover_hint = "Snap en tresillo".into(); }
+        if trip.hovered() { view.hover_hint = crate::view::HoverHint::simple("Snap en tresillo"); }
         let mut off = snap.arrangement.view.grid.off;
         let offc = ui.checkbox(&mut off, "off");
         if offc.changed() { set_view(shared, move |v| v.grid.off = off); }
-        if offc.hovered() { view.hover_hint = "Desactivar snap (movimiento libre)".into(); }
+        if offc.hovered() { view.hover_hint = crate::view::HoverHint::simple("Desactivar snap (movimiento libre)"); }
         ui.separator();
         let mut zoom = snap.arrangement.view.zoom_x;
         let zoomed = ui.add(egui::DragValue::new(&mut zoom).speed(0.001).range(0.002..=0.5).prefix("zoom "));
         if zoomed.changed() { apply_zoom(ui.ctx(), shared, view, zoom); }
-        if zoomed.hovered() { view.hover_hint = "Zoom horizontal (Ctrl+rueda / Ctrl+0 reset)".into(); }
-        let zb = ui.button("-"); if zb.clicked() { apply_zoom_by(ui.ctx(), shared, view, 0.8, snap); } if zb.hovered() { view.hover_hint = "Alejar zoom".into(); }
-        let zbp = ui.button("+"); if zbp.clicked() { apply_zoom_by(ui.ctx(), shared, view, 1.25, snap); } if zbp.hovered() { view.hover_hint = "Acercar zoom".into(); }
+        if zoomed.hovered() { view.hover_hint = crate::view::HoverHint::simple("Zoom horizontal (Ctrl+rueda / Ctrl+0 reset)"); }
+        let zb = ui.button("-"); if zb.clicked() { apply_zoom_by(ui.ctx(), shared, view, 0.8, snap); } if zb.hovered() { view.hover_hint = crate::view::HoverHint::simple("Alejar zoom"); }
+        let zbp = ui.button("+"); if zbp.clicked() { apply_zoom_by(ui.ctx(), shared, view, 1.25, snap); } if zbp.hovered() { view.hover_hint = crate::view::HoverHint::simple("Acercar zoom"); }
         ui.separator();
         let mut loop_en = snap.arrangement.loop_region.enabled;
-        let lc = ui.checkbox(&mut loop_en, "loop"); if lc.changed() { shared.edit(|st| st.arrangement.loop_region.enabled = loop_en); } if lc.hovered() { view.hover_hint = "Activar/desactivar región de loop".into(); }
+        let lc = ui.checkbox(&mut loop_en, "loop"); if lc.changed() { shared.edit(|st| st.arrangement.loop_region.enabled = loop_en); } if lc.hovered() { view.hover_hint = crate::view::HoverHint::simple("Activar/desactivar región de loop"); }
         let mut ls = snap.arrangement.loop_region.start_tick;
         let mut le = snap.arrangement.loop_region.end_tick;
-        let lsr = ui.add(egui::DragValue::new(&mut ls).speed(480.0).prefix("in ")); if lsr.changed() { shared.edit(move |st| st.arrangement.loop_region.start_tick = ls); } if lsr.hovered() { view.hover_hint = "Inicio del loop (ticks)".into(); }
-        let ler = ui.add(egui::DragValue::new(&mut le).speed(480.0).prefix("out ")); if ler.changed() { shared.edit(move |st| st.arrangement.loop_region.end_tick = le); } if ler.hovered() { view.hover_hint = "Fin del loop (ticks)".into(); }
+        let lsr = ui.add(egui::DragValue::new(&mut ls).speed(480.0).prefix("in ")); if lsr.changed() { shared.edit(move |st| st.arrangement.loop_region.start_tick = ls); } if lsr.hovered() { view.hover_hint = crate::view::HoverHint::simple("Inicio del loop (ticks)"); }
+        let ler = ui.add(egui::DragValue::new(&mut le).speed(480.0).prefix("out ")); if ler.changed() { shared.edit(move |st| st.arrangement.loop_region.end_tick = le); } if ler.hovered() { view.hover_hint = crate::view::HoverHint::simple("Fin del loop (ticks)"); }
         let mut follow = snap.arrangement.view.follow_playhead;
-        let fc = ui.checkbox(&mut follow, "seguir"); if fc.changed() { set_view(shared, move |v| v.follow_playhead = follow); } if fc.hovered() { view.hover_hint = "Seguir playhead durante reproducción".into(); }
+        let fc = ui.checkbox(&mut follow, "seguir"); if fc.changed() { set_view(shared, move |v| v.follow_playhead = follow); } if fc.hovered() { view.hover_hint = crate::view::HoverHint::simple("Seguir playhead durante reproducción"); }
         ui.separator();
         if ui.small_button("+Marc").on_hover_text("Añadir marcador en cursor").clicked() { add_marker(shared, snap.arrangement.view.cursor_tick); }
         if ui.small_button("◀M").on_hover_text("Ir a marcador anterior").clicked() {
@@ -497,7 +497,7 @@ fn render_toolbar(
             });
         }
         ui.label(RichText::new(format!("{} BPM", snap.tempo.round() as i64)).size(11.0).color(T.text_dim));
-        let sh = ui.button("Atajos"); if sh.clicked() { view.show_shortcuts = true; } if sh.hovered() { view.hover_hint = "Mostrar atajos de teclado del arranger".into(); }
+        let sh = ui.button("Atajos"); if sh.clicked() { view.show_shortcuts = true; } if sh.hovered() { view.hover_hint = crate::view::HoverHint::simple("Mostrar atajos de teclado del arranger"); }
     });
 }
 
@@ -572,25 +572,25 @@ fn render_dock(
     let open = snap.arrangement.view.dock_open;
     ui.horizontal(|ui| {
                 let arrow = if open { "▾" } else { "▸" };
-                let b = ui.button(format!("{} Editor / Mixer", arrow)); if b.hovered() { view.hover_hint = "Mostrar/ocultar dock inferior".into(); } if b.clicked() { set_view(shared, |v| v.dock_open = !v.dock_open); }
+                let b = ui.button(format!("{} Editor / Mixer", arrow)); if b.hovered() { view.hover_hint = crate::view::HoverHint::simple("Mostrar/ocultar dock inferior"); } if b.clicked() { set_view(shared, |v| v.dock_open = !v.dock_open); }
                 ui.separator();
                 let mut repeats = view.arranger_pass_repeats;
                 let mut length = view.arranger_pass_length_ticks;
-                let r = ui.add(egui::DragValue::new(&mut repeats).speed(1.0).range(1..=64).prefix("rep ")); if r.hovered() { view.hover_hint = "Repeticiones al pasar escena al arranger".into(); } if r.changed() { view.arranger_pass_repeats = repeats; }
-                let r = ui.add(egui::DragValue::new(&mut length).speed(480.0).range(0..=1_000_000).prefix("len ")); if r.hovered() { view.hover_hint = "Longitud forzada (ticks, 0=auto) al pasar escena".into(); } if r.changed() { view.arranger_pass_length_ticks = length; }
-                let b = ui.button("Pasar escena →").on_hover_text("Crea clips en el arranger desde la escena seleccionada"); if b.hovered() { view.hover_hint = "Pasar escena seleccionada al arranger".into(); } if b.clicked() {
+                let r = ui.add(egui::DragValue::new(&mut repeats).speed(1.0).range(1..=64).prefix("rep ")); if r.hovered() { view.hover_hint = crate::view::HoverHint::simple("Repeticiones al pasar escena al arranger"); } if r.changed() { view.arranger_pass_repeats = repeats; }
+                let r = ui.add(egui::DragValue::new(&mut length).speed(480.0).range(0..=1_000_000).prefix("len ")); if r.hovered() { view.hover_hint = crate::view::HoverHint::simple("Longitud forzada (ticks, 0=auto) al pasar escena"); } if r.changed() { view.arranger_pass_length_ticks = length; }
+                let b = ui.button("Pasar escena →").on_hover_text("Crea clips en el arranger desde la escena seleccionada"); if b.hovered() { view.hover_hint = crate::view::HoverHint::simple("Pasar escena seleccionada al arranger"); } if b.clicked() {
                     let (scene, at) = { let st = shared.state.lock().unwrap_or_else(|e| e.into_inner()); (st.selected_scene, snap.arrangement.view.cursor_tick) };
                     let length_ticks = if length == 0 { None } else { Some(length) };
                     let _ = pass_scene_to_arranger(shared, scene, at, repeats, length_ticks);
                 }
                 let capturing = shared.arranger_capture.load(Ordering::Relaxed);
-                let cap = ui.selectable_label(capturing, "Capturar launcher").on_hover_text("Graba lanzamientos/cambios de escena en arranger"); if cap.hovered() { view.hover_hint = "Armar/desarmar captura de lanzamientos del Clip Launch al Arranger".into(); } if cap.clicked() { if capturing { shared.finish_arranger_capture(); } shared.arranger_capture.store(!capturing, Ordering::Relaxed); }
+                let cap = ui.selectable_label(capturing, "Capturar launcher").on_hover_text("Graba lanzamientos/cambios de escena en arranger"); if cap.hovered() { view.hover_hint = crate::view::HoverHint::simple("Armar/desarmar captura de lanzamientos del Clip Launch al Arranger"); } if cap.clicked() { if capturing { shared.finish_arranger_capture(); } shared.arranger_capture.store(!capturing, Ordering::Relaxed); }
                 let write_clip = shared.write_clip_automation.load(std::sync::atomic::Ordering::Relaxed);
                 let wbtn = ui.selectable_label(
                     write_clip,
                     if write_clip { "Escribir auto. en clip" } else { "Escribir auto. en pista" },
                 ).on_hover_text("Destino al grabar automatización en vivo: Clip (source, viaja con el clip) o Pista (timeline del arranger)");
-                if wbtn.hovered() { view.hover_hint = "Destino de automatización al grabar: clip (source) o pista (timeline)".into(); }
+                if wbtn.hovered() { view.hover_hint = crate::view::HoverHint::simple("Destino de automatización al grabar: clip (source) o pista (timeline)"); }
                 if wbtn.clicked() { shared.write_clip_automation.store(!write_clip, std::sync::atomic::Ordering::Relaxed); }
                 if open {
                     for tab in [DockTab::Editor, DockTab::Mixer, DockTab::Automation, DockTab::Inspector] {
@@ -1761,7 +1761,7 @@ fn render_dock(
                                             }
                                         }
                                         if resp.hovered() {
-                                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Automatización clip: clic añade punto, arrastrar mueve punto, clic derecho borra, curva seleccionable".to_string()));
+                                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Automatización clip: clic añade punto, arrastrar mueve punto, clic derecho borra, curva seleccionable".to_string())));
                                         }
                                     }
                                 });
@@ -1948,8 +1948,10 @@ fn render_dock(
                         ] {
                             let b = ui.button(label);
                             if b.hovered() {
-                                view.hover_hint =
-                                    format!("Añadir lane de automatización de pista: {}", label);
+                                view.hover_hint = crate::view::HoverHint::simple(format!(
+                                    "Añadir lane de automatización de pista: {}",
+                                    label
+                                ));
                             }
                             if b.clicked() {
                                 let target = target.clone();
@@ -2270,11 +2272,11 @@ fn render_tracks(
             let hrect = egui::Rect::from_min_max(corner.left_top() + egui::vec2(58.0, 5.0), corner.left_top() + egui::vec2(120.0, 25.0));
             let resp_h = ui.put(hrect, egui::DragValue::new(&mut h).speed(1.0).range(24.0..=200.0).prefix("h "));
             if resp_h.changed() { set_view(shared, move |v| v.track_height = h); }
-            if resp_h.hovered() { view.hover_hint = "Altura de pistas en el arranger".into(); }
+            if resp_h.hovered() { view.hover_hint = crate::view::HoverHint::simple("Altura de pistas en el arranger"); }
             let addr = egui::Rect::from_min_max(corner.right_top() + egui::vec2(-24.0, 4.0), corner.right_bottom() + egui::vec2(-4.0, -4.0));
             let add_resp = ui.put(addr, egui::Button::new(egui::RichText::new("+").size(11.0)).min_size(addr.size()));
             if add_resp.clicked() { add_track_end(shared); }
-            if add_resp.hovered() { view.hover_hint = "Añadir pista al final".into(); }
+            if add_resp.hovered() { view.hover_hint = crate::view::HoverHint::simple("Añadir pista al final"); }
             // Importante: sin widgets extra aquí; el scroll debe arrancar alineado con el canvas.
             egui::ScrollArea::vertical().id_source("arranger_headers_scroll").scroll_offset(egui::Vec2::new(0.0, view.arr_v_scroll)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -2320,26 +2322,26 @@ fn render_tracks(
                     };
 
                     let (m_clk, m_hov) = btn("M", tr.mute, "Mute: silencia la pista", ui);
-                    if m_hov { view.hover_hint = "M (Mute): silencia la pista".into(); }
+                    if m_hov { view.hover_hint = crate::view::HoverHint::simple("M (Mute): silencia la pista"); }
                     if m_clk { let tid = tr.id; shared.edit(move |st| { if let Some(t) = st.tracks.iter_mut().find(|t| t.id == tid) { t.mute = !t.mute; } }); }
 
                     let (s_clk, s_hov) = btn("S", tr.solo, "Solo: escucha solo esta pista", ui);
-                    if s_hov { view.hover_hint = "S (Solo): escucha solo esta pista".into(); }
+                    if s_hov { view.hover_hint = crate::view::HoverHint::simple("S (Solo): escucha solo esta pista"); }
                     if s_clk { let tid = tr.id; shared.edit(move |st| { if let Some(t) = st.tracks.iter_mut().find(|t| t.id == tid) { t.solo = !t.solo; } }); }
 
                     let (r_clk, r_hov) = btn("R", tr.arm, "Armar pista para grabación", ui);
-                    if r_hov { view.hover_hint = "R (Arm): arma la pista para grabar".into(); }
+                    if r_hov { view.hover_hint = crate::view::HoverHint::simple("R (Arm): arma la pista para grabar"); }
                     if r_clk { let tid = tr.id; shared.edit(move |st| { if let Some(t) = st.tracks.iter_mut().find(|t| t.id == tid) { t.arm = !t.arm; } }); }
 
                     // Botón de modo fuente (Launcher/Arranger) — separado para no solapar R
                     let (l_clk, l_hov) = btn("L", tr.source_mode == TrackSourceMode::Launcher, "Fuente Launcher", ui);
-                    if l_hov { view.hover_hint = "L (Launcher): la pista lee clips desde Clip Launch en vez del arranger".into(); }
+                    if l_hov { view.hover_hint = crate::view::HoverHint::simple("L (Launcher): la pista lee clips desde Clip Launch en vez del arranger"); }
                     if l_clk { let tid = tr.id; shared.edit(move |st| { if let Some(t) = st.tracks.iter_mut().find(|t| t.id == tid) { t.source_mode = if t.source_mode == TrackSourceMode::Launcher { TrackSourceMode::Arranger } else { TrackSourceMode::Launcher }; } }); }
 
                     // Botón Automatización (estructura lista para fase siguiente)
                     let auto_open = view.arr_auto_tracks.contains(&tr.id);
                     let (a_clk, a_hov) = btn("A", auto_open, "Automatización", ui);
-                    if a_hov { view.hover_hint = "A (Automatización): activar edición de automatización en la pista (clic añade punto, arrastrar mueve, clic derecho borra)".into(); }
+                    if a_hov { view.hover_hint = crate::view::HoverHint::simple("A (Automatización): activar edición de automatización en la pista (clic añade punto, arrastrar mueve, clic derecho borra)"); }
                     if a_clk {
                         if auto_open { view.arr_auto_tracks.remove(&tr.id); }
                         else {
@@ -4474,7 +4476,10 @@ fn interact_canvas(
         let b = ui.button("Duplicar");
         if b.hovered() {
             ui.ctx().data_mut(|d| {
-                d.insert_temp(egui::Id::new("hover_hint"), "Duplicar clip".to_string())
+                d.insert_temp(
+                    egui::Id::new("hover_hint"),
+                    crate::view::HoverHint::simple("Duplicar clip".to_string()),
+                )
             });
         }
         if b.clicked() {

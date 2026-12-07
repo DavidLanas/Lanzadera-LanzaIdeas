@@ -86,9 +86,7 @@ impl SessionView {
                         )
                         .on_hover_text(tip);
                     if r.hovered() {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::new("hover_hint"), tip.to_string())
-                        });
+                        set_hover_hint_simple(ui.ctx(), tip.to_string());
                     }
                     r.clicked()
                 };

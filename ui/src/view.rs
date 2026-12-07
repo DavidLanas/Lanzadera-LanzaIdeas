@@ -161,7 +161,7 @@ fn window_toggle(
     glyph: WindowGlyph,
     tip: &str,
     active: bool,
-    hover_hint: &mut String,
+    hover_hint: &mut HoverHint,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
     let fill = window_toggle_fill(active, resp.hovered());
@@ -265,7 +265,7 @@ fn window_toggle(
         }
     }
     if resp.hovered() {
-        *hover_hint = tip.to_string();
+        *hover_hint = HoverHint::simple(tip.to_string());
     }
     resp.on_hover_text(tip).clicked()
 }
@@ -476,6 +476,45 @@ pub enum InspectorFocus {
     Browser,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HoverHint {
+    pub text: String,
+    pub value: Option<String>,
+    pub active: bool,
+}
+
+impl HoverHint {
+    pub fn simple(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            value: None,
+            active: false,
+        }
+    }
+    pub fn with_value(text: impl Into<String>, value: impl Into<String>, active: bool) -> Self {
+        Self {
+            text: text.into(),
+            value: Some(value.into()),
+            active,
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.value.as_deref().unwrap_or("").trim().is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.value = None;
+        self.active = false;
+    }
+}
+
+pub(super) fn set_hover_hint(ctx: &egui::Context, hint: HoverHint) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), hint));
+}
+pub(super) fn set_hover_hint_simple(ctx: &egui::Context, text: impl Into<String>) {
+    set_hover_hint(ctx, HoverHint::simple(text));
+}
+
 /// Bus del mixer con vista propia en el Inspector (solo permite insertar FX).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusFocus {
@@ -602,7 +641,7 @@ pub struct SessionView {
     pub browser_favorites_only: bool,
     pub msg: String,
     /// Hint contextual mostrado en la barra superior al pasar el ratón.
-    pub hover_hint: String,
+    pub hover_hint: HoverHint,
     /// Layout de la barra superior (orden/visibilidad/icono), persistido en config.
     pub toolbar_layout: lanzadera_core::ToolbarLayout,
     pub project_path: String,
@@ -749,7 +788,7 @@ impl Default for SessionView {
             browser_filter: String::new(),
             browser_favorites_only: false,
             msg: String::new(),
-            hover_hint: String::new(),
+            hover_hint: HoverHint::default(),
             toolbar_layout: {
                 let mut l = lanzadera_core::ToolbarLayout::make_default();
                 if !cfg.toolbar_order.is_empty() {
@@ -2549,14 +2588,23 @@ impl SessionView {
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(92.0);
-                    let lbl = ui.label(
-                        egui::RichText::new("FX RET")
-                            .size(11.0)
-                            .color(T.accent)
-                            .strong(),
-                    )
-                    .on_hover_text("Bus de retorno compartido por los sends de todas las pistas");
-                    if lbl.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Bus FX de retorno (reverb/delay/chorus/drive) alimentado por sends".to_string())); }
+                    let lbl = ui
+                        .label(
+                            egui::RichText::new("FX RET")
+                                .size(11.0)
+                                .color(T.accent)
+                                .strong(),
+                        )
+                        .on_hover_text(
+                            "Bus de retorno compartido por los sends de todas las pistas",
+                        );
+                    if lbl.hovered() {
+                        set_hover_hint_simple(
+                            ui.ctx(),
+                            "Bus FX de retorno (reverb/delay/chorus/drive) alimentado por sends"
+                                .to_string(),
+                        );
+                    }
                     egui::ComboBox::from_id_source("fx_return_mode")
                         .width(80.0)
                         .selected_text(fx_return_label(mode))
@@ -3487,7 +3535,7 @@ impl SessionView {
                     let sr = ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("FX").size(9.0).color(T.accent));
                         let sldr = ui.add(egui::Slider::new(&mut send, 0.0..=1.0).show_value(false));
-                        if sldr.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Envío al bus FX (S1)".to_string())); }
+                        if sldr.hovered() { set_hover_hint_simple(ui.ctx(), "Envío al bus FX (S1)".to_string()); }
                         if sldr.changed() {
                             cmds.push(ControlCmd::SetSend { track: t as u8, send: 0, value: send });
                         }
@@ -3496,7 +3544,7 @@ impl SessionView {
                             ui.label(egui::RichText::new(format!("∼{:.2}", eff)).size(8.0).color(T.accent_gold));
                         }
                     }).response.on_hover_text("Envío al bus de retorno (S1). S2–S4 por MIDI/modulación");
-                    if sr.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), "Envío al bus de retorno (S1). S2–S4 por MIDI/modulación".to_string())); }
+                    if sr.hovered() { set_hover_hint_simple(ui.ctx(), "Envío al bus de retorno (S1). S2–S4 por MIDI/modulación".to_string()); }
                 } else {
                     ui.add_space(50.0);
                 }

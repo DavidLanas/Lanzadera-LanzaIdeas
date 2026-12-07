@@ -89,31 +89,70 @@ impl SessionView {
 
                     // Hint / estado (ocupa el resto)
                     let ctx_hint = ctx
-                        .data(|d| d.get_temp::<String>(egui::Id::new("hover_hint")))
+                        .data(|d| d.get_temp::<HoverHint>(egui::Id::new("hover_hint")))
                         .unwrap_or_default();
                     let hint = if !self.hover_hint.is_empty() {
                         self.hover_hint.clone()
                     } else if !ctx_hint.is_empty() {
-                        ctx_hint
+                        ctx_hint.clone()
                     } else {
-                        String::new()
+                        HoverHint::default()
                     };
-                    let active = hint.trim().len() > 0;
+                    let active = !hint.is_empty();
                     let resting = self.toolbar_hint_resting(shared, audio_on);
-                    let show_text = if active {
-                        hint.clone()
-                    } else {
-                        resting.clone()
-                    };
-                    let hint_color = if active { T.accent_gold } else { T.text_dim };
                     let avail = ui.available_width().max(80.0);
-                    let hint_resp = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(show_text).size(9.5).color(hint_color),
+                    let hint_resp = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(avail, 18.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(avail);
+                                if active {
+                                    let txt = if hint.text.is_empty() {
+                                        " "
+                                    } else {
+                                        hint.text.as_str()
+                                    };
+                                    let resp = ui.add(
+                                        egui::Label::new(egui::RichText::new(txt).size(9.5).color(
+                                            if hint.active {
+                                                T.accent_hot
+                                            } else {
+                                                T.accent_gold
+                                            },
+                                        ))
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
+                                    );
+                                    if let Some(v) = &hint.value {
+                                        if !v.trim().is_empty() {
+                                            ui.add_space(6.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(v)
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(T.accent_gold),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                    }
+                                    resp
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&resting)
+                                                .size(9.5)
+                                                .color(T.text_dim),
+                                        )
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
+                                    )
+                                }
+                            },
                         )
-                        .truncate()
-                        .sense(egui::Sense::click()),
-                    );
+                        .inner;
                     let _ = avail;
                     // Clic derecho: personalizar barra / copiar hint.
                     hint_resp.context_menu(|ui| {
@@ -123,7 +162,16 @@ impl SessionView {
                             ui.close_menu();
                         }
                         if active && ui.button("Copiar ayuda").clicked() {
-                            ui.output_mut(|o| o.copied_text = hint.clone());
+                            let mut s = hint.text.clone();
+                            if let Some(v) = &hint.value {
+                                if !v.is_empty() {
+                                    if !s.is_empty() {
+                                        s.push(' ');
+                                    }
+                                    s.push_str(v);
+                                }
+                            }
+                            ui.output_mut(|o| o.copied_text = s);
                             ui.close_menu();
                         }
                         ui.separator();
@@ -198,7 +246,7 @@ impl SessionView {
                     );
                 });
                 self.hover_hint.clear();
-                ctx.data_mut(|d| d.remove::<String>(egui::Id::new("hover_hint")));
+                ctx.data_mut(|d| d.remove::<HoverHint>(egui::Id::new("hover_hint")));
 
                 // ── Fila 2: paneles agrupados ──
                 if !self.toolbar_layout.visible {
@@ -362,7 +410,7 @@ impl SessionView {
             };
         }
         if mode_resp.hovered() {
-            self.hover_hint = "Cambiar vista Launcher/Arranger (MK3: STAR)".into();
+            self.hover_hint = HoverHint::simple("Cambiar vista Launcher/Arranger (MK3: STAR)");
         }
 
         let (tempo, playing, recording, _q, rec_armed, metronome) = {
@@ -407,11 +455,11 @@ impl SessionView {
             });
         }
         if play_resp.hovered() {
-            self.hover_hint = if playing {
-                "Pausar reproducción (Space)".into()
+            self.hover_hint = HoverHint::simple(if playing {
+                "Pausar reproducción (Space)"
             } else {
-                "Reproducir (Space)".into()
-            };
+                "Reproducir (Space)"
+            });
         }
         let stop_resp = transport_btn(ui, "■", false, T.text_dim);
         if stop_resp.clicked() {
@@ -420,7 +468,7 @@ impl SessionView {
             cmds.push(ControlCmd::StopAll);
         }
         if stop_resp.hovered() {
-            self.hover_hint = "Detener todo y resetear transporte".into();
+            self.hover_hint = HoverHint::simple("Detener todo y resetear transporte");
         }
         let rec_resp = ui.add_enabled(
             rec_armed || recording,
@@ -436,7 +484,7 @@ impl SessionView {
             cmds.push(ControlCmd::Record);
         }
         if rec_resp.hovered() {
-            self.hover_hint = "Grabar clip en pista armada (modo Clip Launch)".into();
+            self.hover_hint = HoverHint::simple("Grabar clip en pista armada (modo Clip Launch)");
         }
 
         // Overdub
@@ -466,7 +514,7 @@ impl SessionView {
         };
         let od_resp = od_resp.on_hover_text(od_tip);
         if od_resp.hovered() {
-            self.hover_hint = od_tip.into();
+            self.hover_hint = HoverHint::simple(od_tip);
         }
 
         // Metrónomo
@@ -512,7 +560,7 @@ impl SessionView {
             }
         });
         if metro_resp.hovered() {
-            self.hover_hint = "Metrónomo: clic izq on/off, clic der opciones".into();
+            self.hover_hint = HoverHint::simple("Metrónomo: clic izq on/off, clic der opciones");
         }
         if metronome {
             let (mode, subdiv) = {
@@ -680,7 +728,7 @@ impl SessionView {
             "Armar captura: grabará lanzamientos de escenas de Clip Launch en el Arranger (inicia con Play o al lanzar escena)"
         };
         if rec_btn.hovered() {
-            self.hover_hint = rec_tip.into();
+            self.hover_hint = HoverHint::simple(rec_tip);
         }
         rec_btn.on_hover_text(rec_tip);
 
@@ -700,7 +748,7 @@ impl SessionView {
             self.msg = "Reproducción devuelta al Arranger".into();
         }
         if to_arr.hovered() {
-            self.hover_hint = "Switch playback to Arranger (todas las pistas)".into();
+            self.hover_hint = HoverHint::simple("Switch playback to Arranger (todas las pistas)");
         }
         if arranger && master_rec {
             let secs = (self.now - self.master_rec_started_at).max(0.0);
@@ -993,7 +1041,7 @@ impl SessionView {
             }
         }
         if rec_btn.hovered() {
-            self.hover_hint = "Grabar mezcla estéreo (WAV) de la improvisación".into();
+            self.hover_hint = HoverHint::simple("Grabar mezcla estéreo (WAV) de la improvisación");
         }
         if master_rec {
             let secs = (self.now - self.master_rec_started_at).max(0.0);
