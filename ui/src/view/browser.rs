@@ -131,4 +131,59 @@ impl SessionView {
                 }
             });
     }
+
+    pub(super) fn browser_rescan(&mut self) {
+        if self.scan_rx.is_some() {
+            return;
+        }
+        let mode = self.browser_mode;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.scan_rx = Some(rx);
+        std::thread::spawn(move || {
+            let mut kinds = std::collections::HashMap::new();
+            let list: Vec<(String, String, String)> = match mode {
+                BrowserMode::Clap => lanzadera_engine::clap_scan_kinds()
+                    .into_iter()
+                    .map(|(r, k)| {
+                        kinds.insert((r.0.clone(), r.1.clone()), k);
+                        r
+                    })
+                    .collect(),
+                // VST3: el id de CLAP no aplica; (path, "", nombre).
+                BrowserMode::Vst3 => lanzadera_engine::vst3_scan_kinds()
+                    .into_iter()
+                    .map(|((p, n), k)| {
+                        kinds.insert((p.clone(), String::new()), k);
+                        (p, String::new(), n)
+                    })
+                    .collect(),
+            };
+            let _ = tx.send((mode, list, kinds));
+        });
+    }
+
+    pub(super) fn poll_scan(&mut self) {
+        let Some(rx) = &self.scan_rx else { return };
+        match rx.try_recv() {
+            Ok((mode, list, kinds)) => {
+                self.scan_rx = None;
+                if mode == self.browser_mode {
+                    self.browser_kinds = kinds;
+                    self.browser_list = Some(list);
+                } else {
+                    // Cambió de pestaña mientras escaneaba: se vuelve a escanear la actual.
+                    self.browser_list = None;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.scan_rx = None;
+                self.browser_list = Some(Vec::new());
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if let Some(c) = &self.ctx_cache {
+                    c.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+    }
 }
