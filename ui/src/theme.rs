@@ -70,6 +70,9 @@ pub struct Theme {
     pub state_stop: Color32,
     pub state_rec: Color32,
 
+    // Selección / interacción
+    pub selection: Color32,
+
     // Legacy aliases (compat)
     pub clip_empty: Color32,
     pub clip_playing: Color32,
@@ -120,6 +123,7 @@ impl Theme {
         let state_trigger = Color32::from_rgb(240, 190, 55);
         let state_stop = Color32::from_rgb(230, 140, 50);
         let state_rec = Color32::from_rgb(220, 55, 55);
+        let selection = Color32::from_rgb(80, 160, 255);
         Self {
             surface_0,
             surface_1,
@@ -140,6 +144,7 @@ impl Theme {
             state_trigger,
             state_stop,
             state_rec,
+            selection,
             // legacy
             clip_empty: surface_2,
             clip_playing: state_play,
@@ -190,6 +195,7 @@ impl Theme {
         let state_trigger = Color32::from_rgb(220, 160, 20);
         let state_stop = Color32::from_rgb(220, 120, 30);
         let state_rec = Color32::from_rgb(210, 50, 50);
+        let selection = Color32::from_rgb(40, 120, 220);
         Self {
             surface_0,
             surface_1,
@@ -210,6 +216,7 @@ impl Theme {
             state_trigger,
             state_stop,
             state_rec,
+            selection,
             clip_empty: surface_2,
             clip_playing: state_play,
             clip_triggered: state_trigger,
@@ -257,6 +264,7 @@ impl Theme {
         t.panel_raised = t.surface_2;
         t.strip_bg = t.surface_1;
         t.strip_border = t.border;
+        t.selection = Color32::from_rgb(120, 190, 255);
         t
     }
 }

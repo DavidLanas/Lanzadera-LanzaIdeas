@@ -2434,7 +2434,12 @@ fn render_timeline(
                                         [pos2(x, rect.top()), pos2(x, rect.bottom())],
                                         Stroke::new(
                                             1.0,
-                                            Color32::from_rgba_unmultiplied(255, 120, 120, 180),
+                                            Color32::from_rgba_unmultiplied(
+                                                T.state_rec.r(),
+                                                80,
+                                                80,
+                                                180,
+                                            ),
                                         ),
                                     );
                                     ui.painter().text(
@@ -2442,7 +2447,12 @@ fn render_timeline(
                                         Align2::LEFT_TOP,
                                         "corte",
                                         FontId::proportional(9.0),
-                                        Color32::from_rgba_unmultiplied(255, 120, 120, 180),
+                                        Color32::from_rgba_unmultiplied(
+                                            T.state_rec.r(),
+                                            80,
+                                            80,
+                                            180,
+                                        ),
                                     );
                                 }
                             }
@@ -2554,15 +2564,20 @@ fn paint_ruler(ui: &mut egui::Ui, st: &mut RulerPaintState) {
             painter.rect_filled(
                 egui::Rect::from_min_max(pos2(x0, ruler.top()), pos2(x1, ruler.bottom())),
                 0.0,
-                Color32::from_rgba_unmultiplied(T.accent.r(), 140, 255, 24),
+                Color32::from_rgba_unmultiplied(
+                    T.selection.r(),
+                    T.selection.g(),
+                    T.selection.b(),
+                    24,
+                ),
             );
             painter.line_segment(
                 [pos2(x0, ruler.top()), pos2(x0, ruler.bottom())],
-                Stroke::new(1.0, Color32::from_rgb(80, 160, 255)),
+                Stroke::new(1.0, T.selection),
             );
             painter.line_segment(
                 [pos2(x1, ruler.top()), pos2(x1, ruler.bottom())],
-                Stroke::new(1.0, Color32::from_rgb(80, 160, 255)),
+                Stroke::new(1.0, T.selection),
             );
         }
     }
@@ -3166,7 +3181,7 @@ fn paint_clips(
                 let lw = (c.loop_length_tick as f32 * zoom).max(2.0);
                 painter.line_segment(
                     [pos2(lx, r.top() + 3.0), pos2(lx + lw, r.top() + 3.0)],
-                    Stroke::new(2.0, egui::Color32::from_rgb(230, 190, 55)),
+                    Stroke::new(2.0, T.state_trigger),
                 );
             }
         }
@@ -3207,7 +3222,16 @@ fn paint_automation(
                 egui::pos2(rect.right(), y + AUTO_LANE_H),
             );
             let color = lane_color(lane_i).gamma_multiply(0.9);
-            painter.rect_filled(row, 0.0, Color32::from_rgba_unmultiplied(18, 18, 22, 235));
+            painter.rect_filled(
+                row,
+                0.0,
+                Color32::from_rgba_unmultiplied(
+                    T.surface_0.r(),
+                    T.surface_0.g(),
+                    T.surface_0.b(),
+                    235,
+                ),
+            );
             painter.line_segment(
                 [row.left_top(), row.right_top()],
                 Stroke::new(1.0, T.strip_border.gamma_multiply(0.6)),
@@ -3336,15 +3360,15 @@ fn paint_loop_region(
         painter.rect_filled(
             egui::Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom())),
             0.0,
-            egui::Color32::from_rgba_unmultiplied(80, 160, 255, 20),
+            Color32::from_rgba_unmultiplied(T.selection.r(), T.selection.g(), T.selection.b(), 20),
         );
         painter.line_segment(
             [pos2(x0, rect.top()), pos2(x0, rect.bottom())],
-            Stroke::new(1.0, Color32::from_rgb(80, 160, 255)),
+            Stroke::new(1.0, T.selection),
         );
         painter.line_segment(
             [pos2(x1, rect.top()), pos2(x1, rect.bottom())],
-            Stroke::new(1.0, Color32::from_rgb(80, 160, 255)),
+            Stroke::new(1.0, T.selection),
         );
     }
 }
@@ -3425,9 +3449,9 @@ fn paint_band(painter: &egui::Painter, view: &SessionView) {
         painter.rect_filled(
             r,
             0.0,
-            egui::Color32::from_rgba_unmultiplied(80, 160, 255, 18),
+            Color32::from_rgba_unmultiplied(T.selection.r(), T.selection.g(), T.selection.b(), 18),
         );
-        painter.rect_stroke(r, 1.0, Stroke::new(1.0, Color32::from_rgb(80, 160, 255)));
+        painter.rect_stroke(r, 1.0, Stroke::new(1.0, T.selection));
     }
 }
 
