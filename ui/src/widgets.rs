@@ -178,6 +178,8 @@ pub fn fader_with_effective(
         6.0,
         false,
         lanzadera_core::MeterScaleLaw::LinearDb,
+        0.0,
+        false,
     )
 }
 
@@ -191,6 +193,8 @@ pub fn fader_mixer(
     effective: Option<f32>,
     wide: bool,
     meter_scale: lanzadera_core::MeterScaleLaw,
+    peak_hold: f32,
+    clip_latch: bool,
 ) -> bool {
     if wide {
         fader_impl(
@@ -204,6 +208,8 @@ pub fn fader_mixer(
             14.0,
             true,
             meter_scale,
+            peak_hold,
+            clip_latch,
         )
     } else {
         fader_impl(
@@ -217,6 +223,8 @@ pub fn fader_mixer(
             6.0,
             false,
             meter_scale,
+            peak_hold,
+            clip_latch,
         )
     }
 }
@@ -233,6 +241,8 @@ fn fader_impl(
     meter_w: f32,
     db_scale: bool,
     meter_scale: lanzadera_core::MeterScaleLaw,
+    peak_hold: f32,
+    clip_latch: bool,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
     let mut changed = false;
@@ -343,6 +353,21 @@ fn fader_impl(
             [pos2(track.min.x - 2.0, y0), pos2(track.max.x + 2.0, y0)],
             Stroke::new(1.0, T.text_dim.gamma_multiply(0.5)),
         );
+        if peak_hold > 0.00001 {
+            let ph_db = (20.0 * peak_hold.max(1e-6).log10()).clamp(-60.0, 6.0);
+            let py = pos_db(ph_db).clamp(m.top() + 1.0, m.bottom() - 1.0);
+            p.line_segment(
+                [pos2(m.left(), py), pos2(m.right(), py)],
+                Stroke::new(1.5, T.text_bright),
+            );
+        }
+        if clip_latch {
+            p.rect_filled(
+                Rect::from_min_size(pos2(m.left(), m.top()), vec2(m.width(), 3.0)),
+                1.0,
+                T.meter_high,
+            );
+        }
     } else {
         let lv = level.clamp(0.0, 1.0).sqrt();
         let mh = lv * height;
@@ -358,6 +383,20 @@ fn fader_impl(
                 Rect::from_min_max(pos2(m.min.x, m.bottom() - mh), m.max),
                 Rounding::same(2.0),
                 col,
+            );
+        }
+        if peak_hold > 0.001 {
+            let py = m.bottom() - peak_hold.clamp(0.0, 1.0).sqrt() * height;
+            p.line_segment(
+                [pos2(m.left(), py), pos2(m.right(), py)],
+                Stroke::new(1.5, T.text_bright),
+            );
+        }
+        if clip_latch {
+            p.rect_filled(
+                Rect::from_min_size(pos2(m.left(), m.top()), vec2(m.width(), 3.0)),
+                1.0,
+                T.meter_high,
             );
         }
     }

@@ -3575,7 +3575,14 @@ impl SessionView {
                 }
 
                 let eff_vol = track.map(|t| shared.rt.mod_volume(t));
-                if widgets::fader_mixer(ui, &mut vol, 120.0, level, eff_vol, wide, meter_scale) {
+                let peak_idx = track.unwrap_or(lanzadera_core::MAX_TRACKS).min(lanzadera_core::MAX_TRACKS);
+                let raw_peak = level;
+                if raw_peak > self.meter_peak_hold[peak_idx] { self.meter_peak_hold[peak_idx] = raw_peak; }
+                else { self.meter_peak_hold[peak_idx] = (self.meter_peak_hold[peak_idx] * 0.985).max(0.0); }
+                if raw_peak >= 0.98 { self.meter_clip_latch[peak_idx] = true; }
+                let hold = self.meter_peak_hold[peak_idx];
+                let clip = self.meter_clip_latch[peak_idx];
+                if widgets::fader_mixer(ui, &mut vol, 120.0, level, eff_vol, wide, meter_scale, hold, clip) {
                     cmds.push(match track {
                         Some(t) => ControlCmd::SetVolume { track: t as u8, value: vol },
                         None => ControlCmd::SetMasterVol { value: vol },

@@ -273,11 +273,11 @@ impl SessionView {
             // ── Área principal: escala fija izquierda + scroll de pistas ──
             let content_h = ui.available_height().max(120.0);
             ui.horizontal_top(|ui| {
-                // Columna de escala dB fija (no scroll)
+                // Columna de escala dB fija (no scroll) — 4x más ancha para legibilidad.
                 let scale_w = if self.mixer_layout.is_compact() {
-                    26.0
+                    104.0
                 } else {
-                    34.0
+                    136.0
                 };
                 self.paint_db_scale_column(ui, scale_w, content_h);
 
@@ -363,14 +363,13 @@ impl SessionView {
 
         // Alinear con el área del fader de los strips.
         // El fader en strip() mide 120 px y empieza tras cabecera.
-        // Estimamos offset superior según layout.
-        let spec = self.mixer_layout.spec();
+        // Estimamos offset superior según layout (aprox. alineado al fader real).
         let header_h: f32 = if self.mixer_layout.is_compact() {
-            126.0
+            118.0
         } else if self.mixer_show_io {
-            170.0
+            162.0
         } else {
-            146.0
+            138.0
         };
         let fader_h: f32 = 120.0;
         let top = rect.top() + header_h;
@@ -380,36 +379,69 @@ impl SessionView {
         }
         let h = bottom - top;
 
+        // Fondo suave para la columna de escala.
+        p.rect_filled(
+            egui::Rect::from_min_max(
+                pos2(rect.left() + 2.0, top - 4.0),
+                pos2(rect.right() - 2.0, bottom + 4.0),
+            ),
+            4.0,
+            T.panel_raised.gamma_multiply(0.55),
+        );
+        // Título
+        p.text(
+            pos2(rect.center().x, top - 12.0),
+            Align2::CENTER_CENTER,
+            "dB",
+            egui::FontId::proportional(if self.mixer_layout.is_compact() {
+                9.0
+            } else {
+                10.0
+            }),
+            T.text_dim,
+        );
+
         let marks = lanzadera_core::scale_marks_for_law(h, 11.0, self.meter_scale);
         let law = self.meter_scale;
         for db in marks {
             let norm = lanzadera_core::db_to_norm(db as f32, law);
             let y = bottom - norm * h;
             let col = if db == 0 { T.text_bright } else { T.text_dim };
-            let tick_x0 = rect.right() - 8.0;
-            let tick_x1 = rect.right() - 2.0;
+            let tick_x0 = rect.right() - 18.0;
+            let tick_x1 = rect.right() - 6.0;
             p.line_segment([pos2(tick_x0, y), pos2(tick_x1, y)], Stroke::new(1.0, col));
+            // guía sutil a lo ancho de la columna
+            p.line_segment(
+                [pos2(rect.left() + 8.0, y), pos2(tick_x0 - 4.0, y)],
+                Stroke::new(0.6, col.gamma_multiply(0.25)),
+            );
             let label = lanzadera_core::format_db_mark(db);
             let font = egui::FontId::proportional(if self.mixer_layout.is_compact() {
-                7.0
+                9.0
             } else {
-                8.0
+                10.0
             });
             p.text(
-                pos2(tick_x0 - 2.0, y),
+                pos2(tick_x0 - 6.0, y),
                 Align2::RIGHT_CENTER,
                 label,
                 font,
                 col,
             );
         }
+        // línea 0 dB destacada
+        let y0 = bottom - lanzadera_core::db_to_norm(0.0, law) * h;
+        p.line_segment(
+            [pos2(rect.left() + 6.0, y0), pos2(rect.right() - 4.0, y0)],
+            Stroke::new(1.0, T.text_bright.gamma_multiply(0.35)),
+        );
         // borde sutil a la derecha
         p.line_segment(
             [
-                pos2(rect.right() - 1.0, top),
-                pos2(rect.right() - 1.0, bottom),
+                pos2(rect.right() - 1.0, top - 4.0),
+                pos2(rect.right() - 1.0, bottom + 4.0),
             ],
-            Stroke::new(1.0, T.strip_border.gamma_multiply(0.5)),
+            Stroke::new(1.0, T.strip_border.gamma_multiply(0.7)),
         );
     }
 }

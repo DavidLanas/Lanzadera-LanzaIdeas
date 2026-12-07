@@ -47,6 +47,8 @@ impl SessionView {
                 eff,
                 !self.mixer_layout.is_compact(),
                 self.meter_scale,
+                level,
+                level >= 0.98,
             ) {
                 shared.apply_control(if groove {
                     ControlCmd::SetGrooveMasterVol { value: vol }

@@ -38,6 +38,8 @@ impl SessionView {
                         Some(shared.rt.mod_groove_master()),
                         !self.mixer_layout.is_compact(),
                         self.meter_scale,
+                        level,
+                        level >= 0.98,
                     ) {
                         cmds.push(ControlCmd::SetGrooveMasterVol { value: vol });
                     }
