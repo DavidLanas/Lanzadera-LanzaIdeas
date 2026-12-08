@@ -918,6 +918,9 @@ fn render_dock(
                                 });
                             }
                         }
+                        ui.add_space(4.0);
+                        egui::Frame::none().fill(egui::Color32::from_rgb(28,30,36)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(52,56,66))).inner_margin(egui::Margin::same(6.0)).show(ui, |ui| {
+                        ui.label(egui::RichText::new("EDICIÓN AVANZADA").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
                         ui.horizontal_wrapped(|ui| {
                             let r = ui.small_button("Normalizar ganancia");
                             publish_hint(ui, view, &r, "Normalizar ganancia (no destructivo)", Some("pico objetivo ~ -1 dBFS".into()));
@@ -1349,6 +1352,7 @@ fn render_dock(
                                     if let Some(ns) = new_sel { st.arrangement.view.selected_clip = Some(ns); }
                                 });
                             }
+                        });
                         });
                     }
 
