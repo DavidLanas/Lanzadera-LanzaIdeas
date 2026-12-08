@@ -809,9 +809,14 @@ fn render_dock(
                                             ui.separator();
                                             ui.label(egui::RichText::new("INFO / AYUDA").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
                                             let hint = if !view.hover_hint.is_empty() { view.hover_hint.clone() } else { crate::view::HoverHint { text: "Pasa el mouse por un control para ver qué hace.".into(), value: None, active: false } };
-                                            ui.add(egui::Label::new(egui::RichText::new(&hint.text).size(10.0).color(if hint.active { egui::Color32::from_rgb(235,210,140) } else { egui::Color32::from_rgb(190,195,205) })).wrap());
-                                            if let Some(v)=&hint.value { ui.add(egui::Label::new(egui::RichText::new(format!("Valor: {v}")).size(10.0).color(egui::Color32::from_rgb(140,210,255))).wrap()); }
-                                            ui.add_space(6.0);
+                                            // Altura reservada para evitar que el panel se redimensione al cambiar el hint.
+                                            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 44.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                                ui.add(egui::Label::new(egui::RichText::new(&hint.text).size(10.0).color(if hint.active { egui::Color32::from_rgb(235,210,140) } else { egui::Color32::from_rgb(190,195,205) })).wrap());
+                                                if let Some(v)=&hint.value {
+                                                    ui.add(egui::Label::new(egui::RichText::new(format!("Valor: {v}")).size(10.0).color(egui::Color32::from_rgb(140,210,255))).wrap());
+                                                }
+                                            });
+                                            ui.add_space(4.0);
                                             ui.separator();
                                             ui.label(egui::RichText::new("ATAJOS").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
                                             ui.label(egui::RichText::new("Ctrl+rueda: zoom").size(9.5).color(T.text_dim));
@@ -878,23 +883,24 @@ fn render_dock(
                                             ui.separator();
                                             ui.label(egui::RichText::new("Velocidad y tono").size(9.5).color(T.text_dim));
                                             let mut pct = rate_val * 100.0;
-                                            if ui.add(egui::DragValue::new(&mut pct).speed(1.0).range(25.0..=400.0).suffix("%").prefix("Velocidad ")).on_hover_text("100% = normal. >100% más rápido.").changed() {
-                                                rate_val = (pct/100.0).clamp(0.25,4.0); let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate = rate_val; } }); }
+                                            let r = ui.add(egui::DragValue::new(&mut pct).speed(1.0).range(25.0..=400.0).suffix("%").prefix("Velocidad "));
+                                            publish_hint(ui, view, &r, "Velocidad de reproducción", Some(format!("{:.0}%", pct)));
+                                            if r.changed() { rate_val = (pct/100.0).clamp(0.25,4.0); let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate = rate_val; } }); }
                                             ui.horizontal(|ui| {
-                                                if ui.small_button("½×").clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=0.5; } }); }
-                                                if ui.small_button("1×").clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=1.0; } }); }
-                                                if ui.small_button("2×").clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=2.0; } }); }
+                                                let r=ui.small_button("½×"); publish_hint(ui,view,&r,"Velocidad 50%",None); if r.clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=0.5; } }); }
+                                                let r=ui.small_button("1×"); publish_hint(ui,view,&r,"Velocidad 100% (normal)",None); if r.clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=1.0; } }); }
+                                                let r=ui.small_button("2×"); publish_hint(ui,view,&r,"Velocidad 200%",None); if r.clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=2.0; } }); }
                                             });
                                             let mut pp = clip.preserve_pitch;
-                                            if ui.checkbox(&mut pp, "Mantener tono").on_hover_text("Mantiene el tono al cambiar la velocidad.").changed() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.preserve_pitch = pp; } }); }
-                                            if ui.checkbox(&mut reverse, "Reversa").on_hover_text("Reproduce el audio al revés.").changed() { let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipReverse { id: cid, reverse }); }); }
+                                            let r = ui.checkbox(&mut pp, "Mantener tono"); publish_hint(ui,view,&r,"Mantener tono al cambiar velocidad",Some(if pp{"activado".into()}else{"desactivado".into()})); if r.changed() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.preserve_pitch = pp; } }); }
+                                            let r = ui.checkbox(&mut reverse, "Reversa"); publish_hint(ui,view,&r,"Reproducir audio al revés",Some(if reverse{"activado".into()}else{"desactivado".into()})); if r.changed() { let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipReverse { id: cid, reverse }); }); }
                                             ui.separator();
                                             ui.label(egui::RichText::new("Sonido").size(9.5).color(T.text_dim));
-                                            if ui.add(egui::DragValue::new(&mut gain).speed(0.1).range(-60.0..=12.0).suffix(" dB").prefix("Ganancia ")).on_hover_text("Volumen del clip (no destructivo).").changed() { let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipGain { id: cid, gain_db: gain }); }); }
+                                            let r = ui.add(egui::DragValue::new(&mut gain).speed(0.1).range(-60.0..=12.0).suffix(" dB").prefix("Ganancia ")); publish_hint(ui,view,&r,"Ganancia del clip (no destructivo)",Some(format!("{:.1} dB", gain))); if r.changed() { let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipGain { id: cid, gain_db: gain }); }); }
                                             let mut fi_ms = (ticks_to_secs(fade_in) * 1000.0) as f32;
-                                            if ui.add(egui::DragValue::new(&mut fi_ms).speed(5.0).range(0.0..=60000.0).suffix(" ms").prefix("Fade in ")).on_hover_text("Fundido de entrada.").changed() { let t=(fi_ms as f64/1000.0)*(bpm/60.0)*ppq; let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeIn { id: cid, length_tick: t.round().max(0.0) as u64 }); }); }
+                                            let r = ui.add(egui::DragValue::new(&mut fi_ms).speed(5.0).range(0.0..=60000.0).suffix(" ms").prefix("Fade in ")); publish_hint(ui,view,&r,"Fundido de entrada",Some(format!("{:.0} ms", fi_ms))); if r.changed() { let t=(fi_ms as f64/1000.0)*(bpm/60.0)*ppq; let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeIn { id: cid, length_tick: t.round().max(0.0) as u64 }); }); }
                                             let mut fo_ms = (ticks_to_secs(fade_out) * 1000.0) as f32;
-                                            if ui.add(egui::DragValue::new(&mut fo_ms).speed(5.0).range(0.0..=60000.0).suffix(" ms").prefix("Fade out ")).on_hover_text("Fundido de salida.").changed() { let t=(fo_ms as f64/1000.0)*(bpm/60.0)*ppq; let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeOut { id: cid, length_tick: t.round().max(0.0) as u64 }); }); }
+                                            let r = ui.add(egui::DragValue::new(&mut fo_ms).speed(5.0).range(0.0..=60000.0).suffix(" ms").prefix("Fade out ")); publish_hint(ui,view,&r,"Fundido de salida",Some(format!("{:.0} ms", fo_ms))); if r.changed() { let t=(fo_ms as f64/1000.0)*(bpm/60.0)*ppq; let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeOut { id: cid, length_tick: t.round().max(0.0) as u64 }); }); }
                                         });
                                     });
 
