@@ -712,7 +712,36 @@ fn render_dock(
                         .unwrap_or(false);
                     if is_midi {
                         ui.separator();
-                        view.roll.show_embedded(ui, shared, clip.source_id);
+                        ui.horizontal_top(|ui| {
+                            egui::Frame::none().fill(egui::Color32::from_rgb(30,32,38)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58,62,72))).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
+                                ui.set_min_width(220.0);
+                                ui.set_max_width(260.0);
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new("CLIP MIDI").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                    ui.add(egui::Label::new(egui::RichText::new(&clip.name).strong()).wrap());
+                                    ui.separator();
+                                    ui.label(egui::RichText::new("INFO / AYUDA").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                    let hint = if !view.hover_hint.is_empty() { view.hover_hint.clone() } else { crate::view::HoverHint { text: "Edita notas en el piano roll. Pasa el mouse por un control para ver ayuda.".into(), value: None, active: false } };
+                                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 44.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                        ui.add(egui::Label::new(egui::RichText::new(&hint.text).size(10.0).color(if hint.active { egui::Color32::from_rgb(235,210,140) } else { egui::Color32::from_rgb(190,195,205) })).wrap());
+                                        if let Some(v)=&hint.value { ui.add(egui::Label::new(egui::RichText::new(format!("Valor: {v}")).size(10.0).color(egui::Color32::from_rgb(140,210,255))).wrap()); }
+                                    });
+                                    ui.separator();
+                                    ui.label(egui::RichText::new("ATAJOS").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                    ui.label(egui::RichText::new("Ctrl+Q: cuantizar").size(9.5).color(T.text_dim));
+                                    ui.label(egui::RichText::new("Ctrl+↑/↓: transponer").size(9.5).color(T.text_dim));
+                                    ui.label(egui::RichText::new("Ctrl+L: legato").size(9.5).color(T.text_dim));
+                                    ui.label(egui::RichText::new("Doble clic: crear/borrar nota").size(9.5).color(T.text_dim));
+                                });
+                            });
+                            ui.vertical(|ui| {
+                                egui::Frame::none().fill(egui::Color32::from_rgb(18,20,24)).inner_margin(egui::Margin::same(6.0)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(55,60,72))).show(ui, |ui| {
+                                    ui.set_min_height(260.0);
+                                    ui.label(egui::RichText::new("PIANO ROLL").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                    view.roll.show_embedded(ui, shared, clip.source_id);
+                                });
+                            });
+                        });
                     }
                     let is_groove = source
                         .map(|s| {
@@ -902,6 +931,449 @@ fn render_dock(
                                             let mut fo_ms = (ticks_to_secs(fade_out) * 1000.0) as f32;
                                             let r = ui.add(egui::DragValue::new(&mut fo_ms).speed(5.0).range(0.0..=60000.0).suffix(" ms").prefix("Fade out ")); publish_hint(ui,view,&r,"Fundido de salida",Some(format!("{:.0} ms", fo_ms))); if r.changed() { let t=(fo_ms as f64/1000.0)*(bpm/60.0)*ppq; let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeOut { id: cid, length_tick: t.round().max(0.0) as u64 }); }); }
                                         });
+                                            ui.add_space(4.0);
+                                            ui.separator();
+                                            ui.label(egui::RichText::new("EDICIÓN AVANZADA / WARP").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                            ui.horizontal_wrapped(|ui| {
+                                                let r = ui.small_button("Normalizar ganancia");
+                                                publish_hint(ui, view, &r, "Normalizar ganancia (no destructivo)", Some("pico objetivo ~ -1 dBFS".into()));
+                                                if r.clicked() {
+                                                    if let Some(src) = snap.arrangement.source(clip.source_id) {
+                                                        if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, .. } = &src.kind {
+                                                            if let Ok(mut r) = hound::WavReader::open(path) {
+                                                                let mut peak = 0.0f32;
+                                                                match r.spec().sample_format {
+                                                                    hound::SampleFormat::Float => { for s in r.samples::<f32>().flatten() { peak = peak.max(s.abs()); } }
+                                                                    hound::SampleFormat::Int => {
+                                                                        let bits = r.spec().bits_per_sample.max(1) as f32;
+                                                                        let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
+                                                                        for s in r.samples::<i32>().flatten() { peak = peak.max((s as f32 / denom).abs()); }
+                                                                    }
+                                                                }
+                                                                if peak > 0.00001 {
+                                                                    let target = 0.8912509f32;
+                                                                    let new_gain = (20.0 * (target/peak).log10()).clamp(-60.0, 24.0);
+                                                                    let id = clip.id;
+                                                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                                    shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==id){ c.gain_db = new_gain; } });
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                let r = ui.small_button("Consolidar");
+                                                publish_hint(ui, view, &r, "Consolidar a WAV nuevo (gain/fades/reverse/rate)", Some("no aplica warp/loop/preserve pitch".into()));
+                                                if r.clicked() {
+                                                    if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
+                                                        if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
+                                                            if let Ok(mut r) = hound::WavReader::open(&path) {
+                                                                let ch = (channels).max(1) as usize;
+                                                                let samples: Vec<f32> = match r.spec().sample_format {
+                                                                    hound::SampleFormat::Float => r.samples::<f32>().flatten().collect(),
+                                                                    hound::SampleFormat::Int => {
+                                                                        let bits = r.spec().bits_per_sample.max(1) as f32;
+                                                                        let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
+                                                                        r.samples::<i32>().flatten().map(|s| s as f32 / denom).collect()
+                                                                    }
+                                                                };
+                                                                let sr = (sample_rate).max(1) as f64;
+                                                                let bpm = snap.tempo;
+                                                                let frames_per_tick = sr / ((bpm/60.0) * lanzadera_core::PPQ as f64);
+                                                                let start_f = ((clip.content_offset_tick as f64) * frames_per_tick) as usize;
+                                                                let len_f = ((clip.length_tick as f64) * frames_per_tick).max(1.0) as usize;
+                                                                let mut out: Vec<f32> = Vec::with_capacity(len_f*ch);
+                                                                let gain = 10f32.powf(clip.gain_db/20.0);
+                                                                for i in 0..len_f {
+                                                                    let mut src_i = start_f + ((i as f64) * clip.playback_rate as f64) as usize;
+                                                                    if clip.reverse { let end = start_f + ((len_f as f64 * clip.playback_rate as f64) as usize); src_i = end.saturating_sub(1+((i as f64)*clip.playback_rate as f64) as usize); }
+                                                                    let mut fade = 1.0f32;
+                                                                    let local = i as f64;
+                                                                    let fin = (clip.fade_in.length_tick as f64)*frames_per_tick;
+                                                                    let fout = (clip.fade_out.length_tick as f64)*frames_per_tick;
+                                                                    let rem = (len_f.saturating_sub(i)) as f64;
+                                                                    if fin>0.0 && local<fin { fade *= (local/fin) as f32; }
+                                                                    if fout>0.0 && rem<fout { fade *= (rem/fout) as f32; }
+                                                                    for cch in 0..ch {
+                                                                        let idx = src_i*ch + cch;
+                                                                        let v = samples.get(idx).copied().unwrap_or(0.0) * gain * fade;
+                                                                        out.push(v.clamp(-1.0,1.0));
+                                                                    }
+                                                                }
+                                                                let src_path = std::path::Path::new(&path);
+                                                                let out_dir = src_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| std::env::temp_dir().join("lanzadera_consolidated"));
+                                                                let _ = std::fs::create_dir_all(&out_dir);
+                                                                let out_path = out_dir.join(format!("clip_{}_{}.wav", clip.id, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+                                                                let spec = hound::WavSpec { channels: ch as u16, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+                                                                if let Ok(mut w) = hound::WavWriter::create(&out_path, spec) {
+                                                                    for s in &out { let _ = w.write_sample(*s); }
+                                                                    let _ = w.finalize();
+                                                                    let new_path = out_path.to_string_lossy().to_string();
+                                                                    let frames_out = (out.len()/ch) as u64;
+                                                                    let id = clip.id;
+                                                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                                    shared.edit(move |st| {
+                                                                        let src_id = st.arrangement.alloc_id();
+                                                                        st.arrangement.sources.push(lanzadera_core::arrangement::ClipSource {
+                                                                            id: src_id,
+                                                                            kind: lanzadera_core::arrangement::ClipSourceKind::Audio { path: new_path, sample_rate, channels, frames: frames_out },
+                                                                            automation: vec![],
+                                                                        });
+                                                                        if let Some(c) = st.arrangement.clips.iter_mut().find(|c| c.id==id) {
+                                                                            c.source_id = src_id; c.content_offset_tick = 0; c.gain_db = 0.0; c.reverse = false;
+                                                                            c.fade_in.length_tick = 0; c.fade_out.length_tick = 0; c.playback_rate = 1.0;
+                                                                            c.name = format!("Cons {}", c.name);
+                                                                        }
+                                                                    });
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                let r = ui.small_button("Crossfade");
+                                                publish_hint(ui, view, &r, "Crossfade entre clips seleccionados/adyacentes", Some("ajusta fade out/in".into()));
+                                                if r.clicked() {
+                                                    let sel_ids = view.arranger_selected.clone();
+                                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                    shared.edit(move |st| {
+                                                        let mut clips: Vec<lanzadera_core::ArrangeClip> = if sel_ids.len() >= 2 {
+                                                            sel_ids.iter().filter_map(|id| st.arrangement.clips.iter().find(|c| c.id==*id).cloned()).collect()
+                                                        } else if let Some(id) = sel_ids.first() {
+                                                            let Some(c) = st.arrangement.clips.iter().find(|c| c.id==*id).cloned() else { return; };
+                                                            let mut same: Vec<_> = st.arrangement.clips.iter().filter(|x| x.track_id==c.track_id).cloned().collect();
+                                                            same.sort_by_key(|x| x.start_tick);
+                                                            if let Some(pos) = same.iter().position(|x| x.id==c.id) {
+                                                                let mut v = vec![same[pos].clone()];
+                                                                if let Some(n) = same.get(pos+1) { v.push(n.clone()); }
+                                                                v
+                                                            } else { vec![c] }
+                                                        } else { return; };
+                                                        clips.sort_by_key(|c| (c.track_id, c.start_tick));
+                                                        for w in clips.windows(2) {
+                                                            let a = w[0].clone(); let b = w[1].clone();
+                                                            if a.track_id != b.track_id { continue; }
+                                                            let a_end = a.start_tick + a.length_tick;
+                                                            if b.start_tick <= a_end {
+                                                                let overlap = a_end.saturating_sub(b.start_tick).max(lanzadera_core::PPQ as u64 / 8);
+                                                                let overlap = overlap.min(a.length_tick/2).min(b.length_tick/2).max(1);
+                                                                if let Some(ca) = st.arrangement.clips.iter_mut().find(|c| c.id==a.id) { ca.fade_out.length_tick = overlap; }
+                                                                if let Some(cb) = st.arrangement.clips.iter_mut().find(|c| c.id==b.id) { cb.fade_in.length_tick = overlap; }
+                                                            } else {
+                                                                // adyacentes: crossfade corto
+                                                                let gap = b.start_tick - a_end;
+                                                                let cf = ((lanzadera_core::PPQ as u64 / 8).saturating_sub(gap)).max(lanzadera_core::PPQ as u64 / 16);
+                                                                let cf = cf.min(a.length_tick/2).min(b.length_tick/2).max(1);
+                                                                if let Some(ca) = st.arrangement.clips.iter_mut().find(|c| c.id==a.id) { ca.fade_out.length_tick = cf; }
+                                                                if let Some(cb) = st.arrangement.clips.iter_mut().find(|c| c.id==b.id) { cb.fade_in.length_tick = cf; }
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                                let r = ui.small_button("Cortar transitorios");
+                                                publish_hint(ui, view, &r, "Detecta transitorios y divide el clip de audio", Some("atajo: sin atajo (botón)".into()));
+                                                if r.clicked() {
+                                                    if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
+                                                        if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
+                                                            if let Ok(mut r) = hound::WavReader::open(&path) {
+                                                                let ch = (channels).max(1) as usize;
+                                                                let samples: Vec<f32> = match r.spec().sample_format {
+                                                                    hound::SampleFormat::Float => r.samples::<f32>().flatten().collect(),
+                                                                    hound::SampleFormat::Int => {
+                                                                        let bits = r.spec().bits_per_sample.max(1) as f32;
+                                                                        let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
+                                                                        r.samples::<i32>().flatten().map(|s| s as f32 / denom).collect()
+                                                                    }
+                                                                };
+                                                                let sr = (sample_rate).max(1) as f64;
+                                                                let bpm = snap.tempo;
+                                                                let frames_per_tick = sr / ((bpm/60.0) * lanzadera_core::PPQ as f64);
+                                                                let start_f = ((clip.content_offset_tick as f64) * frames_per_tick) as usize;
+                                                                let len_f = ((clip.length_tick as f64) * frames_per_tick).max(1.0) as usize;
+                                                                let win = ((sr * 0.01) as usize).max(64);
+                                                                let mut prev = 0.0f32;
+                                                                let mut cuts: Vec<u64> = Vec::new();
+                                                                let mut i = 0usize;
+                                                                while i + win < len_f {
+                                                                    let mut e = 0.0f32;
+                                                                    for j in 0..win { let idx=(start_f+i+j)*ch; let v=samples.get(idx).copied().unwrap_or(0.0); e += v*v; }
+                                                                    e /= win as f32;
+                                                                    let flux = (e - prev).max(0.0);
+                                                                    if flux > 0.01 && e > 0.0005 {
+                                                                        let tick = ((i as f64) / frames_per_tick) as u64;
+                                                                        if cuts.last().copied().unwrap_or(0) + (lanzadera_core::PPQ as u64 / 4) < tick { cuts.push(tick); }
+                                                                    }
+                                                                    prev = e; i += win;
+                                                                }
+                                                                if !cuts.is_empty() {
+                                                                    let id = clip.id;
+                                                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                                    shared.edit(move |st| {
+                                                                        let Some(orig) = st.arrangement.clips.iter().find(|c| c.id==id).cloned() else { return; };
+                                                                        st.arrangement.clips.retain(|c| c.id!=id);
+                                                                        let mut points = vec![0u64]; points.extend(cuts.into_iter().filter(|t| *t>0 && *t < orig.length_tick)); points.push(orig.length_tick); points.sort(); points.dedup();
+                                                                        for w in points.windows(2) {
+                                                                            let s0=w[0]; let e0=w[1]; if e0<=s0 { continue; }
+                                                                            let mut seg = orig.clone(); seg.id = st.arrangement.alloc_id();
+                                                                            seg.start_tick = orig.start_tick + s0; seg.length_tick = e0-s0;
+                                                                            seg.content_offset_tick = orig.content_offset_tick + s0;
+                                                                            st.arrangement.add_clip(seg);
+                                                                        }
+                                                                    });
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                            ui.horizontal(|ui| {
+                                                ui.label(format!("Warp {}", clip.warp_markers.len()));
+                                                let r = ui.small_button("+M");
+                                                publish_hint(ui, view, &r, "Añadir warp marker", Some("local/source = cursor dentro del clip".into()));
+                                                if r.clicked()
+                                                {
+                                                    let id = clip.id;
+                                                    let lt = {
+                                                        let st = shared.state.lock().unwrap();
+                                                        st.arrangement
+                                                            .view
+                                                            .cursor_tick
+                                                            .saturating_sub(clip.start_tick)
+                                                    };
+                                                    shared
+                                                        .history_push_req
+                                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                                    shared.edit(move |st| {
+                                                        if let Some(c) =
+                                                            st.arrangement.clips.iter_mut().find(|c| c.id == id)
+                                                        {
+                                                            c.warp_markers.push(
+                                                                lanzadera_core::arrangement::WarpMarker {
+                                                                    source_tick: lt,
+                                                                    local_tick: lt,
+                                                                },
+                                                            );
+                                                            c.warp_markers.sort_by_key(|m| m.local_tick);
+                                                        }
+                                                    });
+                                                }
+                                                let r = ui.small_button("-M");
+                                                publish_hint(ui, view, &r, "Quitar último warp marker", None);
+                                                if r.clicked()
+                                                {
+                                                    let id = clip.id;
+                                                    shared
+                                                        .history_push_req
+                                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                                    shared.edit(move |st| {
+                                                        if let Some(c) =
+                                                            st.arrangement.clips.iter_mut().find(|c| c.id == id)
+                                                        {
+                                                            c.warp_markers.pop();
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                            ui.label(egui::RichText::new("Timeline: doble clic añade · drag local (arriba) / source (abajo) · Shift=source · Alt=ambos · Supr borra").size(9.0).color(T.text_dim));
+                                            let sel_key = egui::Id::new(("warp_sel", clip.id));
+                                            let mut sel_warp: Option<usize> = ui.ctx().data(|d| d.get_temp(sel_key));
+                                            for (i, wm) in clip.warp_markers.iter().cloned().enumerate() {
+                                                let mut lt = wm.local_tick as i64;
+                                                let mut stt = wm.source_tick as i64;
+                                                let selected = sel_warp == Some(i);
+                                                ui.horizontal(|ui| {
+                                                    let lab = ui.selectable_label(selected, format!("#{}", i + 1));
+                                                    if lab.clicked() {
+                                                        sel_warp = Some(i);
+                                                        ui.ctx().data_mut(|d| d.insert_temp(sel_key, i));
+                                                    }
+                                                    let r1 = ui.add(
+                                                        egui::DragValue::new(&mut lt)
+                                                            .speed(10)
+                                                            .prefix("loc ")
+                                                            .suffix("t"),
+                                                    );
+                                                    publish_hint(ui, view, &r1, "Warp marker: posición local en clip", Some(format!("{} t", lt)));
+                                                    let r2 = ui.add(
+                                                        egui::DragValue::new(&mut stt)
+                                                            .speed(10)
+                                                            .prefix("src ")
+                                                            .suffix("t"),
+                                                    );
+                                                    publish_hint(ui, view, &r2, "Warp marker: posición en audio fuente", Some(format!("{} t", stt)));
+                                                    if r1.changed() || r2.changed() {
+                                                        let id = clip.id;
+                                                        shared
+                                                            .history_push_req
+                                                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                                                        shared.edit(move |st| {
+                                                            if let Some(c) =
+                                                                st.arrangement.clips.iter_mut().find(|c| c.id == id)
+                                                            {
+                                                                if let Some(m) = c.warp_markers.get_mut(i) {
+                                                                    m.local_tick = lt.max(0) as u64;
+                                                                    m.source_tick = stt.max(0) as u64;
+                                                                }
+                                                                c.warp_markers.sort_by_key(|m| m.local_tick);
+                                                            }
+                                                        });
+                                                    }
+                                                });
+                                            }
+                                            ui.horizontal(|ui| {
+                                                let take_txt = clip
+                                                    .take
+                                                    .map(|t| format!("T{}", t))
+                                                    .unwrap_or_else(|| "-".into());
+                                                ui.label(format!("Take: {}", take_txt));
+                                                let r_take_prev = crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronLeft, "Take anterior (misma posición/pista)");
+                                                publish_hint(ui, view, &r_take_prev, "Take anterior (misma posición/pista)", None);
+                                                if r_take_prev.clicked()
+                                                {
+                                                    let id = clip.id;
+                                                    let tid = clip.track_id;
+                                                    let start = clip.start_tick;
+                                                    shared
+                                                        .history_push_req
+                                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                                    shared.edit(move |st| {
+                                                        let mut group: Vec<(u64, u64)> = st
+                                                            .arrangement
+                                                            .clips
+                                                            .iter()
+                                                            .filter(|c| {
+                                                                c.track_id == tid
+                                                                    && c.start_tick == start
+                                                                    && c.take.is_some()
+                                                            })
+                                                            .map(|c| (c.take.unwrap_or(0), c.id))
+                                                            .collect();
+                                                        group.sort_by_key(|x| x.0);
+                                                        if let Some(pos) = group.iter().position(|(_, cid)| *cid == id)
+                                                        {
+                                                            let new = if pos == 0 { group.len() - 1 } else { pos - 1 };
+                                                            let new_id = group[new].1;
+                                                            for c in st.arrangement.clips.iter_mut() {
+                                                                if c.track_id == tid
+                                                                    && c.start_tick == start
+                                                                    && c.take.is_some()
+                                                                {
+                                                                    c.muted = c.id != new_id;
+                                                                }
+                                                            }
+                                                            st.arrangement.view.selected_clip = Some(new_id);
+                                                        }
+                                                    });
+                                                }
+                                                let r_take_next = crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronRight, "Take siguiente (misma posición/pista)");
+                                                publish_hint(ui, view, &r_take_next, "Take siguiente (misma posición/pista)", None);
+                                                if r_take_next.clicked()
+                                                {
+                                                    let id = clip.id;
+                                                    let tid = clip.track_id;
+                                                    let start = clip.start_tick;
+                                                    shared
+                                                        .history_push_req
+                                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                                    shared.edit(move |st| {
+                                                        let mut group: Vec<(u64, u64)> = st
+                                                            .arrangement
+                                                            .clips
+                                                            .iter()
+                                                            .filter(|c| {
+                                                                c.track_id == tid
+                                                                    && c.start_tick == start
+                                                                    && c.take.is_some()
+                                                            })
+                                                            .map(|c| (c.take.unwrap_or(0), c.id))
+                                                            .collect();
+                                                        group.sort_by_key(|x| x.0);
+                                                        if let Some(pos) = group.iter().position(|(_, cid)| *cid == id)
+                                                        {
+                                                            let new = (pos + 1) % group.len();
+                                                            let new_id = group[new].1;
+                                                            for c in st.arrangement.clips.iter_mut() {
+                                                                if c.track_id == tid
+                                                                    && c.start_tick == start
+                                                                    && c.take.is_some()
+                                                                {
+                                                                    c.muted = c.id != new_id;
+                                                                }
+                                                            }
+                                                            st.arrangement.view.selected_clip = Some(new_id);
+                                                        }
+                                                    });
+                                                }
+                                                let r = ui.small_button("Comp región");
+                                                publish_hint(ui, view, &r, "Comp región: usar este take en la región", Some("loop/punch/selección; corta y activa solo este take".into()));
+                                                if r.clicked() {
+                                                    let id = clip.id; let tid = clip.track_id; let start = clip.start_tick;
+                                                    let sel_ids = view.arranger_selected.clone();
+                                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                    shared.edit(move |st| {
+                                                        let sel_take = st.arrangement.clips.iter().find(|c| c.id==id).and_then(|c| c.take);
+                                                        let Some(sel_take) = sel_take else { return; };
+                                                        let (ls, le) = {
+                                                            let lr = st.arrangement.loop_region;
+                                                            let punch = (st.arrangement.record.punch_enabled, st.arrangement.record_state.punch_in_tick, st.arrangement.record_state.punch_out_tick);
+                                                            // 1) rango dibujado/selección: si hay varios clips seleccionados o selección distinta, usar su span
+                                                            let mut sel_span: Option<(u64,u64)> = None;
+                                                            let mut min_s = u64::MAX; let mut max_e = 0u64;
+                                                            for sid in &sel_ids {
+                                                                if let Some(c) = st.arrangement.clips.iter().find(|c| c.id==*sid) {
+                                                                    min_s = min_s.min(c.start_tick);
+                                                                    max_e = max_e.max(c.start_tick + c.length_tick);
+                                                                }
+                                                            }
+                                                            if max_e > min_s && (sel_ids.len() > 1 || min_s != start) { sel_span = Some((min_s, max_e)); }
+                                                            if let Some(sp) = sel_span { sp }
+                                                            else if lr.enabled && lr.end_tick > lr.start_tick { (lr.start_tick, lr.end_tick) }
+                                                            else if punch.0 { (punch.1.unwrap_or(start), punch.2.unwrap_or(st.arrangement.clips.iter().find(|c| c.id==id).map(|c| c.start_tick+c.length_tick).unwrap_or(start))) }
+                                                            else {
+                                                                let c = st.arrangement.clips.iter().find(|c| c.id==id);
+                                                                (start, c.map(|c| c.start_tick + c.length_tick).unwrap_or(start))
+                                                            }
+                                                        };
+                                                        if le <= ls { return; }
+                                                        // split clips del grupo de takes en los bordes de la región
+                                                        let ids: Vec<u64> = st.arrangement.clips.iter()
+                                                            .filter(|c| c.track_id==tid && c.start_tick==start && c.take.is_some())
+                                                            .map(|c| c.id).collect();
+                                                        for cid in ids {
+                                                            let Some(orig) = st.arrangement.clips.iter().find(|c| c.id==cid).cloned() else { continue; };
+                                                            let c_start = orig.start_tick;
+                                                            let c_end = orig.start_tick + orig.length_tick;
+                                                            let rs = ls.max(c_start);
+                                                            let re = le.min(c_end);
+                                                            if rs>=re || (rs<=c_start && re>=c_end) { continue; } // no cruza o cubre todo
+                                                            st.arrangement.clips.retain(|c| c.id!=cid);
+                                                            let push_seg = |s:u64,e:u64, base:&lanzadera_core::ArrangeClip, st: &mut lanzadera_core::session::SessionState| {
+                                                                if e<=s { return; }
+                                                                let mut seg = base.clone();
+                                                                seg.id = st.arrangement.alloc_id();
+                                                                seg.start_tick = s;
+                                                                seg.length_tick = e-s;
+                                                                seg.content_offset_tick = base.content_offset_tick + (s - c_start);
+                                                                st.arrangement.clips.push(seg);
+                                                            };
+                                                            if c_start < rs { push_seg(c_start, rs, &orig, st); }
+                                                            push_seg(rs, re, &orig, st);
+                                                            if re < c_end { push_seg(re, c_end, &orig, st); }
+                                                        }
+                                                        // en la región, solo el take seleccionado suena
+                                                        for c in st.arrangement.clips.iter_mut() {
+                                                            if c.track_id==tid && c.take.is_some() {
+                                                                let c_end = c.start_tick + c.length_tick;
+                                                                let overlaps = c.start_tick < le && c_end > ls;
+                                                                if overlaps { c.muted = c.take != Some(sel_take); }
+                                                            }
+                                                        }
+                                                        // seleccionar el segmento del take elegido dentro de la región
+                                                        let new_sel = st.arrangement.clips.iter().find(|c| {
+                                                            c.track_id==tid && c.take==Some(sel_take) && c.start_tick < le && (c.start_tick + c.length_tick) > ls
+                                                        }).map(|c| c.id);
+                                                        if let Some(ns) = new_sel { st.arrangement.view.selected_clip = Some(ns); }
+                                                    });
+                                                }
+                                            });
                                     });
 
                                     // Columna 3: Onda/editor grande
@@ -934,438 +1406,6 @@ fn render_dock(
                                 });
                             }
                         }
-                        ui.horizontal_wrapped(|ui| {
-                            let r = ui.small_button("Normalizar ganancia");
-                            publish_hint(ui, view, &r, "Normalizar ganancia (no destructivo)", Some("pico objetivo ~ -1 dBFS".into()));
-                            if r.clicked() {
-                                if let Some(src) = snap.arrangement.source(clip.source_id) {
-                                    if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, .. } = &src.kind {
-                                        if let Ok(mut r) = hound::WavReader::open(path) {
-                                            let mut peak = 0.0f32;
-                                            match r.spec().sample_format {
-                                                hound::SampleFormat::Float => { for s in r.samples::<f32>().flatten() { peak = peak.max(s.abs()); } }
-                                                hound::SampleFormat::Int => {
-                                                    let bits = r.spec().bits_per_sample.max(1) as f32;
-                                                    let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
-                                                    for s in r.samples::<i32>().flatten() { peak = peak.max((s as f32 / denom).abs()); }
-                                                }
-                                            }
-                                            if peak > 0.00001 {
-                                                let target = 0.8912509f32;
-                                                let new_gain = (20.0 * (target/peak).log10()).clamp(-60.0, 24.0);
-                                                let id = clip.id;
-                                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==id){ c.gain_db = new_gain; } });
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            let r = ui.small_button("Consolidar");
-                            publish_hint(ui, view, &r, "Consolidar a WAV nuevo (gain/fades/reverse/rate)", Some("no aplica warp/loop/preserve pitch".into()));
-                            if r.clicked() {
-                                if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
-                                    if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
-                                        if let Ok(mut r) = hound::WavReader::open(&path) {
-                                            let ch = (channels).max(1) as usize;
-                                            let samples: Vec<f32> = match r.spec().sample_format {
-                                                hound::SampleFormat::Float => r.samples::<f32>().flatten().collect(),
-                                                hound::SampleFormat::Int => {
-                                                    let bits = r.spec().bits_per_sample.max(1) as f32;
-                                                    let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
-                                                    r.samples::<i32>().flatten().map(|s| s as f32 / denom).collect()
-                                                }
-                                            };
-                                            let sr = (sample_rate).max(1) as f64;
-                                            let bpm = snap.tempo;
-                                            let frames_per_tick = sr / ((bpm/60.0) * lanzadera_core::PPQ as f64);
-                                            let start_f = ((clip.content_offset_tick as f64) * frames_per_tick) as usize;
-                                            let len_f = ((clip.length_tick as f64) * frames_per_tick).max(1.0) as usize;
-                                            let mut out: Vec<f32> = Vec::with_capacity(len_f*ch);
-                                            let gain = 10f32.powf(clip.gain_db/20.0);
-                                            for i in 0..len_f {
-                                                let mut src_i = start_f + ((i as f64) * clip.playback_rate as f64) as usize;
-                                                if clip.reverse { let end = start_f + ((len_f as f64 * clip.playback_rate as f64) as usize); src_i = end.saturating_sub(1+((i as f64)*clip.playback_rate as f64) as usize); }
-                                                let mut fade = 1.0f32;
-                                                let local = i as f64;
-                                                let fin = (clip.fade_in.length_tick as f64)*frames_per_tick;
-                                                let fout = (clip.fade_out.length_tick as f64)*frames_per_tick;
-                                                let rem = (len_f.saturating_sub(i)) as f64;
-                                                if fin>0.0 && local<fin { fade *= (local/fin) as f32; }
-                                                if fout>0.0 && rem<fout { fade *= (rem/fout) as f32; }
-                                                for cch in 0..ch {
-                                                    let idx = src_i*ch + cch;
-                                                    let v = samples.get(idx).copied().unwrap_or(0.0) * gain * fade;
-                                                    out.push(v.clamp(-1.0,1.0));
-                                                }
-                                            }
-                                            let src_path = std::path::Path::new(&path);
-                                            let out_dir = src_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| std::env::temp_dir().join("lanzadera_consolidated"));
-                                            let _ = std::fs::create_dir_all(&out_dir);
-                                            let out_path = out_dir.join(format!("clip_{}_{}.wav", clip.id, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
-                                            let spec = hound::WavSpec { channels: ch as u16, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
-                                            if let Ok(mut w) = hound::WavWriter::create(&out_path, spec) {
-                                                for s in &out { let _ = w.write_sample(*s); }
-                                                let _ = w.finalize();
-                                                let new_path = out_path.to_string_lossy().to_string();
-                                                let frames_out = (out.len()/ch) as u64;
-                                                let id = clip.id;
-                                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                shared.edit(move |st| {
-                                                    let src_id = st.arrangement.alloc_id();
-                                                    st.arrangement.sources.push(lanzadera_core::arrangement::ClipSource {
-                                                        id: src_id,
-                                                        kind: lanzadera_core::arrangement::ClipSourceKind::Audio { path: new_path, sample_rate, channels, frames: frames_out },
-                                                        automation: vec![],
-                                                    });
-                                                    if let Some(c) = st.arrangement.clips.iter_mut().find(|c| c.id==id) {
-                                                        c.source_id = src_id; c.content_offset_tick = 0; c.gain_db = 0.0; c.reverse = false;
-                                                        c.fade_in.length_tick = 0; c.fade_out.length_tick = 0; c.playback_rate = 1.0;
-                                                        c.name = format!("Cons {}", c.name);
-                                                    }
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if ui.small_button("Crossfade").on_hover_text("Crea crossfade entre clips seleccionados/adyacentes (ajusta fade out/in)").clicked() {
-                                let sel_ids = view.arranger_selected.clone();
-                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                shared.edit(move |st| {
-                                    let mut clips: Vec<lanzadera_core::ArrangeClip> = if sel_ids.len() >= 2 {
-                                        sel_ids.iter().filter_map(|id| st.arrangement.clips.iter().find(|c| c.id==*id).cloned()).collect()
-                                    } else if let Some(id) = sel_ids.first() {
-                                        let Some(c) = st.arrangement.clips.iter().find(|c| c.id==*id).cloned() else { return; };
-                                        let mut same: Vec<_> = st.arrangement.clips.iter().filter(|x| x.track_id==c.track_id).cloned().collect();
-                                        same.sort_by_key(|x| x.start_tick);
-                                        if let Some(pos) = same.iter().position(|x| x.id==c.id) {
-                                            let mut v = vec![same[pos].clone()];
-                                            if let Some(n) = same.get(pos+1) { v.push(n.clone()); }
-                                            v
-                                        } else { vec![c] }
-                                    } else { return; };
-                                    clips.sort_by_key(|c| (c.track_id, c.start_tick));
-                                    for w in clips.windows(2) {
-                                        let a = w[0].clone(); let b = w[1].clone();
-                                        if a.track_id != b.track_id { continue; }
-                                        let a_end = a.start_tick + a.length_tick;
-                                        if b.start_tick <= a_end {
-                                            let overlap = a_end.saturating_sub(b.start_tick).max(lanzadera_core::PPQ as u64 / 8);
-                                            let overlap = overlap.min(a.length_tick/2).min(b.length_tick/2).max(1);
-                                            if let Some(ca) = st.arrangement.clips.iter_mut().find(|c| c.id==a.id) { ca.fade_out.length_tick = overlap; }
-                                            if let Some(cb) = st.arrangement.clips.iter_mut().find(|c| c.id==b.id) { cb.fade_in.length_tick = overlap; }
-                                        } else {
-                                            // adyacentes: crossfade corto
-                                            let gap = b.start_tick - a_end;
-                                            let cf = ((lanzadera_core::PPQ as u64 / 8).saturating_sub(gap)).max(lanzadera_core::PPQ as u64 / 16);
-                                            let cf = cf.min(a.length_tick/2).min(b.length_tick/2).max(1);
-                                            if let Some(ca) = st.arrangement.clips.iter_mut().find(|c| c.id==a.id) { ca.fade_out.length_tick = cf; }
-                                            if let Some(cb) = st.arrangement.clips.iter_mut().find(|c| c.id==b.id) { cb.fade_in.length_tick = cf; }
-                                        }
-                                    }
-                                });
-                            }
-                            if ui.small_button("Cortar transitorios").on_hover_text("Detecta transitorios y divide el clip de audio").clicked() {
-                                if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
-                                    if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
-                                        if let Ok(mut r) = hound::WavReader::open(&path) {
-                                            let ch = (channels).max(1) as usize;
-                                            let samples: Vec<f32> = match r.spec().sample_format {
-                                                hound::SampleFormat::Float => r.samples::<f32>().flatten().collect(),
-                                                hound::SampleFormat::Int => {
-                                                    let bits = r.spec().bits_per_sample.max(1) as f32;
-                                                    let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
-                                                    r.samples::<i32>().flatten().map(|s| s as f32 / denom).collect()
-                                                }
-                                            };
-                                            let sr = (sample_rate).max(1) as f64;
-                                            let bpm = snap.tempo;
-                                            let frames_per_tick = sr / ((bpm/60.0) * lanzadera_core::PPQ as f64);
-                                            let start_f = ((clip.content_offset_tick as f64) * frames_per_tick) as usize;
-                                            let len_f = ((clip.length_tick as f64) * frames_per_tick).max(1.0) as usize;
-                                            let win = ((sr * 0.01) as usize).max(64);
-                                            let mut prev = 0.0f32;
-                                            let mut cuts: Vec<u64> = Vec::new();
-                                            let mut i = 0usize;
-                                            while i + win < len_f {
-                                                let mut e = 0.0f32;
-                                                for j in 0..win { let idx=(start_f+i+j)*ch; let v=samples.get(idx).copied().unwrap_or(0.0); e += v*v; }
-                                                e /= win as f32;
-                                                let flux = (e - prev).max(0.0);
-                                                if flux > 0.01 && e > 0.0005 {
-                                                    let tick = ((i as f64) / frames_per_tick) as u64;
-                                                    if cuts.last().copied().unwrap_or(0) + (lanzadera_core::PPQ as u64 / 4) < tick { cuts.push(tick); }
-                                                }
-                                                prev = e; i += win;
-                                            }
-                                            if !cuts.is_empty() {
-                                                let id = clip.id;
-                                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                shared.edit(move |st| {
-                                                    let Some(orig) = st.arrangement.clips.iter().find(|c| c.id==id).cloned() else { return; };
-                                                    st.arrangement.clips.retain(|c| c.id!=id);
-                                                    let mut points = vec![0u64]; points.extend(cuts.into_iter().filter(|t| *t>0 && *t < orig.length_tick)); points.push(orig.length_tick); points.sort(); points.dedup();
-                                                    for w in points.windows(2) {
-                                                        let s0=w[0]; let e0=w[1]; if e0<=s0 { continue; }
-                                                        let mut seg = orig.clone(); seg.id = st.arrangement.alloc_id();
-                                                        seg.start_tick = orig.start_tick + s0; seg.length_tick = e0-s0;
-                                                        seg.content_offset_tick = orig.content_offset_tick + s0;
-                                                        st.arrangement.add_clip(seg);
-                                                    }
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(format!("Warp {}", clip.warp_markers.len()));
-                            if ui
-                                .small_button("+M")
-                                .on_hover_text(
-                                    "Añadir warp marker (local/source = cursor dentro del clip)",
-                                )
-                                .clicked()
-                            {
-                                let id = clip.id;
-                                let lt = {
-                                    let st = shared.state.lock().unwrap();
-                                    st.arrangement
-                                        .view
-                                        .cursor_tick
-                                        .saturating_sub(clip.start_tick)
-                                };
-                                shared
-                                    .history_push_req
-                                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                                shared.edit(move |st| {
-                                    if let Some(c) =
-                                        st.arrangement.clips.iter_mut().find(|c| c.id == id)
-                                    {
-                                        c.warp_markers.push(
-                                            lanzadera_core::arrangement::WarpMarker {
-                                                source_tick: lt,
-                                                local_tick: lt,
-                                            },
-                                        );
-                                        c.warp_markers.sort_by_key(|m| m.local_tick);
-                                    }
-                                });
-                            }
-                            if ui
-                                .small_button("-M")
-                                .on_hover_text("Quitar último warp marker")
-                                .clicked()
-                            {
-                                let id = clip.id;
-                                shared
-                                    .history_push_req
-                                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                                shared.edit(move |st| {
-                                    if let Some(c) =
-                                        st.arrangement.clips.iter_mut().find(|c| c.id == id)
-                                    {
-                                        c.warp_markers.pop();
-                                    }
-                                });
-                            }
-                        });
-                        ui.label(egui::RichText::new("Timeline: doble clic añade · drag local (arriba) / source (abajo) · Shift=source · Alt=ambos · Supr borra").size(9.0).color(T.text_dim));
-                        let sel_key = egui::Id::new(("warp_sel", clip.id));
-                        let mut sel_warp: Option<usize> = ui.ctx().data(|d| d.get_temp(sel_key));
-                        for (i, wm) in clip.warp_markers.iter().cloned().enumerate() {
-                            let mut lt = wm.local_tick as i64;
-                            let mut stt = wm.source_tick as i64;
-                            let selected = sel_warp == Some(i);
-                            ui.horizontal(|ui| {
-                                let lab = ui.selectable_label(selected, format!("#{}", i + 1));
-                                if lab.clicked() {
-                                    sel_warp = Some(i);
-                                    ui.ctx().data_mut(|d| d.insert_temp(sel_key, i));
-                                }
-                                let r1 = ui.add(
-                                    egui::DragValue::new(&mut lt)
-                                        .speed(10)
-                                        .prefix("loc ")
-                                        .suffix("t"),
-                                );
-                                let r2 = ui.add(
-                                    egui::DragValue::new(&mut stt)
-                                        .speed(10)
-                                        .prefix("src ")
-                                        .suffix("t"),
-                                );
-                                if r1.changed() || r2.changed() {
-                                    let id = clip.id;
-                                    shared
-                                        .history_push_req
-                                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                                    shared.edit(move |st| {
-                                        if let Some(c) =
-                                            st.arrangement.clips.iter_mut().find(|c| c.id == id)
-                                        {
-                                            if let Some(m) = c.warp_markers.get_mut(i) {
-                                                m.local_tick = lt.max(0) as u64;
-                                                m.source_tick = stt.max(0) as u64;
-                                            }
-                                            c.warp_markers.sort_by_key(|m| m.local_tick);
-                                        }
-                                    });
-                                }
-                            });
-                        }
-                        ui.horizontal(|ui| {
-                            let take_txt = clip
-                                .take
-                                .map(|t| format!("T{}", t))
-                                .unwrap_or_else(|| "-".into());
-                            ui.label(format!("Take: {}", take_txt));
-                            if crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronLeft, "Take anterior (misma posición/pista)").clicked()
-                            {
-                                let id = clip.id;
-                                let tid = clip.track_id;
-                                let start = clip.start_tick;
-                                shared
-                                    .history_push_req
-                                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                                shared.edit(move |st| {
-                                    let mut group: Vec<(u64, u64)> = st
-                                        .arrangement
-                                        .clips
-                                        .iter()
-                                        .filter(|c| {
-                                            c.track_id == tid
-                                                && c.start_tick == start
-                                                && c.take.is_some()
-                                        })
-                                        .map(|c| (c.take.unwrap_or(0), c.id))
-                                        .collect();
-                                    group.sort_by_key(|x| x.0);
-                                    if let Some(pos) = group.iter().position(|(_, cid)| *cid == id)
-                                    {
-                                        let new = if pos == 0 { group.len() - 1 } else { pos - 1 };
-                                        let new_id = group[new].1;
-                                        for c in st.arrangement.clips.iter_mut() {
-                                            if c.track_id == tid
-                                                && c.start_tick == start
-                                                && c.take.is_some()
-                                            {
-                                                c.muted = c.id != new_id;
-                                            }
-                                        }
-                                        st.arrangement.view.selected_clip = Some(new_id);
-                                    }
-                                });
-                            }
-                            if crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronRight, "Take siguiente (misma posición/pista)").clicked()
-                            {
-                                let id = clip.id;
-                                let tid = clip.track_id;
-                                let start = clip.start_tick;
-                                shared
-                                    .history_push_req
-                                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                                shared.edit(move |st| {
-                                    let mut group: Vec<(u64, u64)> = st
-                                        .arrangement
-                                        .clips
-                                        .iter()
-                                        .filter(|c| {
-                                            c.track_id == tid
-                                                && c.start_tick == start
-                                                && c.take.is_some()
-                                        })
-                                        .map(|c| (c.take.unwrap_or(0), c.id))
-                                        .collect();
-                                    group.sort_by_key(|x| x.0);
-                                    if let Some(pos) = group.iter().position(|(_, cid)| *cid == id)
-                                    {
-                                        let new = (pos + 1) % group.len();
-                                        let new_id = group[new].1;
-                                        for c in st.arrangement.clips.iter_mut() {
-                                            if c.track_id == tid
-                                                && c.start_tick == start
-                                                && c.take.is_some()
-                                            {
-                                                c.muted = c.id != new_id;
-                                            }
-                                        }
-                                        st.arrangement.view.selected_clip = Some(new_id);
-                                    }
-                                });
-                            }
-                            if ui.small_button("Comp región").on_hover_text("Usar este take en la región de loop/punch/selección (corta y activa solo este take en ese rango)").clicked() {
-                                let id = clip.id; let tid = clip.track_id; let start = clip.start_tick;
-                                let sel_ids = view.arranger_selected.clone();
-                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                shared.edit(move |st| {
-                                    let sel_take = st.arrangement.clips.iter().find(|c| c.id==id).and_then(|c| c.take);
-                                    let Some(sel_take) = sel_take else { return; };
-                                    let (ls, le) = {
-                                        let lr = st.arrangement.loop_region;
-                                        let punch = (st.arrangement.record.punch_enabled, st.arrangement.record_state.punch_in_tick, st.arrangement.record_state.punch_out_tick);
-                                        // 1) rango dibujado/selección: si hay varios clips seleccionados o selección distinta, usar su span
-                                        let mut sel_span: Option<(u64,u64)> = None;
-                                        let mut min_s = u64::MAX; let mut max_e = 0u64;
-                                        for sid in &sel_ids {
-                                            if let Some(c) = st.arrangement.clips.iter().find(|c| c.id==*sid) {
-                                                min_s = min_s.min(c.start_tick);
-                                                max_e = max_e.max(c.start_tick + c.length_tick);
-                                            }
-                                        }
-                                        if max_e > min_s && (sel_ids.len() > 1 || min_s != start) { sel_span = Some((min_s, max_e)); }
-                                        if let Some(sp) = sel_span { sp }
-                                        else if lr.enabled && lr.end_tick > lr.start_tick { (lr.start_tick, lr.end_tick) }
-                                        else if punch.0 { (punch.1.unwrap_or(start), punch.2.unwrap_or(st.arrangement.clips.iter().find(|c| c.id==id).map(|c| c.start_tick+c.length_tick).unwrap_or(start))) }
-                                        else {
-                                            let c = st.arrangement.clips.iter().find(|c| c.id==id);
-                                            (start, c.map(|c| c.start_tick + c.length_tick).unwrap_or(start))
-                                        }
-                                    };
-                                    if le <= ls { return; }
-                                    // split clips del grupo de takes en los bordes de la región
-                                    let ids: Vec<u64> = st.arrangement.clips.iter()
-                                        .filter(|c| c.track_id==tid && c.start_tick==start && c.take.is_some())
-                                        .map(|c| c.id).collect();
-                                    for cid in ids {
-                                        let Some(orig) = st.arrangement.clips.iter().find(|c| c.id==cid).cloned() else { continue; };
-                                        let c_start = orig.start_tick;
-                                        let c_end = orig.start_tick + orig.length_tick;
-                                        let rs = ls.max(c_start);
-                                        let re = le.min(c_end);
-                                        if rs>=re || (rs<=c_start && re>=c_end) { continue; } // no cruza o cubre todo
-                                        st.arrangement.clips.retain(|c| c.id!=cid);
-                                        let push_seg = |s:u64,e:u64, base:&lanzadera_core::ArrangeClip, st: &mut lanzadera_core::session::SessionState| {
-                                            if e<=s { return; }
-                                            let mut seg = base.clone();
-                                            seg.id = st.arrangement.alloc_id();
-                                            seg.start_tick = s;
-                                            seg.length_tick = e-s;
-                                            seg.content_offset_tick = base.content_offset_tick + (s - c_start);
-                                            st.arrangement.clips.push(seg);
-                                        };
-                                        if c_start < rs { push_seg(c_start, rs, &orig, st); }
-                                        push_seg(rs, re, &orig, st);
-                                        if re < c_end { push_seg(re, c_end, &orig, st); }
-                                    }
-                                    // en la región, solo el take seleccionado suena
-                                    for c in st.arrangement.clips.iter_mut() {
-                                        if c.track_id==tid && c.take.is_some() {
-                                            let c_end = c.start_tick + c.length_tick;
-                                            let overlaps = c.start_tick < le && c_end > ls;
-                                            if overlaps { c.muted = c.take != Some(sel_take); }
-                                        }
-                                    }
-                                    // seleccionar el segmento del take elegido dentro de la región
-                                    let new_sel = st.arrangement.clips.iter().find(|c| {
-                                        c.track_id==tid && c.take==Some(sel_take) && c.start_tick < le && (c.start_tick + c.length_tick) > ls
-                                    }).map(|c| c.id);
-                                    if let Some(ns) = new_sel { st.arrangement.view.selected_clip = Some(ns); }
-                                });
-                            }
-                        });
                     }
 
                     // --- Automatización del clip (ClipSource) ---

@@ -959,6 +959,48 @@ impl PianoRoll {
             }
         }
         ui.separator();
+        // Panel Info/Ayuda estilo Lynx (consistente con editor de muestra)
+        let hint = ui
+            .ctx()
+            .data(|d| d.get_temp::<crate::view::HoverHint>(egui::Id::new("hover_hint")))
+            .unwrap_or_else(|| {
+                crate::view::HoverHint::simple(
+                    "Piano roll: edita notas. Pasa el mouse por un control para ver ayuda."
+                        .to_string(),
+                )
+            });
+        egui::Frame::none()
+            .fill(egui::Color32::from_rgb(30, 32, 38))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58, 62, 72)))
+            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("INFO / AYUDA")
+                            .size(9.5)
+                            .strong()
+                            .color(egui::Color32::from_rgb(170, 190, 220)),
+                    );
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(&hint.text)
+                            .size(9.5)
+                            .color(if hint.active {
+                                egui::Color32::from_rgb(235, 210, 140)
+                            } else {
+                                egui::Color32::from_rgb(190, 195, 205)
+                            }),
+                    );
+                    if let Some(v) = &hint.value {
+                        ui.label(
+                            egui::RichText::new(format!("· {v}"))
+                                .size(9.5)
+                                .color(egui::Color32::from_rgb(140, 210, 255)),
+                        );
+                    }
+                });
+            });
+        ui.add_space(2.0);
 
         if self.follow_head && shared.rt.active_scene(t) == Some(s as u8) {
             let head_px = shared.rt.playhead(t) as f32 * self.px_per_tick;
