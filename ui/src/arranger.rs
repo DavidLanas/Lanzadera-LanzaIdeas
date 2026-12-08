@@ -846,21 +846,31 @@ fn render_dock(
 
                                             ui.label(egui::RichText::new("Qué suena").size(9.5).color(T.text_dim));
                                             let mut bars = ticks_to_bars(length).max(0.01);
-                                            if ui.add(egui::DragValue::new(&mut bars).speed(0.25).range(0.01..=10000.0).suffix(" comp").prefix("Duración ")).on_hover_text("Cuánto ocupa el clip en la línea de tiempo.").changed() {
+                                            let r = ui.add(egui::DragValue::new(&mut bars).speed(0.25).range(0.01..=10000.0).suffix(" comp").prefix("Duración "));
+                                            publish_hint(ui, view, &r, "Duración del clip en la línea de tiempo", Some(format!("{:.2} comp", bars)));
+                                            if r.changed() {
                                                 length = bars_to_ticks(bars).max(1);
                                                 let start = clip.start_tick; let cid=clip.id;
                                                 shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::ResizeClip { id: cid, start_tick: start, length_tick: length }); });
                                             }
                                             let mut off_bars = ticks_to_bars(content_offset);
-                                            if ui.add(egui::DragValue::new(&mut off_bars).speed(0.25).range(0.0..=10000.0).suffix(" comp").prefix("Inicio audio ")).on_hover_text("Desde qué punto del audio original empieza a sonar.").changed() {
+                                            let r = ui.add(egui::DragValue::new(&mut off_bars).speed(0.25).range(0.0..=10000.0).suffix(" comp").prefix("Inicio audio "));
+                                            publish_hint(ui, view, &r, "Inicio dentro del audio (offset)", Some(format!("{:.2} comp", off_bars)));
+                                            if r.changed() {
                                                 content_offset = bars_to_ticks(off_bars); let cid=clip.id;
                                                 shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipContentOffset { id: cid, content_offset_tick: content_offset }); });
                                             }
                                             let mut ls_bars = ticks_to_bars(loop_start);
                                             let mut ll_bars = ticks_to_bars(loop_len).max(0.01);
-                                            let mut loop_changed = ui.add(egui::DragValue::new(&mut ls_bars).speed(0.25).range(0.0..=10000.0).suffix(" comp").prefix("Loop inicio ")).on_hover_text("Dónde empieza la repetición dentro del clip.").changed();
-                                            loop_changed |= ui.add(egui::DragValue::new(&mut ll_bars).speed(0.25).range(0.01..=10000.0).suffix(" comp").prefix("Loop largo ")).on_hover_text("Cada cuántos compases se repite.").changed();
-                                            loop_changed |= ui.add(egui::DragValue::new(&mut loop_count).speed(1.0).range(0..=64).prefix("Repeticiones ")).on_hover_text("0 = sin repetir. 1 = repite una vez más, etc.").changed();
+                                            let r = ui.add(egui::DragValue::new(&mut ls_bars).speed(0.25).range(0.0..=10000.0).suffix(" comp").prefix("Loop inicio "));
+                                            publish_hint(ui, view, &r, "Inicio del loop dentro del clip", Some(format!("{:.2} comp", ls_bars)));
+                                            let mut loop_changed = r.changed();
+                                            let r = ui.add(egui::DragValue::new(&mut ll_bars).speed(0.25).range(0.01..=10000.0).suffix(" comp").prefix("Loop largo "));
+                                            publish_hint(ui, view, &r, "Longitud del loop", Some(format!("{:.2} comp", ll_bars)));
+                                            loop_changed |= r.changed();
+                                            let r = ui.add(egui::DragValue::new(&mut loop_count).speed(1.0).range(0..=64).prefix("Repeticiones "));
+                                            publish_hint(ui, view, &r, "Repeticiones del loop (0 = sin repetir)", Some(format!("{}", loop_count)));
+                                            loop_changed |= r.changed();
                                             if loop_changed {
                                                 loop_start = bars_to_ticks(ls_bars); loop_len = bars_to_ticks(ll_bars).max(1); let cid=clip.id;
                                                 shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipLoop { id: cid, loop_start_tick: loop_start, loop_length_tick: loop_len, loop_count }); });
@@ -918,9 +928,6 @@ fn render_dock(
                                 });
                             }
                         }
-                        ui.add_space(4.0);
-                        egui::Frame::none().fill(egui::Color32::from_rgb(28,30,36)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(52,56,66))).inner_margin(egui::Margin::same(6.0)).show(ui, |ui| {
-                        ui.label(egui::RichText::new("EDICIÓN AVANZADA").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
                         ui.horizontal_wrapped(|ui| {
                             let r = ui.small_button("Normalizar ganancia");
                             publish_hint(ui, view, &r, "Normalizar ganancia (no destructivo)", Some("pico objetivo ~ -1 dBFS".into()));
@@ -1352,7 +1359,6 @@ fn render_dock(
                                     if let Some(ns) = new_sel { st.arrangement.view.selected_clip = Some(ns); }
                                 });
                             }
-                        });
                         });
                     }
 
