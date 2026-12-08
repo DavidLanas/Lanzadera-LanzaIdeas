@@ -707,23 +707,29 @@ impl SampleEditor {
                     .show_value(false),
             );
         }
-        if let Some((s0, s1)) = self.sel {
-            let lo = s0.min(s1) * secs as f32;
-            let hi = s0.max(s1) * secs as f32;
-            ui.label(
-                egui::RichText::new(format!(
-                    "Selección: {:.3} s → {:.3} s  ({:.3} s) · doble clic la limpia",
-                    lo,
-                    hi,
-                    hi - lo
-                ))
-                .size(10.0)
-                .color(T.text_dim),
-            );
-        }
-        if !self.msg.is_empty() {
-            ui.label(egui::RichText::new(&self.msg).size(10.0).color(T.accent));
-        }
+        // Zona de estado con altura reservada (evita redimensionado del dock al hover/selección).
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 18.0),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                if let Some((s0, s1)) = self.sel {
+                    let lo = s0.min(s1) * secs as f32;
+                    let hi = s0.max(s1) * secs as f32;
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Selección: {:.3} s → {:.3} s  ({:.3} s) · doble clic la limpia",
+                            lo,
+                            hi,
+                            hi - lo
+                        ))
+                        .size(10.0)
+                        .color(T.text_dim),
+                    );
+                } else if !self.msg.is_empty() {
+                    ui.label(egui::RichText::new(&self.msg).size(10.0).color(T.accent));
+                }
+            },
+        );
         if is_launcher {
             let (t, s) = self.target.unwrap_or((usize::MAX, usize::MAX));
             if let Some((start, bars)) = loop_cmd {
