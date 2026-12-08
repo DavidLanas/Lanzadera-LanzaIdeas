@@ -977,36 +977,57 @@ impl SessionView {
         } else {
             T.clip_rec
         };
-        ui.label(
-            egui::RichText::new(if audio_on {
-                "● AUDIO"
-            } else {
-                "○ SIN AUDIO"
-            })
-            .size(10.0)
-            .color(if audio_on { T.accent_green } else { T.text_dim }),
-        );
-        ui.label(
-            egui::RichText::new(format!("DSP {:.0}%", dsp))
-                .size(10.0)
-                .color(dsp_col),
-        )
-        .on_hover_text("Carga DSP estimada (tiempo de proceso / tiempo de bloque)");
-        let pdc_txt = if pdc != pdc_applied {
-            format!("PDC {}!{}", pdc_applied, pdc)
-        } else {
-            format!("PDC {}", pdc)
-        };
-        ui.label(egui::RichText::new(pdc_txt).size(10.0).color(if pdc != pdc_applied { T.clip_rec } else if pdc > 0 { T.accent_gold } else { T.text_dim }))
-            .on_hover_text("Compensación de latencia (samples). Si muestra A!B, la latencia reportada cambió y hay que reiniciar audio para aplicar PDC real.");
-        if xruns > 0 {
-            ui.label(
-                egui::RichText::new(format!("XRUN {}", xruns))
-                    .size(10.0)
-                    .color(T.clip_rec),
+
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.style_mut().override_font_id = Some(egui::FontId::proportional(9.5));
+
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(if audio_on { "● AUDIO" } else { "○ SIN AUDIO" })
+                        .size(9.5)
+                        .color(if audio_on { T.accent_green } else { T.text_dim }),
+                )
+                .truncate(),
+            );
+
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("DSP {:.0}%", dsp))
+                        .size(9.5)
+                        .color(dsp_col),
+                )
+                .truncate(),
             )
-            .on_hover_text("Conteo de errores/xruns reportados por el backend de audio");
-        }
+            .on_hover_text("Carga DSP estimada (tiempo de proceso / tiempo de bloque)");
+
+            let pdc_txt = if pdc != pdc_applied {
+                format!("PDC {}!{}", pdc_applied, pdc)
+            } else {
+                format!("PDC {}", pdc)
+            };
+            let pdc_col = if pdc != pdc_applied {
+                T.clip_rec
+            } else if pdc > 0 {
+                T.accent_gold
+            } else {
+                T.text_dim
+            };
+            ui.add(egui::Label::new(egui::RichText::new(pdc_txt).size(9.5).color(pdc_col)).truncate())
+                .on_hover_text("Compensación de latencia (samples). Si muestra A!B, la latencia reportada cambió y hay que reiniciar audio para aplicar PDC real.");
+
+            if xruns > 0 {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("XRUN {}", xruns))
+                            .size(9.5)
+                            .color(T.clip_rec),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text("Conteo de errores/xruns reportados por el backend de audio");
+            }
+        });
     }
 
     fn toolbar_group_output(&mut self, ui: &mut egui::Ui, shared: &SessionShared) {

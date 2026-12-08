@@ -41,12 +41,7 @@ fn range_frames(lo: f32, hi: f32, frames: usize) -> (usize, usize) {
     (a.min(b), b.max(a))
 }
 
-pub fn apply(
-    shared: &Arc<SessionShared>,
-    t: usize,
-    s: usize,
-    op: SampleOp,
-) -> Result<String, String> {
+pub fn apply(shared: &SessionShared, t: usize, s: usize, op: SampleOp) -> Result<String, String> {
     let sd = shared
         .samples
         .load(t, s)

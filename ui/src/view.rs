@@ -1350,7 +1350,7 @@ impl SessionView {
         }
 
         self.audio_modal_window(ctx, shared);
-        self.sample_editor.show(ctx, shared);
+        self.sample_editor.show(ctx, shared.as_ref());
         // ── Fase 1: menús, atajos y diálogos de proyecto ──
         self.project_tick(ctx, shared);
         self.poll_scan();

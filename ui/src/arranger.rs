@@ -695,189 +695,190 @@ fn render_dock(
                         .unwrap_or(false);
                     if is_audio {
                         ui.separator();
-                        ui.label(RichText::new("Editor de audio").strong());
-                        let id = clip.id;
-                        let mut length = clip.length_tick;
-                        let mut content_offset = clip.content_offset_tick;
-                        let mut loop_start = clip.loop_start_tick;
-                        let mut loop_len = clip.loop_length_tick;
-                        let mut loop_count = clip.loop_count;
-                        let mut gain = clip.gain_db;
-                        let mut rate = clip.playback_rate;
-                        let mut fade_in = clip.fade_in.length_tick;
-                        let mut fade_out = clip.fade_out.length_tick;
-                        let mut reverse = clip.reverse;
                         ui.horizontal(|ui| {
-                            ui.label("longitud");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut length)
-                                        .speed(10.0)
-                                        .range(1..=1_000_000),
-                                )
-                                .changed()
-                            {
-                                let start = clip.start_tick;
-                                shared.edit(move |st| {
-                                    apply_arrange_edit(
-                                        st,
-                                        ArrangeEdit::ResizeClip {
-                                            id,
-                                            start_tick: start,
-                                            length_tick: length,
-                                        },
-                                    )
-                                });
-                            }
-                            ui.label("contenido");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut content_offset)
-                                        .speed(10.0)
-                                        .range(0..=1_000_000),
-                                )
-                                .changed()
-                            {
-                                let id = clip.id;
-                                shared.edit(move |st| {
-                                    apply_arrange_edit(
-                                        st,
-                                        ArrangeEdit::SetClipContentOffset {
-                                            id,
-                                            content_offset_tick: content_offset,
-                                        },
-                                    )
-                                });
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("loop in");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut loop_start)
-                                        .speed(10.0)
-                                        .range(0..=1_000_000),
-                                )
-                                .changed()
-                                || ui
-                                    .add(
-                                        egui::DragValue::new(&mut loop_len)
-                                            .speed(10.0)
-                                            .range(1..=1_000_000),
-                                    )
-                                    .changed()
-                            {
-                                let id = clip.id;
-                                shared.edit(move |st| {
-                                    apply_arrange_edit(
-                                        st,
-                                        ArrangeEdit::SetClipLoop {
-                                            id,
-                                            loop_start_tick: loop_start,
-                                            loop_length_tick: loop_len,
-                                            loop_count,
-                                        },
-                                    )
-                                });
-                            }
-                            ui.label("rep");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut loop_count)
-                                        .speed(1.0)
-                                        .range(0..=64),
-                                )
-                                .changed()
-                            {
-                                let id = clip.id;
-                                shared.edit(move |st| {
-                                    apply_arrange_edit(
-                                        st,
-                                        ArrangeEdit::SetClipLoop {
-                                            id,
-                                            loop_start_tick: loop_start,
-                                            loop_length_tick: loop_len,
-                                            loop_count,
-                                        },
-                                    )
-                                });
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut reverse, "Reversa").changed() {
-                                let id = clip.id;
-                                shared.edit(move |st| {
-                                    apply_arrange_edit(
-                                        st,
-                                        ArrangeEdit::SetClipReverse { id, reverse },
-                                    )
-                                });
-                            }
-                            ui.label("gain dB");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut gain)
-                                        .speed(0.1)
-                                        .range(-60.0..=12.0),
-                                )
-                                .changed()
-                            {
-                                let id = clip.id;
-                                shared.edit(move |st| {
-                                    apply_arrange_edit(
-                                        st,
-                                        ArrangeEdit::SetClipGain { id, gain_db: gain },
-                                    )
-                                });
-                            }
-                            ui.label("rate");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut rate)
-                                        .speed(0.01)
-                                        .range(0.25..=4.0)
-                                        .suffix("x"),
-                                )
-                                .on_hover_text(
-                                    "Velocidad de reproducción (stretch básico). 1.0 = normal",
-                                )
-                                .changed()
-                            {
-                                let id = clip.id;
-                                shared
-                                    .history_push_req
-                                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                                shared.edit(move |st| {
-                                    if let Some(c) =
-                                        st.arrangement.clips.iter_mut().find(|c| c.id == id)
+                            ui.label(RichText::new("Editor de audio").strong());
+                            if let Some(src) = source {
+                                if let lanzadera_core::ClipSourceKind::Audio { path, .. } =
+                                    &src.kind
+                                {
+                                    if ui
+                                        .small_button("↗ Ventana")
+                                        .on_hover_text("Abrir también en ventana flotante")
+                                        .clicked()
                                     {
-                                        c.playback_rate = rate;
+                                        view.sample_editor.open_for_path(path);
                                     }
-                                });
+                                }
                             }
                         });
-                        ui.horizontal(|ui| {
-                            let mut pp = clip.preserve_pitch;
-                            if ui
-                                .checkbox(&mut pp, "Preservar tono")
-                                .on_hover_text("Preserve-pitch (WSOLA)")
-                                .changed()
+                        if let Some(src) = source {
+                            if let lanzadera_core::ClipSourceKind::Audio {
+                                path,
+                                sample_rate,
+                                channels,
+                                frames,
+                                ..
+                            } = &src.kind
                             {
-                                let id = clip.id;
-                                shared
-                                    .history_push_req
-                                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                                shared.edit(move |st| {
-                                    if let Some(c) =
-                                        st.arrangement.clips.iter_mut().find(|c| c.id == id)
-                                    {
-                                        c.preserve_pitch = pp;
-                                    }
+                                view.sample_editor.sync_path(path);
+                                let sr = (*sample_rate).max(1) as f64;
+                                let bpm = snap.tempo.max(1.0) as f64;
+                                let frames_per_tick =
+                                    sr / ((bpm / 60.0) * lanzadera_core::PPQ as f64);
+                                let rate = (clip.playback_rate as f64).max(0.0001);
+                                let secf = |frames: f64| (frames / sr) as f32;
+                                let tick_to_src_frames = |t: u64| (t as f64) * frames_per_tick;
+                                view.sample_editor.overlay =
+                                    Some(crate::sample_editor::SampleOverlay {
+                                        content_offset_sec: secf(tick_to_src_frames(
+                                            clip.content_offset_tick,
+                                        )),
+                                        clip_len_sec: secf(
+                                            tick_to_src_frames(clip.length_tick) * rate,
+                                        ),
+                                        loop_start_sec: secf(tick_to_src_frames(
+                                            clip.loop_start_tick,
+                                        )),
+                                        loop_len_sec: secf(
+                                            tick_to_src_frames(clip.loop_length_tick) * rate,
+                                        ),
+                                        loop_enabled: clip.loop_count > 0
+                                            || clip.loop_length_tick < clip.length_tick,
+                                        fade_in_sec: secf(
+                                            tick_to_src_frames(clip.fade_in.length_tick) * rate,
+                                        ),
+                                        fade_out_sec: secf(
+                                            tick_to_src_frames(clip.fade_out.length_tick) * rate,
+                                        ),
+                                        gain_db: clip.gain_db,
+                                    });
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    // Columna 1: Info / ayuda
+                                    egui::Frame::none().fill(egui::Color32::from_rgb(30,32,38)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58,62,72))).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
+                                        ui.set_min_width(220.0);
+                                        ui.set_max_width(260.0);
+                                        ui.vertical(|ui| {
+                                            ui.label(egui::RichText::new("CLIP DE AUDIO").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                            ui.add(egui::Label::new(egui::RichText::new(&clip.name).strong()).wrap());
+                                            ui.add_space(4.0);
+                                            let secs_total = (*frames as f64 / sr).max(0.0);
+                                            ui.label(egui::RichText::new(format!("{:.2}s · {}ch · {}Hz", secs_total, channels, sample_rate)).size(10.0).color(T.text_dim));
+                                            ui.label(egui::RichText::new(format!("Tempo {:.1} BPM", bpm)).size(10.0).color(T.text_dim));
+                                            ui.separator();
+                                            ui.label(egui::RichText::new("INFO / AYUDA").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                            let hint = if !view.hover_hint.is_empty() { view.hover_hint.clone() } else { crate::view::HoverHint { text: "Pasa el mouse por un control para ver qué hace.".into(), value: None, active: false } };
+                                            ui.add(egui::Label::new(egui::RichText::new(&hint.text).size(10.0).color(if hint.active { egui::Color32::from_rgb(235,210,140) } else { egui::Color32::from_rgb(190,195,205) })).wrap());
+                                            if let Some(v)=&hint.value { ui.add(egui::Label::new(egui::RichText::new(format!("Valor: {v}")).size(10.0).color(egui::Color32::from_rgb(140,210,255))).wrap()); }
+                                            ui.add_space(6.0);
+                                            ui.separator();
+                                            ui.label(egui::RichText::new("ATAJOS").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                            ui.label(egui::RichText::new("Ctrl+rueda: zoom").size(9.5).color(T.text_dim));
+                                            ui.label(egui::RichText::new("Rueda: mover vista").size(9.5).color(T.text_dim));
+                                            ui.label(egui::RichText::new("Arrastrar marca: Inicio/Loop/Fade").size(9.5).color(T.text_dim));
+                                            ui.label(egui::RichText::new("Doble clic: limpiar selección").size(9.5).color(T.text_dim));
+                                        });
+                                    });
+
+                                    // Columna 2: Parámetros (compacto, en columna)
+                                    egui::Frame::none().fill(egui::Color32::from_rgb(28,30,36)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58,62,72))).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
+                                        ui.set_min_width(250.0);
+                                        ui.set_max_width(320.0);
+                                        ui.vertical(|ui| {
+                                            ui.label(egui::RichText::new("PARÁMETROS").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                            let tpb = lanzadera_core::TICKS_PER_BAR as f64;
+                                            let ppq = lanzadera_core::PPQ as f64;
+                                            let ticks_to_bars = |t: u64| t as f64 / tpb;
+                                            let bars_to_ticks = |b: f64| (b * tpb).round().max(0.0) as u64;
+                                            let ticks_to_secs = |t: u64| (t as f64 / ppq) * (60.0 / bpm);
+                                            let mut length = clip.length_tick;
+                                            let mut content_offset = clip.content_offset_tick;
+                                            let mut loop_start = clip.loop_start_tick;
+                                            let mut loop_len = clip.loop_length_tick;
+                                            let mut loop_count = clip.loop_count;
+                                            let mut gain = clip.gain_db;
+                                            let mut rate_val = clip.playback_rate;
+                                            let mut reverse = clip.reverse;
+                                            let mut fade_in = clip.fade_in.length_tick;
+                                            let mut fade_out = clip.fade_out.length_tick;
+                                            let mut clip_changed = false;
+
+                                            ui.label(egui::RichText::new("Qué suena").size(9.5).color(T.text_dim));
+                                            let mut bars = ticks_to_bars(length).max(0.01);
+                                            if ui.add(egui::DragValue::new(&mut bars).speed(0.25).range(0.01..=10000.0).suffix(" comp").prefix("Duración ")).on_hover_text("Cuánto ocupa el clip en la línea de tiempo.").changed() {
+                                                length = bars_to_ticks(bars).max(1);
+                                                let start = clip.start_tick; let cid=clip.id;
+                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::ResizeClip { id: cid, start_tick: start, length_tick: length }); });
+                                            }
+                                            let mut off_bars = ticks_to_bars(content_offset);
+                                            if ui.add(egui::DragValue::new(&mut off_bars).speed(0.25).range(0.0..=10000.0).suffix(" comp").prefix("Inicio audio ")).on_hover_text("Desde qué punto del audio original empieza a sonar.").changed() {
+                                                content_offset = bars_to_ticks(off_bars); let cid=clip.id;
+                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipContentOffset { id: cid, content_offset_tick: content_offset }); });
+                                            }
+                                            let mut ls_bars = ticks_to_bars(loop_start);
+                                            let mut ll_bars = ticks_to_bars(loop_len).max(0.01);
+                                            let mut loop_changed = ui.add(egui::DragValue::new(&mut ls_bars).speed(0.25).range(0.0..=10000.0).suffix(" comp").prefix("Loop inicio ")).on_hover_text("Dónde empieza la repetición dentro del clip.").changed();
+                                            loop_changed |= ui.add(egui::DragValue::new(&mut ll_bars).speed(0.25).range(0.01..=10000.0).suffix(" comp").prefix("Loop largo ")).on_hover_text("Cada cuántos compases se repite.").changed();
+                                            loop_changed |= ui.add(egui::DragValue::new(&mut loop_count).speed(1.0).range(0..=64).prefix("Repeticiones ")).on_hover_text("0 = sin repetir. 1 = repite una vez más, etc.").changed();
+                                            if loop_changed {
+                                                loop_start = bars_to_ticks(ls_bars); loop_len = bars_to_ticks(ll_bars).max(1); let cid=clip.id;
+                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipLoop { id: cid, loop_start_tick: loop_start, loop_length_tick: loop_len, loop_count }); });
+                                            }
+                                            ui.separator();
+                                            ui.label(egui::RichText::new("Velocidad y tono").size(9.5).color(T.text_dim));
+                                            let mut pct = rate_val * 100.0;
+                                            if ui.add(egui::DragValue::new(&mut pct).speed(1.0).range(25.0..=400.0).suffix("%").prefix("Velocidad ")).on_hover_text("100% = normal. >100% más rápido.").changed() {
+                                                rate_val = (pct/100.0).clamp(0.25,4.0); let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate = rate_val; } }); }
+                                            ui.horizontal(|ui| {
+                                                if ui.small_button("½×").clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=0.5; } }); }
+                                                if ui.small_button("1×").clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=1.0; } }); }
+                                                if ui.small_button("2×").clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=2.0; } }); }
+                                            });
+                                            let mut pp = clip.preserve_pitch;
+                                            if ui.checkbox(&mut pp, "Mantener tono").on_hover_text("Mantiene el tono al cambiar la velocidad.").changed() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.preserve_pitch = pp; } }); }
+                                            if ui.checkbox(&mut reverse, "Reversa").on_hover_text("Reproduce el audio al revés.").changed() { let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipReverse { id: cid, reverse }); }); }
+                                            ui.separator();
+                                            ui.label(egui::RichText::new("Sonido").size(9.5).color(T.text_dim));
+                                            if ui.add(egui::DragValue::new(&mut gain).speed(0.1).range(-60.0..=12.0).suffix(" dB").prefix("Ganancia ")).on_hover_text("Volumen del clip (no destructivo).").changed() { let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipGain { id: cid, gain_db: gain }); }); }
+                                            let mut fi_ms = (ticks_to_secs(fade_in) * 1000.0) as f32;
+                                            if ui.add(egui::DragValue::new(&mut fi_ms).speed(5.0).range(0.0..=60000.0).suffix(" ms").prefix("Fade in ")).on_hover_text("Fundido de entrada.").changed() { let t=(fi_ms as f64/1000.0)*(bpm/60.0)*ppq; let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeIn { id: cid, length_tick: t.round().max(0.0) as u64 }); }); }
+                                            let mut fo_ms = (ticks_to_secs(fade_out) * 1000.0) as f32;
+                                            if ui.add(egui::DragValue::new(&mut fo_ms).speed(5.0).range(0.0..=60000.0).suffix(" ms").prefix("Fade out ")).on_hover_text("Fundido de salida.").changed() { let t=(fo_ms as f64/1000.0)*(bpm/60.0)*ppq; let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeOut { id: cid, length_tick: t.round().max(0.0) as u64 }); }); }
+                                        });
+                                    });
+
+                                    // Columna 3: Onda/editor grande
+                                    ui.vertical(|ui| {
+                                        egui::Frame::none().fill(egui::Color32::from_rgb(18,20,24)).inner_margin(egui::Margin::same(6.0)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(55,60,72))).show(ui, |ui| {
+                                            ui.set_min_height(260.0);
+                                            ui.set_min_width(420.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new("EDITOR DE MUESTRA").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                                ui.add(egui::Label::new(egui::RichText::new("Arrastra Inicio/Loop/Fade sobre la onda. Ctrl+rueda = zoom.").size(9.5).color(T.text_dim)).wrap());
+                                            });
+                                            view.sample_editor.show_embedded(ui, shared);
+                                        });
+                                        if let Some(edit) = view.sample_editor.take_overlay_edit() {
+                                            let src_frames_to_tick = |frames: f64| (frames / frames_per_tick).round().max(0.0) as u64;
+                                            let sec_to_tick = |sec: f32| src_frames_to_tick((sec as f64) * sr);
+                                            let sec_to_tick_rate = |sec: f32| src_frames_to_tick(((sec as f64) * sr) / rate);
+                                            let cid = clip.id;
+                                            if let Some(v) = edit.content_offset_sec { let off = sec_to_tick(v); shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipContentOffset { id: cid, content_offset_tick: off }); }); }
+                                            if edit.loop_start_sec.is_some() || edit.loop_len_sec.is_some() {
+                                                let ls = edit.loop_start_sec.map(sec_to_tick).unwrap_or(clip.loop_start_tick);
+                                                let ll = edit.loop_len_sec.map(|v| sec_to_tick_rate(v).max(1)).unwrap_or(clip.loop_length_tick.max(1));
+                                                let lc = clip.loop_count;
+                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipLoop { id: cid, loop_start_tick: ls, loop_length_tick: ll, loop_count: lc }); });
+                                            }
+                                            if let Some(v) = edit.fade_in_sec { let t = sec_to_tick_rate(v).min(clip.length_tick); shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeIn { id: cid, length_tick: t }); }); }
+                                            if let Some(v) = edit.fade_out_sec { let t = sec_to_tick_rate(v).min(clip.length_tick); shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeOut { id: cid, length_tick: t }); }); }
+                                        }
+                                    });
                                 });
                             }
-                        });
+                        }
                         ui.horizontal_wrapped(|ui| {
-                            if ui.small_button("Normalizar").on_hover_text("Normaliza pico del audio a ~-1 dBFS (ajusta gain, no destructivo)").clicked() {
+                            if ui.small_button("Normalizar ganancia").on_hover_text("Normaliza ganancia (no destructivo): ajusta Gain para que el pico quede cerca de -1 dBFS. No reescribe el archivo.").clicked() {
                                 if let Some(src) = snap.arrangement.source(clip.source_id) {
                                     if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, .. } = &src.kind {
                                         if let Ok(mut r) = hound::WavReader::open(path) {
@@ -901,7 +902,7 @@ fn render_dock(
                                     }
                                 }
                             }
-                            if ui.small_button("Consolidar").on_hover_text("Renderiza clip de audio a WAV nuevo (aplica gain/fades/reverse/rate básico)").clicked() {
+                            if ui.small_button("Consolidar").on_hover_text("Renderiza el clip de audio a un WAV nuevo (aplica gain/fades/reverse/rate básico). No aplica warp/loop/preserve pitch; guarda junto al audio original.").clicked() {
                                 if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
                                     if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
                                         if let Ok(mut r) = hound::WavReader::open(&path) {
@@ -937,7 +938,8 @@ fn render_dock(
                                                     out.push(v.clamp(-1.0,1.0));
                                                 }
                                             }
-                                            let out_dir = std::path::PathBuf::from("/tmp/lanzadera_consolidated");
+                                            let src_path = std::path::Path::new(&path);
+                                            let out_dir = src_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| std::env::temp_dir().join("lanzadera_consolidated"));
                                             let _ = std::fs::create_dir_all(&out_dir);
                                             let out_path = out_dir.join(format!("clip_{}_{}.wav", clip.id, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
                                             let spec = hound::WavSpec { channels: ch as u16, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
@@ -1300,48 +1302,6 @@ fn render_dock(
                                         c.track_id==tid && c.take==Some(sel_take) && c.start_tick < le && (c.start_tick + c.length_tick) > ls
                                     }).map(|c| c.id);
                                     if let Some(ns) = new_sel { st.arrangement.view.selected_clip = Some(ns); }
-                                });
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("fade in");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut fade_in)
-                                        .speed(10.0)
-                                        .range(0..=1_000_000),
-                                )
-                                .changed()
-                            {
-                                let id = clip.id;
-                                shared.edit(move |st| {
-                                    apply_arrange_edit(
-                                        st,
-                                        ArrangeEdit::SetClipFadeIn {
-                                            id,
-                                            length_tick: fade_in,
-                                        },
-                                    )
-                                });
-                            }
-                            ui.label("fade out");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut fade_out)
-                                        .speed(10.0)
-                                        .range(0..=1_000_000),
-                                )
-                                .changed()
-                            {
-                                let id = clip.id;
-                                shared.edit(move |st| {
-                                    apply_arrange_edit(
-                                        st,
-                                        ArrangeEdit::SetClipFadeOut {
-                                            id,
-                                            length_tick: fade_out,
-                                        },
-                                    )
                                 });
                             }
                         });
