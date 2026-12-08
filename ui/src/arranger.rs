@@ -561,6 +561,43 @@ fn render_status(
 
 // ── dock (editor / mixer / automatización) ──────────────────────────────────
 
+fn publish_hint(
+    ui: &egui::Ui,
+    view: &mut SessionView,
+    resp: &egui::Response,
+    text: &str,
+    value: Option<String>,
+) {
+    let id = resp.id.with("qt400");
+    let now = ui.input(|i| i.time);
+    if resp.hovered() || resp.dragged() || resp.has_focus() {
+        view.hover_hint = crate::view::HoverHint {
+            text: text.to_string(),
+            value: value.clone(),
+            active: resp.dragged(),
+        };
+        let start = ui.ctx().data(|d| d.get_temp::<f64>(id));
+        let start = start.unwrap_or_else(|| {
+            ui.ctx().data_mut(|d| d.insert_temp(id, now));
+            now
+        });
+        if now - start >= 0.4 {
+            egui::show_tooltip_at_pointer(
+                ui.ctx(),
+                ui.layer_id(),
+                egui::Id::new("lynx_qt"),
+                |ui| {
+                    ui.label(egui::RichText::new(text).strong());
+                    if let Some(v) = &value {
+                        ui.label(egui::RichText::new(v).small());
+                    }
+                },
+            );
+        }
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<f64>(id));
+    }
+}
 fn render_dock(
     _ctx: &egui::Context,
     ui: &mut egui::Ui,
@@ -701,11 +738,15 @@ fn render_dock(
                                 if let lanzadera_core::ClipSourceKind::Audio { path, .. } =
                                     &src.kind
                                 {
-                                    if ui
-                                        .small_button("↗ Ventana")
-                                        .on_hover_text("Abrir también en ventana flotante")
-                                        .clicked()
-                                    {
+                                    let r = ui.small_button("↗ Ventana");
+                                    publish_hint(
+                                        ui,
+                                        view,
+                                        &r,
+                                        "Abrir editor de muestra en ventana flotante",
+                                        Some("atajo visual: misma onda/zoom".into()),
+                                    );
+                                    if r.clicked() {
                                         view.sample_editor.open_for_path(path);
                                     }
                                 }
@@ -878,7 +919,9 @@ fn render_dock(
                             }
                         }
                         ui.horizontal_wrapped(|ui| {
-                            if ui.small_button("Normalizar ganancia").on_hover_text("Normaliza ganancia (no destructivo): ajusta Gain para que el pico quede cerca de -1 dBFS. No reescribe el archivo.").clicked() {
+                            let r = ui.small_button("Normalizar ganancia");
+                            publish_hint(ui, view, &r, "Normalizar ganancia (no destructivo)", Some("pico objetivo ~ -1 dBFS".into()));
+                            if r.clicked() {
                                 if let Some(src) = snap.arrangement.source(clip.source_id) {
                                     if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, .. } = &src.kind {
                                         if let Ok(mut r) = hound::WavReader::open(path) {
@@ -902,7 +945,9 @@ fn render_dock(
                                     }
                                 }
                             }
-                            if ui.small_button("Consolidar").on_hover_text("Renderiza el clip de audio a un WAV nuevo (aplica gain/fades/reverse/rate básico). No aplica warp/loop/preserve pitch; guarda junto al audio original.").clicked() {
+                            let r = ui.small_button("Consolidar");
+                            publish_hint(ui, view, &r, "Consolidar a WAV nuevo (gain/fades/reverse/rate)", Some("no aplica warp/loop/preserve pitch".into()));
+                            if r.clicked() {
                                 if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
                                     if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
                                         if let Ok(mut r) = hound::WavReader::open(&path) {
