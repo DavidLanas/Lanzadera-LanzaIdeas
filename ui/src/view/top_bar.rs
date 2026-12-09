@@ -72,9 +72,9 @@ impl SessionView {
         egui::TopBottomPanel::top("top_bar")
             .frame(
                 egui::Frame::none()
-                    .fill(T.transport_bg)
+                    .fill(theme().transport_bg)
                     .inner_margin(egui::Margin::symmetric(8.0, 2.0))
-                    .stroke(egui::Stroke::new(1.0, T.strip_border)),
+                    .stroke(egui::Stroke::new(1.0, theme().strip_border)),
             )
             .show(ctx, |ui| {
                 let sp = self.density.spacing();
@@ -100,60 +100,69 @@ impl SessionView {
                     };
                     let active = !hint.is_empty();
                     let resting = self.toolbar_hint_resting(shared, audio_on);
-                    let avail = ui.available_width().max(80.0);
-                    let hint_resp = ui
-                        .allocate_ui_with_layout(
-                            egui::vec2(avail, 18.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.set_min_width(avail);
-                                if active {
-                                    let txt = if hint.text.is_empty() {
-                                        " "
-                                    } else {
-                                        hint.text.as_str()
-                                    };
-                                    let resp = ui.add(
-                                        egui::Label::new(egui::RichText::new(txt).size(9.5).color(
-                                            if hint.active {
-                                                T.accent_hot
-                                            } else {
-                                                T.accent_gold
-                                            },
-                                        ))
-                                        .truncate()
-                                        .sense(egui::Sense::click()),
-                                    );
-                                    if let Some(v) = &hint.value {
-                                        if !v.trim().is_empty() {
-                                            ui.add_space(6.0);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(v)
-                                                        .size(9.5)
-                                                        .strong()
-                                                        .color(T.accent_gold),
-                                                )
-                                                .truncate(),
-                                            );
-                                        }
-                                    }
-                                    resp
+                    // Ancho fijo para el área de ayuda: evita que la barra "salte" al pasar
+                    // el mouse por el panel superior, ya que ui.available_width() puede
+                    // variar según la posición del puntero y el contexto de layout.
+                    let fix_hint_w: f32 = 300.0;
+                    // Fila de hint con altura EXACTA (18px): antes se usaba un layout
+                    // horizontal cuya altura se calculaba por contenido, por lo que el
+                    // panel superior (altura auto-contenido) "saltaba" al cambiar el hint
+                    // al pasar el ratón sobre un parámetro.
+                    let (hint_rect, _hint_row_resp) = ui.allocate_exact_size(
+                        egui::vec2(fix_hint_w, 18.0),
+                        egui::Sense::hover(),
+                    );
+                    let mut hint_ui = ui.child_ui(
+                        hint_rect,
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        None,
+                    );
+                    let hint_resp = if active {
+                        let txt = if hint.text.is_empty() {
+                            " ".to_string()
+                        } else {
+                            hint.text.clone()
+                        };
+                        let resp = hint_ui.add(
+                            egui::Label::new(egui::RichText::new(txt).size(9.5).color(
+                                if hint.active {
+                                    theme().accent_hot
                                 } else {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&resting)
-                                                .size(9.5)
-                                                .color(T.text_dim),
-                                        )
-                                        .truncate()
-                                        .sense(egui::Sense::click()),
-                                    )
-                                }
-                            },
+                                    theme().accent_gold
+                                },
+                            ))
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                        );
+                        // Slot de valor fijo: evita que la barra "salte" al aparecer/desaparecer.
+                        let vtxt = hint
+                            .value
+                            .as_deref()
+                            .filter(|v| !v.trim().is_empty())
+                            .unwrap_or("");
+                        hint_ui.add_space(6.0);
+                        hint_ui.add_sized(
+                            [140.0, 16.0],
+                            egui::Label::new(
+                                egui::RichText::new(vtxt)
+                                    .size(9.5)
+                                    .strong()
+                                    .color(theme().accent_gold),
+                            )
+                            .truncate(),
+                        );
+                        resp
+                    } else {
+                        hint_ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&resting)
+                                    .size(9.5)
+                                    .color(theme().text_dim),
+                            )
+                            .truncate()
+                            .sense(egui::Sense::click()),
                         )
-                        .inner;
-                    let _ = avail;
+                    };
                     // Clic derecho: personalizar barra / copiar hint.
                     hint_resp.context_menu(|ui| {
                         ui.label(egui::RichText::new("Barra superior").strong());
@@ -391,22 +400,17 @@ impl SessionView {
         cmds: &mut Vec<ControlCmd>,
         _new_q: &mut Option<Quantize>,
     ) {
-        ui.label(
-            egui::RichText::new("LANZADERA")
-                .size(13.0)
-                .strong()
-                .color(T.accent_gold),
-        );
-        ui.add_space(4.0);
-        // Modo Launcher ↔ Arranger
+        // Modo Launcher ↔ Arranger desplazado a la izquierda (donde estaba el logo LANZADERA).
+        // Se elimina el texto "LANZADERA" para ganar espacio horizontal y que el botón
+        // de grabación global (● REC) sea visible sin necesidad de redimensionar.
         let arranger = self.app_mode == crate::arranger::AppMode::Arranger;
         let mode_label = if arranger { "Arranger" } else { "Launcher" };
         let mode_resp = ui.add(
             egui::Button::new(egui::RichText::new(mode_label).size(12.0).strong())
                 .fill(if arranger {
-                    T.accent_gold.gamma_multiply(0.35)
+                    theme().accent_gold.gamma_multiply(0.35)
                 } else {
-                    T.panel_raised
+                    theme().panel_raised
                 })
                 .min_size(vec2(72.0, 24.0)),
         );
@@ -420,6 +424,8 @@ impl SessionView {
         if mode_resp.hovered() {
             self.hover_hint = HoverHint::simple("Cambiar vista Launcher/Arranger (MK3: STAR)");
         }
+
+        ui.add_space(4.0);
 
         let (tempo, playing, recording, _q, rec_armed, metronome) = {
             let st = shared.state.lock().unwrap();
@@ -440,7 +446,7 @@ impl SessionView {
                 let fill = if active {
                     col.gamma_multiply(0.55)
                 } else {
-                    T.panel_raised
+                    theme().panel_raised
                 };
                 ui.add(
                     egui::Button::new(egui::RichText::new(label).size(13.0))
@@ -453,7 +459,7 @@ impl SessionView {
             ui,
             if playing { "II" } else { "▶" },
             playing,
-            T.clip_playing,
+            theme().clip_playing,
         );
         if play_resp.clicked() {
             cmds.push(if playing {
@@ -469,7 +475,7 @@ impl SessionView {
                 "Reproducir (Space)"
             });
         }
-        let stop_resp = transport_btn(ui, "■", false, T.text_dim);
+        let stop_resp = transport_btn(ui, "■", false, theme().text_dim);
         if stop_resp.clicked() {
             lanzadera_engine::audio_io::STOP_ALL_REQ
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -482,9 +488,9 @@ impl SessionView {
             rec_armed || recording,
             egui::Button::new(egui::RichText::new("●").size(13.0))
                 .fill(if recording {
-                    T.clip_rec.gamma_multiply(0.65)
+                    theme().clip_rec.gamma_multiply(0.65)
                 } else {
-                    T.panel_raised
+                    theme().panel_raised
                 })
                 .min_size(vec2(36.0, 26.0)),
         );
@@ -506,9 +512,9 @@ impl SessionView {
         let od_resp = ui.add(
             egui::Button::new(egui::RichText::new("⟳").size(13.0))
                 .fill(if overdub {
-                    T.accent_gold.gamma_multiply(0.55)
+                    theme().accent_gold.gamma_multiply(0.55)
                 } else {
-                    T.panel_raised
+                    theme().panel_raised
                 })
                 .min_size(vec2(36.0, 26.0)),
         );
@@ -529,9 +535,9 @@ impl SessionView {
         let metro_resp = ui.add(
             egui::Button::new(egui::RichText::new("MET").size(13.0))
                 .fill(if metronome {
-                    T.accent_gold.gamma_multiply(0.55)
+                    theme().accent_gold.gamma_multiply(0.55)
                 } else {
-                    T.panel_raised
+                    theme().panel_raised
                 })
                 .min_size(vec2(36.0, 26.0)),
         );
@@ -589,7 +595,7 @@ impl SessionView {
             ui.label(
                 egui::RichText::new(format!("{} {}", mfx, sfx))
                     .size(9.0)
-                    .color(T.accent_gold),
+                    .color(theme().accent_gold),
             );
         }
 
@@ -601,7 +607,7 @@ impl SessionView {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(egui::RichText::new("BPM").size(10.0).color(T.text_dim));
+                ui.label(egui::RichText::new("BPM").size(10.0).color(theme().text_dim));
                 if widgets::knob(ui, &mut bpm_f, 20.0, 666.0, 120.0, "BPM") {
                     cmds.push(ControlCmd::SetTempo { bpm: bpm_f });
                 }
@@ -656,14 +662,14 @@ impl SessionView {
         .color(if rec_active {
             Color32::WHITE
         } else {
-            T.text_dim
+            theme().text_dim
         });
         let rec_btn = ui.add(
             egui::Button::new(rec_label)
                 .fill(if rec_active {
-                    T.clip_rec.gamma_multiply(0.72)
+                    theme().clip_rec.gamma_multiply(0.72)
                 } else {
-                    T.panel_raised
+                    theme().panel_raised
                 })
                 .min_size(vec2(46.0, 26.0)),
         );
@@ -743,7 +749,7 @@ impl SessionView {
         let to_arr = ui
             .add(
                 egui::Button::new(egui::RichText::new("→A").size(12.0))
-                    .fill(T.panel_raised)
+                    .fill(theme().panel_raised)
                     .min_size(vec2(32.0, 26.0)),
             )
             .on_hover_text("Cambiar la reproducción de todas las pistas al Arranger");
@@ -767,10 +773,10 @@ impl SessionView {
                     (secs as u64) % 60
                 ))
                 .size(10.0)
-                .color(T.clip_rec),
+                .color(theme().clip_rec),
             );
         } else if !arranger && arrange_armed {
-            ui.label(egui::RichText::new("ARM").size(10.0).color(T.clip_rec));
+            ui.label(egui::RichText::new("ARM").size(10.0).color(theme().clip_rec));
         }
         let _ = cmds;
     }
@@ -793,7 +799,7 @@ impl SessionView {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(egui::RichText::new("Q").size(10.0).color(T.text_dim));
+                ui.label(egui::RichText::new("Q").size(10.0).color(theme().text_dim));
                 let mut q_mut = q;
                 egui::ComboBox::from_id_source("quantize_global")
                     .width(90.0)
@@ -971,11 +977,11 @@ impl SessionView {
             .pdc_applied_samples
             .load(std::sync::atomic::Ordering::Relaxed);
         let dsp_col = if dsp < 60.0 {
-            T.accent_green
+            theme().accent_green
         } else if dsp < 85.0 {
-            T.accent_gold
+            theme().accent_gold
         } else {
-            T.clip_rec
+            theme().clip_rec
         };
 
         ui.scope(|ui| {
@@ -986,7 +992,7 @@ impl SessionView {
                 egui::Label::new(
                     egui::RichText::new(if audio_on { "● AUDIO" } else { "○ SIN AUDIO" })
                         .size(9.5)
-                        .color(if audio_on { T.accent_green } else { T.text_dim }),
+                        .color(if audio_on { theme().accent_green } else { theme().text_dim }),
                 )
                 .truncate(),
             );
@@ -1007,11 +1013,11 @@ impl SessionView {
                 format!("PDC {}", pdc)
             };
             let pdc_col = if pdc != pdc_applied {
-                T.clip_rec
+                theme().clip_rec
             } else if pdc > 0 {
-                T.accent_gold
+                theme().accent_gold
             } else {
-                T.text_dim
+                theme().text_dim
             };
             ui.add(egui::Label::new(egui::RichText::new(pdc_txt).size(9.5).color(pdc_col)).truncate())
                 .on_hover_text("Compensación de latencia (samples). Si muestra A!B, la latencia reportada cambió y hay que reiniciar audio para aplicar PDC real.");
@@ -1021,7 +1027,7 @@ impl SessionView {
                     egui::Label::new(
                         egui::RichText::new(format!("XRUN {}", xruns))
                             .size(9.5)
-                            .color(T.clip_rec),
+                            .color(theme().clip_rec),
                     )
                     .truncate(),
                 )
@@ -1036,15 +1042,15 @@ impl SessionView {
             .master_rec_active
             .load(std::sync::atomic::Ordering::Relaxed);
         let rec_col = if master_rec {
-            T.state_rec
+            theme().state_rec
         } else {
-            T.panel_raised
+            theme().panel_raised
         };
         let rec_btn = ui.add(
             egui::Button::new(egui::RichText::new("● REC").size(9.0).color(if master_rec {
                 egui::Color32::WHITE
             } else {
-                T.text_dim
+                theme().text_dim
             }))
             .fill(rec_col)
             .min_size(egui::vec2(44.0, 18.0)),
@@ -1081,7 +1087,7 @@ impl SessionView {
                     (secs as u64) % 60
                 ))
                 .size(9.0)
-                .color(T.clip_rec),
+                .color(theme().clip_rec),
             );
             ui.label(
                 egui::RichText::new(
@@ -1091,7 +1097,7 @@ impl SessionView {
                         .unwrap_or(&self.master_rec_path),
                 )
                 .size(9.0)
-                .color(T.text_dim),
+                .color(theme().text_dim),
             )
             .on_hover_text(format!("Ruta WAV: {}", self.master_rec_path));
         }
@@ -1102,11 +1108,11 @@ impl SessionView {
             (20.0 * peak.max(1e-6).log10()).max(-60.0)
         };
         let col = if db > -1.0 {
-            T.clip_rec
+            theme().clip_rec
         } else if db > -6.0 {
-            T.accent_gold
+            theme().accent_gold
         } else {
-            T.text_dim
+            theme().text_dim
         };
         ui.label(
             egui::RichText::new(format!("OUT {db:+.1} dB"))
