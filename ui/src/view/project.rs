@@ -398,5 +398,4 @@ impl SessionView {
             .to_string_lossy()
             .into_owned()
     }
-
 }

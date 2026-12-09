@@ -1583,6 +1583,7 @@ dependencies = [
  "libc",
  "midly",
  "ringbuf",
+ "serde",
  "serde_json",
  "symphonia",
  "vst3-host",

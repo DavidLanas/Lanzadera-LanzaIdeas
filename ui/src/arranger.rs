@@ -857,8 +857,8 @@ fn render_dock(
 
                                     // Columna 2: Parámetros (compacto, en columna)
                                     egui::Frame::none().fill(egui::Color32::from_rgb(28,30,36)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58,62,72))).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
-                                        ui.set_min_width(250.0);
-                                        ui.set_max_width(320.0);
+                                        ui.set_min_width(240.0);
+                                        ui.set_max_width(290.0);
                                         ui.vertical(|ui| {
                                             ui.label(egui::RichText::new("PARÁMETROS").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
                                             let tpb = lanzadera_core::TICKS_PER_BAR as f64;
@@ -934,7 +934,7 @@ fn render_dock(
                                             ui.add_space(4.0);
                                             ui.separator();
                                             ui.label(egui::RichText::new("EDICIÓN AVANZADA / WARP").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
-                                            ui.horizontal_wrapped(|ui| {
+                                            ui.vertical(|ui| {
                                                 let r = ui.small_button("Normalizar ganancia");
                                                 publish_hint(ui, view, &r, "Normalizar ganancia (no destructivo)", Some("pico objetivo ~ -1 dBFS".into()));
                                                 if r.clicked() {
@@ -1179,7 +1179,7 @@ fn render_dock(
                                                 let mut lt = wm.local_tick as i64;
                                                 let mut stt = wm.source_tick as i64;
                                                 let selected = sel_warp == Some(i);
-                                                ui.horizontal(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
                                                     let lab = ui.selectable_label(selected, format!("#{}", i + 1));
                                                     if lab.clicked() {
                                                         sel_warp = Some(i);
@@ -1218,7 +1218,7 @@ fn render_dock(
                                                     }
                                                 });
                                             }
-                                            ui.horizontal(|ui| {
+                                            ui.horizontal_wrapped(|ui| {
                                                 let take_txt = clip
                                                     .take
                                                     .map(|t| format!("T{}", t))
@@ -1380,12 +1380,11 @@ fn render_dock(
                                     ui.vertical(|ui| {
                                         egui::Frame::none().fill(egui::Color32::from_rgb(18,20,24)).inner_margin(egui::Margin::same(6.0)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(55,60,72))).show(ui, |ui| {
                                             ui.set_min_height(260.0);
-                                            ui.set_min_width(420.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new("EDITOR DE MUESTRA").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
-                                                ui.add(egui::Label::new(egui::RichText::new("Arrastra Inicio/Loop/Fade sobre la onda. Ctrl+rueda = zoom.").size(9.5).color(T.text_dim)).wrap());
-                                            });
+                                            ui.set_min_width(280.0);
                                             view.sample_editor.show_embedded(ui, shared);
+                                            if let Some((text, value)) = view.sample_editor.take_hover_hint() {
+                                                view.hover_hint = crate::view::HoverHint { text, value, active: false };
+                                            }
                                         });
                                         if let Some(edit) = view.sample_editor.take_overlay_edit() {
                                             let src_frames_to_tick = |frames: f64| (frames / frames_per_tick).round().max(0.0) as u64;
@@ -1393,10 +1392,10 @@ fn render_dock(
                                             let sec_to_tick_rate = |sec: f32| src_frames_to_tick(((sec as f64) * sr) / rate);
                                             let cid = clip.id;
                                             if let Some(v) = edit.content_offset_sec { let off = sec_to_tick(v); shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipContentOffset { id: cid, content_offset_tick: off }); }); }
-                                            if edit.loop_start_sec.is_some() || edit.loop_len_sec.is_some() {
+                                            if edit.loop_start_sec.is_some() || edit.loop_len_sec.is_some() || edit.loop_enabled.is_some() {
                                                 let ls = edit.loop_start_sec.map(sec_to_tick).unwrap_or(clip.loop_start_tick);
                                                 let ll = edit.loop_len_sec.map(|v| sec_to_tick_rate(v).max(1)).unwrap_or(clip.loop_length_tick.max(1));
-                                                let lc = clip.loop_count;
+                                                let lc = match edit.loop_enabled { Some(true) => clip.loop_count.max(1), Some(false) => 0, None => clip.loop_count };
                                                 shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipLoop { id: cid, loop_start_tick: ls, loop_length_tick: ll, loop_count: lc }); });
                                             }
                                             if let Some(v) = edit.fade_in_sec { let t = sec_to_tick_rate(v).min(clip.length_tick); shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeIn { id: cid, length_tick: t }); }); }

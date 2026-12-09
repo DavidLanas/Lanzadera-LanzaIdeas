@@ -328,6 +328,471 @@ pub fn theme_for_mode(mode: ThemeMode) -> &'static Theme {
         ThemeMode::HighContrast => &T_HIGH_CONTRAST,
     }
 }
+
+// ── Temas inspirados en Lynx Share ──────────────────────────────────────────
+// Enums para identificar las nuevas paletas, inspiradas en Lynx Share Theme.h/ThemeSettings.h.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LynxTheme {
+    Dark,
+    Light,
+    HighContrast,
+    Ocean,
+    Purple,
+    Midnight,
+}
+
+/// Modo extendido que incluye los temas Lynx junto con los ThemeMode originales.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtendedThemeMode {
+    Dark,
+    Light,
+    HighContrast,
+    LynxDark,
+    LynxLight,
+    LynxOcean,
+    LynxPurple,
+    LynxMidnight,
+}
+
+/// Función auxiliar: obtiene un &'static Theme según ExtendedThemeMode.
+pub fn theme_for_extended(mode: ExtendedThemeMode) -> &'static Theme {
+    match mode {
+        ExtendedThemeMode::Dark => &T,
+        ExtendedThemeMode::Light => &T_LIGHT,
+        ExtendedThemeMode::HighContrast => &T_HIGH_CONTRAST,
+        ExtendedThemeMode::LynxDark => &LNX_DARK,
+        ExtendedThemeMode::LynxLight => &LNX_LIGHT,
+        ExtendedThemeMode::LynxOcean => &LNX_OCEAN,
+        ExtendedThemeMode::LynxPurple => &LNX_PURPLE,
+        ExtendedThemeMode::LynxMidnight => &LNX_MIDNIGHT,
+    }
+}
+
+// Instancias estáticas de los temas Lynx (mismo patrón que T, T_LIGHT, T_HIGH_CONTRAST).
+// Cada una es un Theme const compilado con la paleta inspirada en Lynx Share.
+
+pub const LNX_DARK: Theme = Theme {
+    surface_0: Color32::from_rgb(14, 15, 18),
+    surface_1: Color32::from_rgb(21, 22, 26),
+    surface_2: Color32::from_rgb(27, 29, 34),
+    surface_3: Color32::from_rgb(35, 38, 44),
+    border: Color32::from_rgb(42, 45, 52),
+    border_strong: Color32::from_rgb(59, 63, 72),
+    text_primary: Color32::from_rgb(236, 237, 242),
+    text_secondary: Color32::from_rgb(161, 166, 176),
+    text_disabled: Color32::from_rgb(118, 123, 133),
+    accent: Color32::from_rgb(229, 56, 59),
+    accent_hover: Color32::from_rgb(242, 84, 90),
+    accent_active: Color32::from_rgb(193, 42, 48),
+    accent_dim: Color32::from_rgb(92, 31, 36),
+    accent_hot: Color32::from_rgb(242, 84, 90),
+    accent_on: Color32::from_rgb(4, 35, 11),
+    state_play: Color32::from_rgb(61, 220, 132),
+    state_trigger: Color32::from_rgb(240, 190, 53),
+    state_stop: Color32::from_rgb(230, 140, 50),
+    state_rec: Color32::from_rgb(220, 53, 53),
+    selection: Color32::from_rgb(229, 56, 59),
+    clip_empty: Color32::from_rgb(27, 29, 34),
+    clip_playing: Color32::from_rgb(61, 220, 132),
+    clip_triggered: Color32::from_rgb(240, 190, 53),
+    clip_stopping: Color32::from_rgb(230, 140, 50),
+    clip_rec: Color32::from_rgb(220, 53, 53),
+    strip_bg: Color32::from_rgb(30, 32, 38),
+    strip_border: Color32::from_rgb(42, 45, 52),
+    fader_track: Color32::from_rgb(26, 27, 30),
+    fader_thumb: Color32::from_rgb(224, 226, 232),
+    meter_low: Color32::from_rgb(61, 220, 132),
+    meter_mid: Color32::from_rgb(245, 197, 66),
+    meter_high: Color32::from_rgb(245, 59, 63),
+    knob_bg: Color32::from_rgb(46, 49, 58),
+    knob_arc: Color32::from_rgb(197, 201, 209),
+    piano_white: Color32::from_rgb(236, 237, 240),
+    piano_black: Color32::from_rgb(22, 24, 30),
+    piano_note: Color32::from_rgb(229, 56, 59),
+    piano_head: Color32::from_rgb(242, 84, 90),
+    text_dim: Color32::from_rgb(118, 123, 133),
+    text_bright: Color32::from_rgb(236, 237, 242),
+    accent_gold: Color32::from_rgb(200, 165, 80),
+    accent_green: Color32::from_rgb(229, 56, 59),
+    bg: Color32::from_rgb(14, 15, 18),
+    panel: Color32::from_rgb(21, 22, 26),
+    panel_raised: Color32::from_rgb(27, 29, 34),
+    transport_bg: Color32::from_rgb(23, 24, 29),
+};
+
+pub const LNX_LIGHT: Theme = Theme {
+    surface_0: Color32::from_rgb(242, 243, 246),
+    surface_1: Color32::from_rgb(255, 255, 255),
+    surface_2: Color32::from_rgb(230, 233, 238),
+    surface_3: Color32::from_rgb(214, 219, 227),
+    border: Color32::from_rgb(196, 201, 210),
+    border_strong: Color32::from_rgb(150, 156, 168),
+    text_primary: Color32::from_rgb(28, 30, 36),
+    text_secondary: Color32::from_rgb(141, 144, 152),
+    text_disabled: Color32::from_rgb(96, 99, 108),
+    accent: Color32::from_rgb(229, 56, 59),
+    accent_hover: Color32::from_rgb(242, 84, 90),
+    accent_active: Color32::from_rgb(193, 42, 48),
+    accent_dim: Color32::from_rgb(92, 31, 36),
+    accent_hot: Color32::from_rgb(242, 84, 90),
+    accent_on: Color32::from_rgb(4, 35, 11),
+    state_play: Color32::from_rgb(61, 220, 132),
+    state_trigger: Color32::from_rgb(240, 190, 53),
+    state_stop: Color32::from_rgb(230, 140, 50),
+    state_rec: Color32::from_rgb(220, 53, 53),
+    selection: Color32::from_rgb(229, 56, 59),
+    clip_empty: Color32::from_rgb(230, 233, 238),
+    clip_playing: Color32::from_rgb(61, 220, 132),
+    clip_triggered: Color32::from_rgb(240, 190, 53),
+    clip_stopping: Color32::from_rgb(230, 140, 50),
+    clip_rec: Color32::from_rgb(220, 53, 53),
+    strip_bg: Color32::from_rgb(236, 238, 242),
+    strip_border: Color32::from_rgb(196, 201, 210),
+    fader_track: Color32::from_rgb(210, 214, 222),
+    fader_thumb: Color32::from_rgb(60, 64, 74),
+    meter_low: Color32::from_rgb(61, 220, 132),
+    meter_mid: Color32::from_rgb(210, 160, 32),
+    meter_high: Color32::from_rgb(220, 30, 38),
+    knob_bg: Color32::from_rgb(220, 224, 232),
+    knob_arc: Color32::from_rgb(229, 56, 59),
+    piano_white: Color32::from_rgb(252, 252, 252),
+    piano_black: Color32::from_rgb(50, 52, 60),
+    piano_note: Color32::from_rgb(229, 56, 59),
+    piano_head: Color32::from_rgb(242, 84, 90),
+    text_dim: Color32::from_rgb(141, 144, 152),
+    text_bright: Color32::from_rgb(28, 30, 36),
+    accent_gold: Color32::from_rgb(200, 165, 80),
+    accent_green: Color32::from_rgb(229, 56, 59),
+    bg: Color32::from_rgb(242, 243, 246),
+    panel: Color32::from_rgb(255, 255, 255),
+    panel_raised: Color32::from_rgb(230, 233, 238),
+    transport_bg: Color32::from_rgb(236, 238, 242),
+};
+
+pub const LNX_HIGH_CONTRAST: Theme = Theme {
+    surface_0: Color32::from_rgb(0, 0, 0),
+    surface_1: Color32::from_rgb(18, 18, 18),
+    surface_2: Color32::from_rgb(34, 34, 34),
+    surface_3: Color32::from_rgb(56, 56, 56),
+    border: Color32::from_rgb(140, 140, 140),
+    border_strong: Color32::from_rgb(220, 220, 220),
+    text_primary: Color32::from_rgb(255, 255, 255),
+    text_secondary: Color32::from_rgb(220, 220, 220),
+    text_disabled: Color32::from_rgb(160, 160, 160),
+    text_dim: Color32::from_rgb(220, 220, 220),
+    text_bright: Color32::from_rgb(255, 255, 255),
+    accent: Color32::from_rgb(229, 56, 59),
+    accent_hover: Color32::from_rgb(242, 84, 90),
+    accent_active: Color32::from_rgb(193, 42, 48),
+    accent_dim: Color32::from_rgb(92, 31, 36),
+    accent_hot: Color32::from_rgb(242, 84, 90),
+    accent_on: Color32::from_rgb(4, 35, 11),
+    state_play: Color32::from_rgb(61, 220, 132),
+    state_trigger: Color32::from_rgb(240, 190, 53),
+    state_stop: Color32::from_rgb(230, 140, 50),
+    state_rec: Color32::from_rgb(220, 53, 53),
+    selection: Color32::from_rgb(120, 190, 255),
+    clip_empty: Color32::from_rgb(34, 34, 34),
+    clip_playing: Color32::from_rgb(61, 220, 132),
+    clip_triggered: Color32::from_rgb(240, 190, 53),
+    clip_stopping: Color32::from_rgb(230, 140, 50),
+    clip_rec: Color32::from_rgb(220, 53, 53),
+    strip_bg: Color32::from_rgb(18, 20, 26),
+    strip_border: Color32::from_rgb(140, 140, 140),
+    fader_track: Color32::from_rgb(12, 13, 17),
+    fader_thumb: Color32::from_rgb(224, 226, 232),
+    meter_low: Color32::from_rgb(61, 220, 132),
+    meter_mid: Color32::from_rgb(245, 197, 66),
+    meter_high: Color32::from_rgb(245, 59, 63),
+    knob_bg: Color32::from_rgb(30, 33, 42),
+    knob_arc: Color32::from_rgb(197, 201, 209),
+    piano_white: Color32::from_rgb(236, 237, 240),
+    piano_black: Color32::from_rgb(14, 16, 20),
+    piano_note: Color32::from_rgb(229, 56, 59),
+    piano_head: Color32::from_rgb(242, 84, 90),
+    accent_gold: Color32::from_rgb(200, 165, 80),
+    accent_green: Color32::from_rgb(229, 56, 59),
+    bg: Color32::from_rgb(0, 0, 0),
+    panel: Color32::from_rgb(18, 18, 18),
+    panel_raised: Color32::from_rgb(34, 34, 34),
+    transport_bg: Color32::from_rgb(12, 13, 18),
+};
+
+pub const LNX_OCEAN: Theme = Theme {
+    surface_0: Color32::from_rgb(14, 15, 18),
+    surface_1: Color32::from_rgb(21, 22, 26),
+    surface_2: Color32::from_rgb(27, 29, 34),
+    surface_3: Color32::from_rgb(35, 38, 44),
+    border: Color32::from_rgb(42, 45, 52),
+    border_strong: Color32::from_rgb(59, 63, 72),
+    text_primary: Color32::from_rgb(236, 237, 242),
+    text_secondary: Color32::from_rgb(161, 166, 176),
+    text_disabled: Color32::from_rgb(118, 123, 133),
+    text_dim: Color32::from_rgb(161, 166, 176),
+    text_bright: Color32::from_rgb(236, 237, 242),
+    accent: Color32::from_rgb(110, 168, 254),
+    accent_hover: Color32::from_rgb(130, 180, 255),
+    accent_active: Color32::from_rgb(86, 155, 235),
+    accent_dim: Color32::from_rgb(52, 120, 185),
+    accent_hot: Color32::from_rgb(130, 180, 255),
+    accent_on: Color32::from_rgb(4, 35, 11),
+    state_play: Color32::from_rgb(61, 220, 132),
+    state_trigger: Color32::from_rgb(240, 190, 53),
+    state_stop: Color32::from_rgb(230, 140, 50),
+    state_rec: Color32::from_rgb(220, 53, 53),
+    selection: Color32::from_rgb(110, 168, 254),
+    clip_empty: Color32::from_rgb(27, 29, 34),
+    clip_playing: Color32::from_rgb(61, 220, 132),
+    clip_triggered: Color32::from_rgb(240, 190, 53),
+    clip_stopping: Color32::from_rgb(230, 140, 50),
+    clip_rec: Color32::from_rgb(220, 53, 53),
+    strip_bg: Color32::from_rgb(30, 32, 38),
+    strip_border: Color32::from_rgb(42, 45, 52),
+    fader_track: Color32::from_rgb(26, 27, 30),
+    fader_thumb: Color32::from_rgb(224, 226, 232),
+    meter_low: Color32::from_rgb(61, 220, 132),
+    meter_mid: Color32::from_rgb(245, 197, 66),
+    meter_high: Color32::from_rgb(245, 59, 63),
+    knob_bg: Color32::from_rgb(46, 49, 58),
+    knob_arc: Color32::from_rgb(197, 201, 209),
+    piano_white: Color32::from_rgb(236, 237, 240),
+    piano_black: Color32::from_rgb(22, 24, 30),
+    piano_note: Color32::from_rgb(110, 168, 254),
+    piano_head: Color32::from_rgb(130, 180, 255),
+    accent_gold: Color32::from_rgb(200, 165, 80),
+    accent_green: Color32::from_rgb(229, 56, 59),
+    bg: Color32::from_rgb(14, 15, 18),
+    panel: Color32::from_rgb(21, 22, 26),
+    panel_raised: Color32::from_rgb(27, 29, 34),
+    transport_bg: Color32::from_rgb(23, 24, 29),
+};
+
+pub const LNX_PURPLE: Theme = Theme {
+    surface_0: Color32::from_rgb(14, 15, 18),
+    surface_1: Color32::from_rgb(21, 22, 26),
+    surface_2: Color32::from_rgb(27, 29, 34),
+    surface_3: Color32::from_rgb(35, 38, 44),
+    border: Color32::from_rgb(42, 45, 52),
+    border_strong: Color32::from_rgb(59, 63, 72),
+    text_primary: Color32::from_rgb(236, 237, 242),
+    text_secondary: Color32::from_rgb(161, 166, 176),
+    text_disabled: Color32::from_rgb(118, 123, 133),
+    accent: Color32::from_rgb(170, 50, 200),
+    accent_hover: Color32::from_rgb(180, 60, 210),
+    accent_active: Color32::from_rgb(150, 30, 170),
+    accent_dim: Color32::from_rgb(80, 10, 130),
+    accent_hot: Color32::from_rgb(180, 60, 210),
+    accent_on: Color32::from_rgb(4, 35, 11),
+    state_play: Color32::from_rgb(61, 220, 132),
+    state_trigger: Color32::from_rgb(240, 190, 53),
+    state_stop: Color32::from_rgb(230, 140, 50),
+    state_rec: Color32::from_rgb(220, 53, 53),
+    selection: Color32::from_rgb(170, 50, 200),
+    clip_empty: Color32::from_rgb(27, 29, 34),
+    clip_playing: Color32::from_rgb(61, 220, 132),
+    clip_triggered: Color32::from_rgb(240, 190, 53),
+    clip_stopping: Color32::from_rgb(230, 140, 50),
+    clip_rec: Color32::from_rgb(220, 53, 53),
+    strip_bg: Color32::from_rgb(30, 32, 38),
+    strip_border: Color32::from_rgb(42, 45, 52),
+    fader_track: Color32::from_rgb(26, 27, 30),
+    fader_thumb: Color32::from_rgb(224, 226, 232),
+    meter_low: Color32::from_rgb(170, 50, 200),
+    meter_mid: Color32::from_rgb(245, 197, 66),
+    meter_high: Color32::from_rgb(245, 59, 63),
+    knob_bg: Color32::from_rgb(46, 49, 58),
+    knob_arc: Color32::from_rgb(197, 201, 209),
+    piano_white: Color32::from_rgb(236, 237, 240),
+    piano_black: Color32::from_rgb(22, 24, 30),
+    piano_note: Color32::from_rgb(170, 50, 200),
+    piano_head: Color32::from_rgb(180, 60, 210),
+    text_dim: Color32::from_rgb(161, 166, 176),
+    text_bright: Color32::from_rgb(236, 237, 242),
+    accent_gold: Color32::from_rgb(200, 165, 80),
+    accent_green: Color32::from_rgb(229, 56, 59),
+    bg: Color32::from_rgb(14, 15, 18),
+    panel: Color32::from_rgb(21, 22, 26),
+    panel_raised: Color32::from_rgb(27, 29, 34),
+    transport_bg: Color32::from_rgb(23, 24, 29),
+};
+
+pub const LNX_MIDNIGHT: Theme = Theme {
+    surface_0: Color32::from_rgb(8, 9, 12),
+    surface_1: Color32::from_rgb(12, 13, 17),
+    surface_2: Color32::from_rgb(18, 20, 25),
+    surface_3: Color32::from_rgb(25, 28, 35),
+    border: Color32::from_rgb(35, 38, 48),
+    border_strong: Color32::from_rgb(60, 64, 78),
+    text_primary: Color32::from_rgb(236, 237, 242),
+    text_secondary: Color32::from_rgb(161, 166, 176),
+    text_disabled: Color32::from_rgb(118, 123, 133),
+    accent: Color32::from_rgb(229, 56, 59),
+    accent_hover: Color32::from_rgb(242, 84, 90),
+    accent_active: Color32::from_rgb(193, 42, 48),
+    accent_dim: Color32::from_rgb(92, 31, 36),
+    accent_hot: Color32::from_rgb(242, 84, 90),
+    accent_on: Color32::from_rgb(4, 35, 11),
+    state_play: Color32::from_rgb(61, 220, 132),
+    state_trigger: Color32::from_rgb(240, 190, 53),
+    state_stop: Color32::from_rgb(230, 140, 50),
+    state_rec: Color32::from_rgb(220, 53, 53),
+    selection: Color32::from_rgb(229, 56, 59),
+    clip_empty: Color32::from_rgb(18, 20, 25),
+    clip_playing: Color32::from_rgb(61, 220, 132),
+    clip_triggered: Color32::from_rgb(240, 190, 53),
+    clip_stopping: Color32::from_rgb(230, 140, 50),
+    clip_rec: Color32::from_rgb(220, 53, 53),
+    strip_bg: Color32::from_rgb(18, 20, 26),
+    strip_border: Color32::from_rgb(35, 38, 48),
+    fader_track: Color32::from_rgb(12, 13, 17),
+    fader_thumb: Color32::from_rgb(224, 226, 232),
+    meter_low: Color32::from_rgb(61, 220, 132),
+    meter_mid: Color32::from_rgb(245, 197, 66),
+    meter_high: Color32::from_rgb(245, 59, 63),
+    knob_bg: Color32::from_rgb(30, 33, 42),
+    knob_arc: Color32::from_rgb(197, 201, 209),
+    piano_white: Color32::from_rgb(236, 237, 240),
+    piano_black: Color32::from_rgb(14, 16, 20),
+    piano_note: Color32::from_rgb(229, 56, 59),
+    piano_head: Color32::from_rgb(242, 84, 90),
+    text_dim: Color32::from_rgb(161, 166, 176),
+    text_bright: Color32::from_rgb(236, 237, 242),
+    accent_gold: Color32::from_rgb(200, 165, 80),
+    accent_green: Color32::from_rgb(229, 56, 59),
+    bg: Color32::from_rgb(8, 9, 12),
+    panel: Color32::from_rgb(12, 13, 17),
+    panel_raised: Color32::from_rgb(18, 20, 25),
+    transport_bg: Color32::from_rgb(12, 13, 18),
+};
+
+// ── Métodos lynx_* en impl Theme ──────────────────────────────────────────
+// Estos métodos permiten crear los temas Lynx desde el impl Theme,
+// para que theme_for_extended pueda referenciarlos cómodamente.
+
+impl Theme {
+    /// Tema oscuro inspirado en Lynx Share.
+    pub const fn lynx_dark() -> Self {
+        Self {
+            surface_0: Color32::from_rgb(14, 15, 18),
+            surface_1: Color32::from_rgb(21, 22, 26),
+            surface_2: Color32::from_rgb(27, 29, 34),
+            surface_3: Color32::from_rgb(35, 38, 44),
+            border: Color32::from_rgb(42, 45, 52),
+            border_strong: Color32::from_rgb(59, 63, 72),
+            text_primary: Color32::from_rgb(236, 237, 242),
+            text_secondary: Color32::from_rgb(161, 166, 176),
+            text_disabled: Color32::from_rgb(118, 123, 133),
+            accent: Color32::from_rgb(229, 56, 59),
+            accent_hover: Color32::from_rgb(242, 84, 90),
+            accent_active: Color32::from_rgb(193, 42, 48),
+            accent_dim: Color32::from_rgb(92, 31, 36),
+            accent_hot: Color32::from_rgb(242, 84, 90),
+            accent_on: Color32::from_rgb(4, 35, 11),
+            state_play: Color32::from_rgb(61, 220, 132),
+            state_trigger: Color32::from_rgb(240, 190, 53),
+            state_stop: Color32::from_rgb(230, 140, 50),
+            state_rec: Color32::from_rgb(220, 53, 53),
+            selection: Color32::from_rgb(229, 56, 59),
+            clip_empty: Color32::from_rgb(27, 29, 34),
+            clip_playing: Color32::from_rgb(61, 220, 132),
+            clip_triggered: Color32::from_rgb(240, 190, 53),
+            clip_stopping: Color32::from_rgb(230, 140, 50),
+            clip_rec: Color32::from_rgb(220, 53, 53),
+            strip_bg: Color32::from_rgb(30, 32, 38),
+            strip_border: Color32::from_rgb(42, 45, 52),
+            fader_track: Color32::from_rgb(26, 27, 30),
+            fader_thumb: Color32::from_rgb(224, 226, 232),
+            meter_low: Color32::from_rgb(61, 220, 132),
+            meter_mid: Color32::from_rgb(245, 197, 66),
+            meter_high: Color32::from_rgb(245, 59, 63),
+            knob_bg: Color32::from_rgb(46, 49, 58),
+            knob_arc: Color32::from_rgb(197, 201, 209),
+            piano_white: Color32::from_rgb(236, 237, 240),
+            piano_black: Color32::from_rgb(22, 24, 30),
+            piano_note: Color32::from_rgb(229, 56, 59),
+            piano_head: Color32::from_rgb(242, 84, 90),
+            text_dim: Color32::from_rgb(118, 123, 133),
+            text_bright: Color32::from_rgb(236, 237, 242),
+            accent_gold: Color32::from_rgb(200, 165, 80),
+            accent_green: Color32::from_rgb(229, 56, 59),
+            bg: Color32::from_rgb(14, 15, 18),
+            panel: Color32::from_rgb(21, 22, 26),
+            panel_raised: Color32::from_rgb(27, 29, 34),
+            transport_bg: Color32::from_rgb(23, 24, 29),
+        }
+    }
+
+    /// Tema claro inspirado en Lynx Share.
+    pub const fn lynx_light() -> Self {
+        Self {
+            surface_0: Color32::from_rgb(242, 243, 246),
+            surface_1: Color32::from_rgb(255, 255, 255),
+            surface_2: Color32::from_rgb(230, 233, 238),
+            surface_3: Color32::from_rgb(214, 219, 227),
+            border: Color32::from_rgb(196, 201, 210),
+            border_strong: Color32::from_rgb(150, 156, 168),
+            text_primary: Color32::from_rgb(28, 30, 36),
+            text_secondary: Color32::from_rgb(141, 144, 152),
+            text_disabled: Color32::from_rgb(96, 99, 108),
+            accent: Color32::from_rgb(229, 56, 59),
+            accent_hover: Color32::from_rgb(242, 84, 90),
+            accent_active: Color32::from_rgb(193, 42, 48),
+            accent_dim: Color32::from_rgb(92, 31, 36),
+            accent_hot: Color32::from_rgb(242, 84, 90),
+            accent_on: Color32::from_rgb(4, 35, 11),
+            state_play: Color32::from_rgb(61, 220, 132),
+            state_trigger: Color32::from_rgb(240, 190, 53),
+            state_stop: Color32::from_rgb(230, 140, 50),
+            state_rec: Color32::from_rgb(220, 53, 53),
+            selection: Color32::from_rgb(229, 56, 59),
+            clip_empty: Color32::from_rgb(230, 233, 238),
+            clip_playing: Color32::from_rgb(61, 220, 132),
+            clip_triggered: Color32::from_rgb(240, 190, 53),
+            clip_stopping: Color32::from_rgb(230, 140, 50),
+            clip_rec: Color32::from_rgb(220, 53, 53),
+            strip_bg: Color32::from_rgb(236, 238, 242),
+            strip_border: Color32::from_rgb(196, 201, 210),
+            fader_track: Color32::from_rgb(210, 214, 222),
+            fader_thumb: Color32::from_rgb(60, 64, 74),
+            meter_low: Color32::from_rgb(61, 220, 132),
+            meter_mid: Color32::from_rgb(210, 160, 32),
+            meter_high: Color32::from_rgb(220, 30, 38),
+            knob_bg: Color32::from_rgb(220, 224, 232),
+            knob_arc: Color32::from_rgb(229, 56, 59),
+            piano_white: Color32::from_rgb(252, 252, 252),
+            piano_black: Color32::from_rgb(50, 52, 60),
+            piano_note: Color32::from_rgb(229, 56, 59),
+            piano_head: Color32::from_rgb(242, 84, 90),
+            text_dim: Color32::from_rgb(141, 144, 152),
+            text_bright: Color32::from_rgb(28, 30, 36),
+            accent_gold: Color32::from_rgb(200, 165, 80),
+            accent_green: Color32::from_rgb(229, 56, 59),
+            bg: Color32::from_rgb(242, 243, 246),
+            panel: Color32::from_rgb(255, 255, 255),
+            panel_raised: Color32::from_rgb(230, 233, 238),
+            transport_bg: Color32::from_rgb(236, 238, 242),
+        }
+    }
+
+    /// Tema alto contraste Lynx.
+    pub const fn lynx_high_contrast() -> Self {
+        let mut t = Self::dark();
+        t.surface_0 = Color32::from_rgb(0, 0, 0);
+        t.surface_1 = Color32::from_rgb(18, 18, 18);
+        t.surface_2 = Color32::from_rgb(34, 34, 34);
+        t.surface_3 = Color32::from_rgb(56, 56, 56);
+        t.border = Color32::from_rgb(140, 140, 140);
+        t.border_strong = Color32::from_rgb(220, 220, 220);
+        t.text_primary = Color32::from_rgb(255, 255, 255);
+        t.text_secondary = Color32::from_rgb(220, 220, 220);
+        t.text_disabled = Color32::from_rgb(160, 160, 160);
+        t.text_dim = t.text_secondary;
+        t.text_bright = t.text_primary;
+        t.selection = Color32::from_rgb(120, 190, 255);
+        t
+    }
+}
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let candidates: &[(&str, &[&str])] = &[
@@ -453,7 +918,7 @@ pub fn mono_font(size: f32) -> egui::FontId {
 }
 
 pub fn apply(ctx: &egui::Context) {
-    apply_mode(ctx, ThemeMode::Dark);
+    apply_mode(ctx, ExtendedThemeMode::Dark);
 }
 
 pub fn apply_density(ctx: &egui::Context, density: Density) {
@@ -464,13 +929,14 @@ pub fn apply_density(ctx: &egui::Context, density: Density) {
     ctx.set_style(style);
 }
 
-pub fn apply_mode(ctx: &egui::Context, mode: ThemeMode) {
+pub fn apply_mode(ctx: &egui::Context, mode: ExtendedThemeMode) {
     install_fonts(ctx);
-    let t = theme_for_mode(mode);
-    let mut v = match mode {
-        ThemeMode::Light => egui::Visuals::light(),
-        ThemeMode::Dark | ThemeMode::HighContrast => egui::Visuals::dark(),
+    let t = theme_for_extended(mode);
+    let visuals = match mode {
+        ExtendedThemeMode::Light | ExtendedThemeMode::LynxLight => egui::Visuals::light(),
+        ExtendedThemeMode::Dark | ExtendedThemeMode::HighContrast | ExtendedThemeMode::LynxDark | ExtendedThemeMode::LynxOcean | ExtendedThemeMode::LynxPurple | ExtendedThemeMode::LynxMidnight => egui::Visuals::dark(),
     };
+    let mut v = visuals;
     v.panel_fill = t.bg;
     v.window_fill = t.panel;
     v.extreme_bg_color = t.fader_track;

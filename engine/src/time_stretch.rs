@@ -30,7 +30,13 @@ impl Wsola {
 
     fn hop_for_rate(&self, rate: f64) -> usize {
         let r = rate.clamp(0.25, 4.0);
-        let base = if (r - 1.0).abs() < 0.05 { 320.0 } else if r < 1.0 { 224.0 } else { 288.0 };
+        let base = if (r - 1.0).abs() < 0.05 {
+            320.0
+        } else if r < 1.0 {
+            224.0
+        } else {
+            288.0
+        };
         (base as usize).clamp(128, self.grain / 2)
     }
 
@@ -45,13 +51,17 @@ impl Wsola {
 
     #[inline]
     fn hann(i: usize, n: usize) -> f32 {
-        if n <= 1 { return 1.0; }
+        if n <= 1 {
+            return 1.0;
+        }
         0.5 - 0.5 * ((2.0 * std::f32::consts::PI * i as f32) / (n - 1) as f32).cos()
     }
 
     #[inline]
     fn sample_at(data: &[f32], channels: usize, df: usize, pos: f64) -> (f32, f32) {
-        if df == 0 { return (0.0, 0.0); }
+        if df == 0 {
+            return (0.0, 0.0);
+        }
         let p = if pos.is_finite() { pos.max(0.0) } else { 0.0 };
         let max_i = df.saturating_sub(1);
         let i0 = (p as usize).min(max_i);
@@ -69,7 +79,9 @@ impl Wsola {
     }
 
     fn compact(&mut self) {
-        if self.out_pos <= 2048 { return; }
+        if self.out_pos <= 2048 {
+            return;
+        }
         let remain = self.out_len.saturating_sub(self.out_pos);
         let mut i = 0usize;
         while i < remain {
@@ -78,12 +90,23 @@ impl Wsola {
             i += 1;
         }
         let mut j = remain;
-        while j < self.out_buf_l.len() { self.out_buf_l[j] = 0.0; self.out_buf_r[j] = 0.0; j += 1; }
+        while j < self.out_buf_l.len() {
+            self.out_buf_l[j] = 0.0;
+            self.out_buf_r[j] = 0.0;
+            j += 1;
+        }
         self.out_len = remain;
         self.out_pos = 0;
     }
 
-    fn best_pos(&self, data: &[f32], channels: usize, df: usize, desired: f64, overlap: usize) -> f64 {
+    fn best_pos(
+        &self,
+        data: &[f32],
+        channels: usize,
+        df: usize,
+        desired: f64,
+        overlap: usize,
+    ) -> f64 {
         let n = self.grain.min(self.out_buf_l.len());
         let half = (n as f64) / 2.0;
         let search: isize = 128;
@@ -101,7 +124,9 @@ impl Wsola {
             let mut k = 0usize;
             while k < overlap {
                 let idx_out = base + k;
-                if idx_out >= self.out_buf_l.len() { break; }
+                if idx_out >= self.out_buf_l.len() {
+                    break;
+                }
                 let ol = self.out_buf_l[idx_out];
                 let orr = self.out_buf_r[idx_out];
                 if ol.abs() > 0.0 || orr.abs() > 0.0 {
@@ -113,8 +138,15 @@ impl Wsola {
                 }
                 k += 2;
             }
-            let norm = if energy_a > 1e-9 && energy_b > 1e-9 { score / (energy_a.sqrt() * energy_b.sqrt()) } else { score };
-            if norm > best_score { best_score = norm; best = cand; }
+            let norm = if energy_a > 1e-9 && energy_b > 1e-9 {
+                score / (energy_a.sqrt() * energy_b.sqrt())
+            } else {
+                score
+            };
+            if norm > best_score {
+                best_score = norm;
+                best = cand;
+            }
             off += step;
         }
         best
@@ -124,7 +156,9 @@ impl Wsola {
         let n = self.grain.min(self.out_buf_l.len());
         self.compact();
         let base = self.out_len;
-        if base + n >= self.out_buf_l.len() { return; }
+        if base + n >= self.out_buf_l.len() {
+            return;
+        }
         let overlap = hop.min(n.saturating_sub(1));
         let best = self.best_pos(data, channels, df, desired, overlap);
         self.ana_pos = best;
@@ -138,11 +172,20 @@ impl Wsola {
             self.out_buf_r[base + i] += r * w;
             i += 1;
         }
-        if self.out_len < base + n { self.out_len = base + n; }
+        if self.out_len < base + n {
+            self.out_len = base + n;
+        }
         let _ = overlap;
     }
 
-    pub fn next(&mut self, data: &[f32], channels: usize, df: usize, target_src_pos: f64, rate: f64) -> (f32, f32) {
+    pub fn next(
+        &mut self,
+        data: &[f32],
+        channels: usize,
+        df: usize,
+        target_src_pos: f64,
+        rate: f64,
+    ) -> (f32, f32) {
         let rate = rate.clamp(0.25, 4.0);
         let hop = self.hop_for_rate(rate);
         if !self.initialized {
@@ -171,7 +214,11 @@ impl Wsola {
             let desired = self.ana_pos + drift * 0.015;
             self.add_grain(data, channels, df, desired, hop);
             self.ana_pos += hop as f64 * rate;
-            if self.out_len > self.out_buf_l.len().saturating_sub(self.grain + 2) && self.out_pos + 1 < self.out_len { break; }
+            if self.out_len > self.out_buf_l.len().saturating_sub(self.grain + 2)
+                && self.out_pos + 1 < self.out_len
+            {
+                break;
+            }
         }
         let i = self.out_pos.min(self.out_buf_l.len().saturating_sub(1));
         let l = self.out_buf_l[i];
@@ -184,8 +231,16 @@ impl Wsola {
 }
 
 /// Fallback stateless (usado si no hay estado).
-pub fn read_preserve_pitch(data: &[f32], channels: usize, df: usize, pos: f64, _grain: usize) -> (f32, f32) {
-    if df == 0 { return (0.0, 0.0); }
+pub fn read_preserve_pitch(
+    data: &[f32],
+    channels: usize,
+    df: usize,
+    pos: f64,
+    _grain: usize,
+) -> (f32, f32) {
+    if df == 0 {
+        return (0.0, 0.0);
+    }
     let p = pos.max(0.0);
     let i0 = (p as usize).min(df - 1);
     let i1 = (i0 + 1).min(df - 1);

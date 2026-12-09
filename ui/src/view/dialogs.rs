@@ -263,17 +263,47 @@ impl SessionView {
         let mut mode = self.theme_mode;
         egui::ComboBox::from_id_source("theme_mode")
             .selected_text(match mode {
-                crate::theme::ThemeMode::Dark => "Oscuro",
-                crate::theme::ThemeMode::Light => "Claro",
-                crate::theme::ThemeMode::HighContrast => "Alto contraste",
+                crate::theme::ExtendedThemeMode::Dark => "Oscuro",
+                crate::theme::ExtendedThemeMode::Light => "Claro",
+                crate::theme::ExtendedThemeMode::HighContrast => "Alto contraste",
+                crate::theme::ExtendedThemeMode::LynxDark => "Lynx Dark",
+                crate::theme::ExtendedThemeMode::LynxLight => "Lynx Light",
+                crate::theme::ExtendedThemeMode::LynxOcean => "Lynx Ocean",
+                crate::theme::ExtendedThemeMode::LynxPurple => "Lynx Purple",
+                crate::theme::ExtendedThemeMode::LynxMidnight => "Lynx Midnight",
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut mode, crate::theme::ThemeMode::Dark, "Oscuro");
-                ui.selectable_value(&mut mode, crate::theme::ThemeMode::Light, "Claro");
+                ui.selectable_value(&mut mode, crate::theme::ExtendedThemeMode::Dark, "Oscuro");
+                ui.selectable_value(&mut mode, crate::theme::ExtendedThemeMode::Light, "Claro");
                 ui.selectable_value(
                     &mut mode,
-                    crate::theme::ThemeMode::HighContrast,
+                    crate::theme::ExtendedThemeMode::HighContrast,
                     "Alto contraste",
+                );
+                ui.selectable_value(
+                    &mut mode,
+                    crate::theme::ExtendedThemeMode::LynxDark,
+                    "Lynx Dark",
+                );
+                ui.selectable_value(
+                    &mut mode,
+                    crate::theme::ExtendedThemeMode::LynxLight,
+                    "Lynx Light",
+                );
+                ui.selectable_value(
+                    &mut mode,
+                    crate::theme::ExtendedThemeMode::LynxOcean,
+                    "Lynx Ocean",
+                );
+                ui.selectable_value(
+                    &mut mode,
+                    crate::theme::ExtendedThemeMode::LynxPurple,
+                    "Lynx Purple",
+                );
+                ui.selectable_value(
+                    &mut mode,
+                    crate::theme::ExtendedThemeMode::LynxMidnight,
+                    "Lynx Midnight",
                 );
             });
         if mode != self.theme_mode {

@@ -1,0 +1,480 @@
+diff --git a/core/src/arrangement.rs b/core/src/arrangement.rs
+index c701770..3a1bde7 100644
+--- a/core/src/arrangement.rs
++++ b/core/src/arrangement.rs
+@@ -795,6 +795,80 @@ impl Arrangement {
+ }
+ 
+ /// LCM entero para cuantización LCM (cap evita periodos enormes; `None` si desborda).
++/// Redondea `tick` a la rejilla `grid` (ticks). `grid == 0` (Immediate) no cambia nada.
++pub fn round_to_grid(tick: u64, grid: u64) -> u64 {
++    if grid == 0 {
++        return tick;
++    }
++    tick.saturating_add(grid / 2) / grid * grid
++}
++
++impl Arrangement {
++    /// Cierra un clip capturado en vivo en `end_tick`: la longitud real pasa a ser
++    /// `end_tick - start_tick`, se acotan loops y fades y (opcional) se sobrescribe
++    /// lo que hubiera debajo en la misma pista, como al grabar en el arrange de Bitwig.
++    /// Devuelve `false` si el clip no existe o `end_tick` no es posterior al inicio.
++    pub fn finish_captured_clip(&mut self, id: u64, end_tick: u64, overwrite: bool) -> bool {
++        let Some(c) = self.clip_mut(id) else {
++            return false;
++        };
++        if end_tick <= c.start_tick {
++            return false;
++        }
++        let len = end_tick - c.start_tick;
++        c.length_tick = len;
++        let covering = len
++            .div_ceil(c.loop_length_tick.max(1))
++            .saturating_sub(1)
++            .min(u32::MAX as u64) as u32;
++        c.loop_count = c.loop_count.min(covering);
++        c.fade_in.length_tick = c.fade_in.length_tick.min(len);
++        c.fade_out.length_tick = c.fade_out.length_tick.min(len);
++        let (track_id, start) = (c.track_id, c.start_tick);
++        if overwrite {
++            self.overwrite_range(track_id, id, start, end_tick);
++        }
++        true
++    }
++
++    /// Libera `[start, end)` en una pista para el clip `keep_id`: borra los clips
++    /// totalmente cubiertos, recorta por la derecha el que empieza antes y recorta por
++    /// la izquierda (avanzando su `content_offset_tick`) el que termina después.
++    /// Si un clip ajeno rodea el rango por ambos lados se conserva solo su parte
++    /// izquierda (la cola se descarta).
++    pub fn overwrite_range(&mut self, track_id: u64, keep_id: u64, start: u64, end: u64) {
++        if end <= start {
++            return;
++        }
++        let mut covered = Vec::new();
++        for c in self
++            .clips
++            .iter_mut()
++            .filter(|c| c.track_id == track_id && c.id != keep_id)
++        {
++            let c_end = c.start_tick.saturating_add(c.length_tick);
++            if c_end <= start || c.start_tick >= end {
++                continue;
++            }
++            if c.start_tick >= start && c_end <= end {
++                covered.push(c.id);
++            } else if c.start_tick < start {
++                c.length_tick = start - c.start_tick;
++                c.fade_in.length_tick = c.fade_in.length_tick.min(c.length_tick);
++                c.fade_out.length_tick = c.fade_out.length_tick.min(c.length_tick);
++            } else {
++                let shift = end - c.start_tick;
++                c.start_tick = end;
++                c.length_tick = c_end - end;
++                c.content_offset_tick = c.content_offset_tick.saturating_add(shift);
++                c.fade_in.length_tick = c.fade_in.length_tick.min(c.length_tick);
++                c.fade_out.length_tick = c.fade_out.length_tick.min(c.length_tick);
++            }
++        }
++        self.clips.retain(|c| !covered.contains(&c.id));
++    }
++}
++
+ pub fn lcm_ticks(a: u64, b: u64) -> Option<u64> {
+     if a == 0 || b == 0 {
+         return None;
+@@ -1010,3 +1084,78 @@ pub fn automation_value(lane: &AutomationLane, tick: u64) -> Option<f32> {
+ pub fn curve_is_ramp(c: Curve) -> bool {
+     !matches!(c, Curve::Hold)
+ }
++
++#[cfg(test)]
++mod capture_close_tests {
++    use super::*;
++
++    fn clip(id: u64, track: u64, start: u64, len: u64) -> ArrangeClip {
++        ArrangeClip {
++            id,
++            track_id: track,
++            source_id: id,
++            start_tick: start,
++            length_tick: len,
++            content_offset_tick: 0,
++            loop_start_tick: 0,
++            loop_length_tick: TICKS_PER_BAR,
++            loop_count: 99,
++            name: format!("c{id}"),
++            color: [1, 2, 3],
++            muted: false,
++            gain_db: 0.0,
++            fade_in: Fade { length_tick: len, curve: Curve::Linear },
++            fade_out: Fade::default(),
++            reverse: false,
++            take: None,
++            linked: false,
++        }
++    }
++
++    #[test]
++    fn round_to_grid_redondea_y_respeta_immediate() {
++        assert_eq!(round_to_grid(1000, 0), 1000);
++        assert_eq!(round_to_grid(1910, 1920), 1920);
++        assert_eq!(round_to_grid(1000, 1920), 1920);
++        assert_eq!(round_to_grid(900, 1920), 0);
++    }
++
++    #[test]
++    fn finish_recorta_longitud_loops_y_fades() {
++        let mut a = Arrangement::new();
++        a.add_clip(clip(1, 7, 1920, 8 * TICKS_PER_BAR));
++        assert!(a.finish_captured_clip(1, 1920 + 2 * TICKS_PER_BAR, false));
++        let c = a.clip(1).unwrap();
++        assert_eq!(c.length_tick, 2 * TICKS_PER_BAR);
++        assert_eq!(c.loop_count, 1); // 2 compases = 2 pasadas = 1 repetición
++        assert_eq!(c.fade_in.length_tick, 2 * TICKS_PER_BAR);
++    }
++
++    #[test]
++    fn finish_ignora_fin_anterior_al_inicio() {
++        let mut a = Arrangement::new();
++        a.add_clip(clip(1, 7, 4000, 4000));
++        assert!(!a.finish_captured_clip(1, 0, true));
++        assert!(!a.finish_captured_clip(1, 4000, true));
++        assert_eq!(a.clip(1).unwrap().length_tick, 4000);
++        assert!(!a.finish_captured_clip(99, 9999, true));
++    }
++
++    #[test]
++    fn overwrite_borra_recorta_y_solo_afecta_a_su_pista() {
++        let mut a = Arrangement::new();
++        a.add_clip(clip(10, 1, 0, 2000)); // recortado por la derecha
++        a.add_clip(clip(11, 1, 2500, 500)); // cubierto del todo
++        a.add_clip(clip(12, 1, 4000, 4000)); // recortado por la izquierda
++        a.add_clip(clip(13, 2, 2000, 3000)); // otra pista: intacto
++        a.add_clip(clip(1, 1, 1000, 5000)); // el capturado: [1000, 6000)
++        assert!(a.finish_captured_clip(1, 6000, true));
++        assert_eq!(a.clip(10).unwrap().length_tick, 1000);
++        assert!(a.clip(11).is_none());
++        let c12 = a.clip(12).unwrap();
++        assert_eq!((c12.start_tick, c12.length_tick, c12.content_offset_tick), (6000, 2000, 2000));
++        let c13 = a.clip(13).unwrap();
++        assert_eq!((c13.start_tick, c13.length_tick), (2000, 3000));
++        assert_eq!(a.clip(1).unwrap().length_tick, 5000);
++    }
++}
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index 17fcb62..4d30ad0 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -1074,6 +1074,9 @@ impl Renderer {
+             self.engine.global_ticks(),
+             std::sync::atomic::Ordering::Relaxed,
+         );
++        shared
++            .capture_tick
++            .store(self.engine.timeline_ticks(), std::sync::atomic::Ordering::Relaxed);
+         self.mod_rt.eval_block_with_cc(
+             audio,
+             frames,
+@@ -1510,16 +1513,15 @@ impl Renderer {
+                     {
+                         let kind = match new_state {
+                             ClipState::Playing => Some(crate::capture::CAPTURE_START),
+-                            ClipState::Stopping | ClipState::Empty => {
+-                                Some(crate::capture::CAPTURE_STOP)
+-                            }
++                            // `Stopping` solo es la petición; el corte real llega con `Empty`.
++                            ClipState::Empty => Some(crate::capture::CAPTURE_STOP),
+                             _ => None,
+                         };
+                         if let Some(kind) = kind {
+                             let _ = shared.capture_rx.push(crate::capture::CaptureEvent {
+                                 track,
+                                 scene,
+-                                at_tick: self.engine.global_ticks(),
++                                at_tick: self.engine.timeline_ticks(),
+                                 kind,
+                             });
+                         }
+diff --git a/engine/src/clip_engine.rs b/engine/src/clip_engine.rs
+index 6fdde18..0f329ee 100644
+--- a/engine/src/clip_engine.rs
++++ b/engine/src/clip_engine.rs
+@@ -49,6 +49,9 @@ pub struct ClipEngine {
+     active: [Option<ActiveClip>; MAX_TRACKS],
+     pending: [Option<PendingTrigger>; MAX_TRACKS],
+     global_ticks: u64, // ticks acumulados desde play (480 PPQ)
++    /// Ticks acumulados antes de los reinicios de `global_ticks` por relanzar escenas.
++    /// `timeline_base + global_ticks` es la línea de tiempo continua del arrange.
++    timeline_base: u64,
+     sample_rate: f64,
+     samples_per_tick: f64,
+     fractional: f64,
+@@ -73,6 +76,7 @@ impl ClipEngine {
+             active: [None; MAX_TRACKS],
+             pending: [None; MAX_TRACKS],
+             global_ticks: 0,
++            timeline_base: 0,
+             sample_rate,
+             samples_per_tick: sample_rate * 60.0 / (120.0 * PPQ as f64),
+             fractional: 0.0,
+@@ -175,6 +179,9 @@ impl ClipEngine {
+         }
+     }
+     pub fn global_ticks(&self) -> u64 { self.global_ticks }
++    /// Línea de tiempo continua: no retrocede cuando lanzar una escena reinicia el reloj a 1.1.
++    /// Vuelve a 0 con stop/seek. La usa la captura launcher → arrange.
++    pub fn timeline_ticks(&self) -> u64 { self.timeline_base.saturating_add(self.global_ticks) }
+     /// Posición del reloj en ticks, con la fracción de tick acumulada.
+     pub fn position_ticks(&self) -> f64 {
+         self.global_ticks as f64 + self.fractional / self.samples_per_tick.max(1.0)
+@@ -186,6 +193,7 @@ impl ClipEngine {
+     /// downbeat y con Groove Machine.
+     pub fn reset_transport(&mut self) {
+         self.global_ticks = 0;
++        self.timeline_base = 0;
+         self.fractional = 0.0;
+     }
+ 
+@@ -194,6 +202,7 @@ impl ClipEngine {
+     /// hilo de audio al consumir `SessionShared::seek_req`.
+     pub fn seek_ticks(&mut self, tick: u64) {
+         self.global_ticks = tick;
++        self.timeline_base = 0;
+         self.fractional = 0.0;
+         self.restart_q = None;
+         for a in self.active.iter_mut().flatten() {
+@@ -258,7 +267,10 @@ impl ClipEngine {
+                     // Machine (que sigue ese reloj) arranca su ciclo de nuevo.
+                     let restart = audio.playing;
+                     if restart {
+-                        if common_q == 0 { self.global_ticks = 0; } else { self.restart_q = Some(common_q); }
++                        if common_q == 0 {
++                            self.timeline_base = self.timeline_base.saturating_add(self.global_ticks);
++                            self.global_ticks = 0;
++                        } else { self.restart_q = Some(common_q); }
+                     }
+                     for t in 0..audio.track_count as usize {
+                         if audio.tracks[t].source_mode == 1 { continue; } // ownership arranger
+@@ -310,6 +322,7 @@ impl ClipEngine {
+                     }
+                     self.restart_q = None;
+                     self.global_ticks = 0;
++                    self.timeline_base = 0;
+                     self.fractional = 0.0;
+                 }
+                 _ => {} // el resto de comandos los resuelve el hilo de UI
+@@ -472,6 +485,7 @@ impl ClipEngine {
+         if let Some(q) = self.restart_q {
+             if q == 0 || self.global_ticks % q == 0 {
+                 self.restart_q = None;
++                self.timeline_base = self.timeline_base.saturating_add(self.global_ticks);
+                 self.global_ticks = 0;
+             }
+         }
+diff --git a/engine/src/shared.rs b/engine/src/shared.rs
+index e69f290..7ea48ab 100644
+--- a/engine/src/shared.rs
++++ b/engine/src/shared.rs
+@@ -131,6 +131,10 @@ pub struct SessionShared {
+     pub arranger_capture: AtomicBool,
+     /// clip id activo por pista/escena para cerrar CaptureStop.
+     pub active_capture: [AtomicU64; lanzadera_core::MAX_TRACKS * lanzadera_core::MAX_SCENES],
++    /// Línea de tiempo continua del arrange (publicada por el hilo de audio cada bloque).
++    pub capture_tick: AtomicU64,
++    /// Bit `t` = la pista `t` tiene clips capturados; pasan a modo Arranger al desarmar.
++    pub captured_tracks: AtomicU64,
+     /// CC MIDI entrante: escrito por los callbacks midir, leído por el hilo de
+     /// audio sin locks. Alimenta las fuentes de modulación `Midi`.
+     pub midi_cc_bank: MidiCcBank,
+@@ -289,6 +293,8 @@ impl SessionShared {
+             capture_rx: crate::capture::CaptureRing::new(),
+             arranger_capture: AtomicBool::new(false),
+             active_capture: std::array::from_fn(|_| AtomicU64::new(0)),
++            capture_tick: AtomicU64::new(0),
++            captured_tracks: AtomicU64::new(0),
+             midi_cc_bank: MidiCcBank::default(),
+             rt: Arc::new(RtStore::new()),
+             transport_ticks: AtomicU64::new(0),
+@@ -631,6 +637,11 @@ impl SessionShared {
+                 .cursor_tick;
+             let _ = self.pass_scene(scene as usize, at_tick, repeats as u32, None);
+         }
++        // Stop All reinicia el transporte: cierra los clips capturados con el último tick
++        // publicado, antes de que el motor procese el comando.
++        if matches!(resolved, ControlCmd::StopAll) {
++            self.finish_arranger_capture(false);
++        }
+         if matches!(
+             resolved,
+             ControlCmd::LaunchClip { .. }
+@@ -931,6 +942,20 @@ impl SessionShared {
+                     let track_id = tr.id;
+                     let src_len = clip.effective_loop_ticks();
+                     let scene_len = capture_scene_length(st, scene);
++                    // El lanzamiento real cae en la rejilla de quantize del clip; el tick del evento
++                    // llega con hasta un bloque de retraso, así que se redondea a esa rejilla.
++                    let at = lanzadera_core::arrangement::round_to_grid(
++                        ev.at_tick,
++                        clip.quantize.ticks(),
++                    );
++                    // Una pista, una voz: lo que se estuviera capturando en esta pista termina aquí.
++                    for sc in 0..lanzadera_core::MAX_SCENES {
++                        let prev = self.active_capture[track * lanzadera_core::MAX_SCENES + sc]
++                            .swap(0, Ordering::Relaxed);
++                        if prev != 0 {
++                            st.arrangement.finish_captured_clip(prev, at, CAPTURE_OVERWRITES);
++                        }
++                    }
+                     let loop_start_tick = ((clip.loop_start_sec.max(0.0) as f64 * st.tempo.max(1.0)
+                         / 60.0
+                         * lanzadera_core::PPQ as f64)
+@@ -972,7 +997,7 @@ impl SessionShared {
+                         id,
+                         track_id,
+                         source_id: src_id,
+-                        start_tick: ev.at_tick,
++                        start_tick: at,
+                         length_tick: scene_len,
+                         content_offset_tick: loop_start_tick,
+                         loop_start_tick,
+@@ -989,9 +1014,9 @@ impl SessionShared {
+                         take: None,
+                         linked: false,
+                     });
+-                    if let Some(tr) = st.tracks.get_mut(track) {
+-                        tr.source_mode = lanzadera_core::TrackSourceMode::Arranger;
+-                    }
++                    // El launcher sigue mandando en esta pista mientras se captura; pasa a
++                    // Arranger al desarmar la captura (`finish_arranger_capture(true)`).
++                    self.captured_tracks.fetch_or(1u64 << track, Ordering::Relaxed);
+                     pending_audio = clip.audio_path.clone().map(|p| (src_id, p));
+                     self.active_capture[slot].store(id, Ordering::Relaxed);
+                     src_id
+@@ -1033,13 +1058,47 @@ impl SessionShared {
+                 if id == 0 {
+                     return;
+                 }
+-                // `CaptureStop` cierra evento; no recorta el loop/clip capturado.
+-                self.active_capture[slot].store(0, Ordering::Relaxed);
++                self.edit(|st| {
++                    let q = st
++                        .tracks
++                        .get(track)
++                        .and_then(|t| t.clips.get(scene))
++                        .and_then(|c| c.as_ref())
++                        .map(|c| c.quantize.ticks())
++                        .unwrap_or(0);
++                    let at = lanzadera_core::arrangement::round_to_grid(ev.at_tick, q);
++                    st.arrangement.finish_captured_clip(id, at, CAPTURE_OVERWRITES);
++                });
+             }
+             _ => {}
+         }
+     }
+ 
++    /// Cierra los clips que siguen abiertos con el último tick publicado por el audio.
++    /// `disarm = true` (REC desarmado): además las pistas capturadas pasan a modo Arranger
++    /// para que suene lo grabado. Con `false` (Stop All) la captura sigue armada.
++    pub fn finish_arranger_capture(&self, disarm: bool) {
++        let end = self.capture_tick.load(Ordering::Relaxed);
++        self.edit(|st| {
++            for slot in 0..self.active_capture.len() {
++                let id = self.active_capture[slot].swap(0, Ordering::Relaxed);
++                if id != 0 {
++                    st.arrangement.finish_captured_clip(id, end, CAPTURE_OVERWRITES);
++                }
++            }
++            if disarm {
++                let mask = self.captured_tracks.swap(0, Ordering::Relaxed);
++                for t in 0..lanzadera_core::MAX_TRACKS {
++                    if mask & (1u64 << t) != 0 {
++                        if let Some(tr) = st.tracks.get_mut(t) {
++                            tr.source_mode = lanzadera_core::TrackSourceMode::Arranger;
++                        }
++                    }
++                }
++            }
++        });
++    }
++
+     /// Carga audio para `ClipSource::Audio` de arranger (`source_id`). `track == usize::MAX` marca arranger.
+     pub fn request_arrange_load(&self, source_id: u64, path: String) {
+         self.load_queue.lock().unwrap().push_back(LoadRequest {
+@@ -2533,6 +2592,10 @@ mod automation_record_tests {
+     }
+ }
+ 
++/// Grabar en el arrange sobrescribe lo que hubiera debajo (como Bitwig). Pon `false` para
++/// conservar los clips anteriores aunque se solapen.
++const CAPTURE_OVERWRITES: bool = true;
++
+ fn capture_scene_length(st: &lanzadera_core::SessionState, scene: usize) -> u64 {
+     let mut scene_len = lanzadera_core::TICKS_PER_BAR;
+     let mut any = false;
+@@ -2621,6 +2684,40 @@ mod gm4_arranger_capture_tests {
+             other => panic!("capture no debe applanarse a MIDI/audio: {other:?}"),
+         }
+     }
++
++    #[test]
++    fn captura_mantiene_launcher_cierra_clips_y_pasa_a_arranger_al_desarmar() {
++        use lanzadera_core::TrackSourceMode;
++        let shared = SessionShared::new();
++        shared.arranger_capture.store(true, Ordering::Relaxed);
++        shared.edit(|st| {
++            st.tracks[0].clips[0] = Some(lanzadera_core::Clip::default());
++            st.tracks[0].clips[1] = Some(lanzadera_core::Clip::default());
++        });
++        let ev = |scene: u8, at_tick: u64, kind: u8| crate::capture::CaptureEvent {
++            track: 0,
++            scene,
++            at_tick,
++            kind,
++        };
++        shared.apply_arranger_capture(ev(0, 1920, crate::capture::CAPTURE_START));
++        // Lanzar otra escena en la misma pista cierra el clip anterior en ese instante.
++        shared.apply_arranger_capture(ev(1, 3840, crate::capture::CAPTURE_START));
++        {
++            let st = shared.state.lock().unwrap();
++            assert_eq!(st.tracks[0].source_mode, TrackSourceMode::Launcher);
++            assert_eq!(st.arrangement.clips.len(), 2);
++            let first = st.arrangement.clips.iter().find(|c| c.start_tick == 1920).unwrap();
++            assert_eq!(first.length_tick, 1920);
++        }
++        // Desarmar: cierra el clip abierto con el último tick publicado y pasa a Arranger.
++        shared.capture_tick.store(7680, Ordering::Relaxed);
++        shared.finish_arranger_capture(true);
++        let st = shared.state.lock().unwrap();
++        let second = st.arrangement.clips.iter().find(|c| c.start_tick == 3840).unwrap();
++        assert_eq!(second.length_tick, 3840);
++        assert_eq!(st.tracks[0].source_mode, TrackSourceMode::Arranger);
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/ui/src/arranger.rs b/ui/src/arranger.rs
+index b71dd41..205daa9 100644
+--- a/ui/src/arranger.rs
++++ b/ui/src/arranger.rs
+@@ -326,7 +326,7 @@ fn render_dock(_ctx: &egui::Context, ui: &mut egui::Ui, shared: &SessionShared,
+                     let _ = pass_scene_to_arranger(shared, scene, at, repeats, length_ticks);
+                 }
+                 let capturing = shared.arranger_capture.load(Ordering::Relaxed);
+-                let cap = ui.selectable_label(capturing, "Capturar launcher").on_hover_text("Graba lanzamientos/cambios de escena en arranger"); if cap.hovered() { view.hover_hint = "Armar/desarmar captura de lanzamientos del Clip Launch al Arranger".into(); } if cap.clicked() { shared.arranger_capture.store(!capturing, Ordering::Relaxed); }
++                let cap = ui.selectable_label(capturing, "Capturar launcher").on_hover_text("Graba lanzamientos/cambios de escena en arranger"); if cap.hovered() { view.hover_hint = "Armar/desarmar captura de lanzamientos del Clip Launch al Arranger".into(); } if cap.clicked() { if capturing { shared.finish_arranger_capture(true); } shared.arranger_capture.store(!capturing, Ordering::Relaxed); }
+                 if open {
+                     for tab in [DockTab::Editor, DockTab::Mixer, DockTab::Automation, DockTab::Inspector] {
+                         let active = snap.arrangement.view.dock_tab == tab;
+diff --git a/ui/src/view.rs b/ui/src/view.rs
+index 5da59d9..4e1e51b 100644
+--- a/ui/src/view.rs
++++ b/ui/src/view.rs
+@@ -2701,6 +2701,7 @@ impl SessionView {
+                                 self.master_rec_path = path;
+                             }
+                         } else if arrange_armed {
++                            shared.finish_arranger_capture(true);
+                             shared.arranger_capture.store(false, std::sync::atomic::Ordering::Relaxed);
+                             self.msg = "Captura al arranger desarmada".into();
+                         } else {

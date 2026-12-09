@@ -1,14 +1,33 @@
-//! Editor de muestra (lote C3): onda grande con zoom, seleccion, operaciones
+//! Editor de muestra (lote C3): onda grande con zoom, selección, operaciones
 //! (gain / normalizar / reversa / silenciar / fades / recorte) y control del
 //! loop (offset de inicio y longitud = loop parcial dentro del archivo).
 //! Las operaciones viven en engine/src/sample_edit.rs y escriben un WAV nuevo:
 //! el original no se toca.
+//!
+//! Diseño (estética Lynx Share): barra de título con nombre y datos de la
+//! muestra, barra de iconos con tooltip «nombre (atajo)», regla en compases,
+//! franja de marcadores (Inicio / llave de Loop), onda min/max con cuerpo RMS,
+//! fades dibujados sobre la onda, mini-mapa de navegación y línea de estado.
+//! Cada control publica una frase de ayuda: `take_hover_hint()`.
+use crate::icons::{self, Icon};
 use crate::theme::T;
-use crate::waveform;
 use egui::{pos2, vec2, Color32, Rect, Sense, Stroke};
 use lanzadera_engine::sample_edit::SampleOp;
 use lanzadera_engine::shared::SessionShared;
 use std::sync::Arc;
+
+const MAX_ZOOM: f32 = 512.0;
+const TITLE_H: f32 = 20.0;
+const RULER_H: f32 = 16.0;
+const STRIP_H: f32 = 16.0;
+const OVERVIEW_H: f32 = 14.0;
+const STATUS_H: f32 = 18.0;
+const HANDLE_PX: f32 = 7.0;
+
+const WAVE_BODY: Color32 = Color32::from_rgb(104, 174, 238);
+const START_COL: Color32 = Color32::from_rgb(110, 190, 255);
+const FADE_IN_COL: Color32 = Color32::from_rgb(110, 215, 150);
+const FADE_OUT_COL: Color32 = Color32::from_rgb(235, 150, 115);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SampleOverlay {
@@ -31,6 +50,123 @@ pub struct SampleOverlayEdit {
     pub loop_len_sec: Option<f32>,
     pub fade_in_sec: Option<f32>,
     pub fade_out_sec: Option<f32>,
+    /// Activar/desactivar el loop del clip (botón de la barra de iconos).
+    pub loop_enabled: Option<bool>,
+}
+
+/// Qué se está arrastrando sobre la onda.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Grab {
+    ContentStart,
+    LoopStart,
+    LoopEnd,
+    FadeIn,
+    FadeOut,
+    SelStart,
+    SelEnd,
+}
+
+/// Posiciones (fracción del archivo, 0..1) de las marcas sobre la onda.
+#[derive(Clone, Copy, Debug)]
+struct Marks {
+    /// Solo modo arranger.
+    arranger: bool,
+    cs: f32,
+    ce: f32,
+    ls: f32,
+    le: f32,
+    fi: f32,
+    fo: f32,
+    loop_on: bool,
+    gain_db: f32,
+}
+
+// ─── pirámide de picos: min / max / RMS por bloques, para zoom y paneo fluidos ───
+const BLOCK: usize = 256;
+
+#[derive(Default)]
+struct Pyramid {
+    key: (usize, usize),
+    mn: Vec<f32>,
+    mx: Vec<f32>,
+    sq: Vec<f32>,
+}
+
+impl Pyramid {
+    fn build(data: &[f32], ch: usize, key: (usize, usize)) -> Self {
+        let ch = ch.max(1);
+        let frames = data.len() / ch;
+        let nb = frames.div_ceil(BLOCK);
+        let (mut mn, mut mx, mut sq) = (vec![0.0; nb], vec![0.0; nb], vec![0.0; nb]);
+        for b in 0..nb {
+            let (a, e) = (b * BLOCK, ((b + 1) * BLOCK).min(frames));
+            let (mut lo, mut hi, mut acc) = (f32::MAX, f32::MIN, 0.0f32);
+            for f in a..e {
+                for c in 0..ch {
+                    let v = data[f * ch + c];
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                    acc += v * v;
+                }
+            }
+            mn[b] = lo;
+            mx[b] = hi;
+            sq[b] = acc;
+        }
+        Pyramid { key, mn, mx, sq }
+    }
+
+    /// (min, max, rms) de cada columna sobre los frames [f0, f1).
+    fn columns(
+        &self,
+        data: &[f32],
+        ch: usize,
+        f0: usize,
+        f1: usize,
+        cols: usize,
+    ) -> Vec<(f32, f32, f32)> {
+        let ch = ch.max(1);
+        let frames = data.len() / ch;
+        let f1 = f1.min(frames).max(f0 + 1);
+        let span = f1 - f0;
+        let mut out = Vec::with_capacity(cols);
+        for c in 0..cols {
+            let fa = (f0 + c * span / cols).min(frames.saturating_sub(1));
+            let fb = (f0 + (c + 1) * span / cols).max(fa + 1).min(frames);
+            let (mut lo, mut hi, mut acc, mut n) = (f32::MAX, f32::MIN, 0.0f64, 0usize);
+            let scan =
+                |a: usize, e: usize, lo: &mut f32, hi: &mut f32, acc: &mut f64, n: &mut usize| {
+                    for f in a..e {
+                        for k in 0..ch {
+                            let v = data[f * ch + k];
+                            *lo = lo.min(v);
+                            *hi = hi.max(v);
+                            *acc += (v * v) as f64;
+                        }
+                        *n += 1;
+                    }
+                };
+            if fb - fa >= BLOCK * 2 {
+                let (ba, bb) = (fa.div_ceil(BLOCK), fb / BLOCK);
+                scan(fa, ba * BLOCK, &mut lo, &mut hi, &mut acc, &mut n);
+                for b in ba..bb {
+                    lo = lo.min(self.mn[b]);
+                    hi = hi.max(self.mx[b]);
+                    acc += self.sq[b] as f64;
+                    n += BLOCK;
+                }
+                scan(bb * BLOCK, fb, &mut lo, &mut hi, &mut acc, &mut n);
+            } else {
+                scan(fa, fb, &mut lo, &mut hi, &mut acc, &mut n);
+            }
+            if n == 0 || lo > hi {
+                out.push((0.0, 0.0, 0.0));
+            } else {
+                out.push((lo, hi, (acc / (n * ch) as f64).sqrt() as f32));
+            }
+        }
+        out
+    }
 }
 
 pub struct SampleEditor {
@@ -48,16 +184,12 @@ pub struct SampleEditor {
     pub overlay: Option<SampleOverlay>,
     /// Edición arrastrada sobre el overlay (arranger). Consumir con take_overlay_edit().
     pub overlay_edit: Option<SampleOverlayEdit>,
-    drag_overlay: Option<(OverlayDragKind, f32)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OverlayDragKind {
-    ContentStart,
-    LoopStart,
-    LoopEnd,
-    FadeIn,
-    FadeOut,
+    grab: Option<Grab>,
+    /// Ayuda del control bajo el ratón: (texto, valor). Consumir con take_hover_hint().
+    hint: Option<(String, Option<String>)>,
+    pyr: Pyramid,
+    wave_cache: ((usize, usize, usize, usize), Vec<(f32, f32, f32)>),
+    over_cache: ((usize, usize), Vec<(f32, f32, f32)>),
 }
 
 impl Default for SampleEditor {
@@ -74,9 +206,176 @@ impl Default for SampleEditor {
             msg: String::new(),
             overlay: None,
             overlay_edit: None,
-            drag_overlay: None,
+            grab: None,
+            hint: None,
+            pyr: Pyramid::default(),
+            wave_cache: ((0, 0, 0, 0), Vec::new()),
+            over_cache: ((0, 0), Vec::new()),
         }
     }
+}
+
+// ─── utilidades de tiempo ───
+
+/// "compás.tiempo.semicorchea" (1-based) de un instante del audio, al tempo del proyecto.
+fn bar_beat(t: f64, tempo: f64) -> String {
+    let beat = 60.0 / tempo.max(20.0);
+    let bar = beat * 4.0;
+    let t = t.max(0.0);
+    let b = (t / bar).floor();
+    let rem = t - b * bar;
+    let bt = (rem / beat).floor();
+    let sx = ((rem - bt * beat) / (beat / 4.0)).floor();
+    format!(
+        "{}.{}.{}",
+        b as i64 + 1,
+        bt as i64 + 1,
+        (sx as i64 + 1).min(4)
+    )
+}
+
+/// Pasos de rejilla posibles (segundos), de fino a grueso.
+fn grid_steps(tempo: f64) -> [f64; 11] {
+    let beat = 60.0 / tempo.max(20.0);
+    let bar = beat * 4.0;
+    [
+        beat / 4.0,
+        beat / 2.0,
+        beat,
+        beat * 2.0,
+        bar,
+        bar * 2.0,
+        bar * 4.0,
+        bar * 8.0,
+        bar * 16.0,
+        bar * 32.0,
+        bar * 64.0,
+    ]
+}
+
+/// Regla en compases (arriba) + líneas de rejilla tenues sobre la onda.
+fn paint_time_grid(
+    p: &egui::Painter,
+    ruler: Rect,
+    wave: Rect,
+    a: f32,
+    b: f32,
+    secs: f64,
+    tempo: f64,
+) {
+    let (t0, t1) = (a as f64 * secs, b as f64 * secs);
+    if t1 <= t0 {
+        return;
+    }
+    let pps = ruler.width() as f64 / (t1 - t0);
+    let steps = grid_steps(tempo);
+    let minor = steps
+        .iter()
+        .copied()
+        .find(|s| s * pps >= 14.0)
+        .unwrap_or(steps[10]);
+    let label = steps
+        .iter()
+        .copied()
+        .find(|s| s * pps >= 70.0 && *s >= minor)
+        .unwrap_or(steps[10]);
+    let beat = 60.0 / tempo.max(20.0);
+    let bar = beat * 4.0;
+    let is_mult = |t: f64, step: f64| {
+        let q = t / step;
+        (q - q.round()).abs() < 1e-4
+    };
+    let k0 = (t0 / minor).floor() as i64;
+    let k1 = (t1 / minor).ceil() as i64;
+    for k in k0..=k1 {
+        let t = k as f64 * minor;
+        if t < 0.0 || t > secs + 1e-9 {
+            continue;
+        }
+        let x = ruler.left() + ((t - t0) * pps) as f32;
+        if x < ruler.left() - 1.0 || x > ruler.right() + 1.0 {
+            continue;
+        }
+        let on_bar = is_mult(t, bar);
+        let on_beat = is_mult(t, beat);
+        let (tick, alpha) = if on_bar {
+            (RULER_H - 2.0, 46)
+        } else if on_beat {
+            (7.0, 24)
+        } else {
+            (4.0, 11)
+        };
+        p.line_segment(
+            [pos2(x, ruler.bottom() - tick), pos2(x, ruler.bottom())],
+            Stroke::new(1.0, if on_bar { T.text_secondary } else { T.text_dim }),
+        );
+        p.line_segment(
+            [pos2(x, wave.top()), pos2(x, wave.bottom())],
+            Stroke::new(1.0, Color32::from_white_alpha(alpha)),
+        );
+        if is_mult(t, label) {
+            let bar_n = (t / bar + 1e-6).floor() as i64 + 1;
+            let txt = if label < bar - 1e-9 {
+                let bt = ((t - (bar_n - 1) as f64 * bar) / beat + 1e-6).floor() as i64 + 1;
+                format!("{}.{}", bar_n, bt)
+            } else {
+                format!("{}", bar_n)
+            };
+            let txt = if label * pps >= 120.0 {
+                format!("{}  {:.2}s", txt, t)
+            } else {
+                txt
+            };
+            p.text(
+                pos2(x + 3.0, ruler.top() + 1.0),
+                egui::Align2::LEFT_TOP,
+                txt,
+                egui::FontId::proportional(9.5),
+                T.text_secondary,
+            );
+        }
+    }
+}
+
+/// Botón de la barra de iconos: tooltip «nombre (atajo)», frase de ayuda publicada y
+/// estado desactivado (atenuado, con su explicación). Devuelve true si se pulsó.
+#[allow(clippy::too_many_arguments)]
+fn tbtn(
+    ui: &mut egui::Ui,
+    hint: &mut Option<(String, Option<String>)>,
+    icon: Icon,
+    selected: bool,
+    enabled: bool,
+    name: &str,
+    shortcut: Option<&str>,
+    help: &str,
+    value: Option<String>,
+) -> bool {
+    let tip = match shortcut {
+        Some(k) => format!("{name} ({k})"),
+        None => name.to_string(),
+    };
+    let r = icons::icon_button_ex(ui, icon, selected, enabled, &tip);
+    if r.hovered() || r.has_focus() {
+        let text = if enabled {
+            help.to_string()
+        } else {
+            format!("{help} · no disponible ahora")
+        };
+        *hint = Some((format!("{name}: {text}"), value));
+    }
+    enabled && r.clicked()
+}
+
+fn vsep(ui: &mut egui::Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(7.0, 18.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            pos2(r.center().x, r.top() + 2.0),
+            pos2(r.center().x, r.bottom() - 2.0),
+        ],
+        Stroke::new(1.0, T.border),
+    );
 }
 
 fn compute_peaks(data: &[f32], ch: usize, buckets: usize) -> Vec<f32> {
@@ -106,11 +405,12 @@ impl SampleEditor {
         self.path_data = None;
         self.overlay = None;
         self.overlay_edit = None;
-        self.drag_overlay = None;
+        self.grab = None;
         self.zoom = 1.0;
         self.scroll = 0.0;
         self.sel = None;
         self.msg.clear();
+        self.hint = None;
     }
 
     pub fn open_for_path(&mut self, path: &str) {
@@ -120,7 +420,7 @@ impl SampleEditor {
         self.path_data = None;
         self.overlay = None;
         self.overlay_edit = None;
-        self.drag_overlay = None;
+        self.grab = None;
         self.zoom = 1.0;
         self.scroll = 0.0;
         self.sel = None;
@@ -166,6 +466,11 @@ impl SampleEditor {
         self.overlay_edit.take()
     }
 
+    /// Frase de ayuda (y valor) del control bajo el ratón, para el panel de Info del dock.
+    pub fn take_hover_hint(&mut self) -> Option<(String, Option<String>)> {
+        self.hint.take()
+    }
+
     pub fn sync_path(&mut self, path: &str) {
         if self.path_target.as_deref() == Some(path) {
             // Ya cargado o ya intentado (evita reintentar lectura de disco en cada frame).
@@ -188,7 +493,7 @@ impl SampleEditor {
             return;
         }
         let mut op: Option<SampleOp> = None;
-        // (offset en segundos, barras opcionales) pedidos por los botones de loop.
+        // (offset en segundos, barras opcionales) pedidos por los botones / asas de loop.
         let mut loop_cmd: Option<(f32, Option<u8>)> = None;
         let (sd, t, s, tempo, lstart, lbars) = if let Some((t, s)) = self.target {
             let Some(sd) = shared.samples.load(t, s) else {
@@ -232,167 +537,381 @@ impl SampleEditor {
             return;
         }
         let secs = frames as f64 / sd.sample_rate.max(1) as f64;
+        let secs_f = secs as f32;
         let bar_secs = 240.0 / tempo;
+        let beat_secs = 60.0 / tempo;
         let loop_secs = lbars as f64 * bar_secs;
-        ui.horizontal(|ui| {
-            if is_launcher {
-                ui.label(
-                    egui::RichText::new(format!("Pista {} · Escena {}", t + 1, s + 1))
-                        .strong()
-                        .color(T.accent_gold),
-                );
-            } else if let Some(p) = &self.path_target {
-                ui.label(
-                    egui::RichText::new(p.rsplit('/').next().unwrap_or(p))
-                        .strong()
-                        .color(T.accent_gold),
-                );
-            }
-            ui.label(
-                egui::RichText::new(format!("{:.2} s · {} ch · {} Hz", secs, ch, sd.sample_rate))
-                    .size(11.0)
-                    .color(T.text_dim),
-            );
-            if is_launcher {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Loop: empieza en {:.2} s · {} comp. ({:.2} s)",
-                        lstart, lbars, loop_secs
-                    ))
-                    .size(11.0)
-                    .color(T.text_dim),
-                );
-            } else {
-                ui.label(
-                    egui::RichText::new(
-                        "Vista de muestra (Arranger): ajusta offset/gain/fades/loop abajo.",
-                    )
-                    .size(10.0)
-                    .color(T.text_dim),
-                );
-            }
-        });
-        ui.separator();
-        // Fila 1: zoom + gain + operaciones globales.
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Zoom");
-            ui.add_sized(
-                vec2(120.0, 20.0),
-                egui::Slider::new(&mut self.zoom, 1.0..=64.0)
-                    .logarithmic(true)
-                    .show_value(false),
-            );
-            if ui.button("Ver todo").clicked() {
-                self.zoom = 1.0;
-                self.scroll = 0.0;
-            }
-            if is_launcher {
-                ui.separator();
-                ui.label("Gain");
-                ui.add_sized(
-                    vec2(150.0, 20.0),
-                    egui::Slider::new(&mut self.gain_db, -24.0..=24.0).suffix(" dB"),
-                );
-                if ui
-                    .button("Aplicar")
-                    .on_hover_text("Escribe un WAV nuevo y recarga el clip")
-                    .clicked()
-                {
-                    op = Some(SampleOp::Gain((10.0f32).powf(self.gain_db / 20.0)));
-                }
-                if ui
-                    .button("Normalizar archivo")
-                    .on_hover_text("Destructivo: reescribe el WAV con pico a 0.99 (no cambia la ganancia del clip).")
-                    .clicked()
-                {
-                    op = Some(SampleOp::Normalize);
-                }
-                if ui.button("Reversa").clicked() {
-                    op = Some(SampleOp::Reverse);
-                }
-            }
-        });
-        // Fila 2: operaciones sobre la selección + región de loop.
+        let key = (Arc::as_ptr(&sd) as usize, sd.data.len());
+        if self.pyr.key != key {
+            self.pyr = Pyramid::build(&sd.data, ch, key);
+            self.wave_cache.0 = (0, 0, 0, 0);
+            self.over_cache.0 = (0, 0);
+        }
+        let fr = |sec: f32| (sec as f64 / secs).clamp(0.0, 1.0) as f32;
+        let marks: Option<Marks> = if let Some(ov) = self.overlay {
+            let off = ov.content_offset_sec;
+            let len = ov.clip_len_sec.max(0.001);
+            Some(Marks {
+                arranger: true,
+                cs: fr(off),
+                ce: fr(off + len),
+                ls: fr(off + ov.loop_start_sec),
+                le: fr(off + ov.loop_start_sec + ov.loop_len_sec.max(0.001)),
+                fi: fr(off + ov.fade_in_sec.max(0.0)),
+                fo: fr((off + len - ov.fade_out_sec.max(0.0)).max(off)),
+                loop_on: ov.loop_enabled,
+                gain_db: ov.gain_db,
+            })
+        } else if is_launcher {
+            Some(Marks {
+                arranger: false,
+                cs: 0.0,
+                ce: 1.0,
+                ls: fr(lstart),
+                le: fr(lstart + loop_secs as f32),
+                fi: 0.0,
+                fo: 1.0,
+                loop_on: true,
+                gain_db: 0.0,
+            })
+        } else {
+            None
+        };
         let sel_range = self
             .sel
             .map(|(s0, s1)| (s0.min(s1), s0.max(s1)))
             .filter(|(lo, hi)| hi - lo > 0.001);
-        ui.horizontal_wrapped(|ui| {
-                    ui.label("Selección:");
-                    match sel_range {
-                        Some((lo, hi)) => {
-                            let total = secs as f32;
-                            let mut start_sec = (lo * total).clamp(0.0, total);
-                            let mut end_sec = (hi * total).clamp(0.0, total);
-                            ui.label(egui::RichText::new(format!("{:.3} → {:.3} s", start_sec, end_sec))
-                                .size(10.0).color(T.text_dim));
-                            let start_changed = ui.add(egui::DragValue::new(&mut start_sec)
-                                .range(0.0..=total).speed(0.001).suffix(" s").prefix("inicio ")).changed();
-                            let end_changed = ui.add(egui::DragValue::new(&mut end_sec)
-                                .range(0.0..=total).speed(0.001).suffix(" s").prefix("fin ")).changed();
-                            if start_changed || end_changed {
-                                let next_lo = (start_sec / total.max(0.0001)).clamp(0.0, 1.0);
-                                let next_hi = (end_sec / total.max(0.0001)).clamp(0.0, 1.0);
-                                self.sel = Some((next_lo, next_hi));
-                            }
-                            if is_launcher {
-                                if ui.button("Silenciar").clicked() { op = Some(SampleOp::Silence(lo, hi)); }
-                                if ui.button("Fade in").clicked() { op = Some(SampleOp::FadeIn(lo, hi)); }
-                                if ui.button("Fade out").clicked() { op = Some(SampleOp::FadeOut(lo, hi)); }
-                                if ui.button("Reversa sel.").clicked() { op = Some(SampleOp::ReverseRange(lo, hi)); }
-                                if ui.button("✂ Recortar")
-                                    .on_hover_text("El archivo queda solo con la selección; el loop se reajusta y el offset vuelve a 0")
-                                    .clicked()
-                                {
-                                    op = Some(SampleOp::Trim(lo, hi));
-                                    self.sel = None;
-                                }
-                            }
-                            if is_launcher {
-                                ui.separator();
-                                if ui.button("Inicio loop = sel.")
-                                    .on_hover_text("El loop empieza donde empieza la selección: loop parcial dentro del archivo")
-                                    .clicked()
-                                {
-                                    loop_cmd = Some((lo * secs as f32, None));
-                                }
-                                if ui.button("Loop = selección")
-                                    .on_hover_text("Offset y longitud del loop = selección (longitud redondeada a compases)")
-                                    .clicked()
-                                {
-                                    let sel_secs = (hi - lo) as f64 * secs;
-                                    let bars = ((sel_secs / bar_secs).round().max(1.0) as i64).clamp(1, 255) as u8;
-                                    loop_cmd = Some((lo * secs as f32, Some(bars)));
-                                }
-                            }
-                        }
-                        None => {
-                            ui.label(egui::RichText::new("arrastra sobre la onda para seleccionar")
-                                .size(10.0).color(T.text_dim));
+        let w = ui.available_width().max(80.0);
+
+        // ── Barra de título ──
+        let (title, _) = ui.allocate_exact_size(vec2(w, TITLE_H), Sense::hover());
+        {
+            let p = ui.painter_at(title);
+            p.rect_filled(title, 3.0, T.surface_2);
+            p.line_segment(
+                [title.left_bottom(), title.right_bottom()],
+                Stroke::new(1.0, T.border),
+            );
+            // marca de onda
+            let g = Rect::from_center_size(
+                pos2(title.left() + 14.0, title.center().y),
+                vec2(14.0, 10.0),
+            );
+            p.rect_stroke(g, 1.5, Stroke::new(1.0, T.text_secondary));
+            for k in 0..4 {
+                let x = g.left() + 3.0 + k as f32 * 2.6;
+                let h = if k % 2 == 0 { 5.0 } else { 2.5 };
+                p.line_segment(
+                    [
+                        pos2(x, g.center().y - h * 0.5),
+                        pos2(x, g.center().y + h * 0.5),
+                    ],
+                    Stroke::new(1.2, T.text_secondary),
+                );
+            }
+            let name = if is_launcher {
+                format!("Pista {} · Escena {}", t + 1, s + 1)
+            } else if let Some(pth) = &self.path_target {
+                pth.rsplit('/').next().unwrap_or(pth).to_string()
+            } else {
+                String::new()
+            };
+            let r = p.text(
+                pos2(title.left() + 28.0, title.center().y),
+                egui::Align2::LEFT_CENTER,
+                name,
+                egui::FontId::proportional(11.5),
+                T.accent_gold,
+            );
+            p.text(
+                pos2(r.right() + 10.0, title.center().y),
+                egui::Align2::LEFT_CENTER,
+                format!(
+                    "{:.2} s · {} ch · {:.1} kHz",
+                    secs,
+                    ch,
+                    sd.sample_rate as f32 / 1000.0
+                ),
+                egui::FontId::proportional(10.0),
+                T.text_dim,
+            );
+            p.text(
+                pos2(title.right() - 8.0, title.center().y),
+                egui::Align2::RIGHT_CENTER,
+                format!("{:.1} comp · {:.0} BPM", secs / bar_secs, tempo),
+                egui::FontId::proportional(10.0),
+                T.text_dim,
+            );
+        }
+        ui.add_space(3.0);
+
+        // ── Barra de iconos ──
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let z = self.zoom;
+            if tbtn(
+                ui,
+                &mut self.hint,
+                Icon::ZoomOut,
+                false,
+                true,
+                "Alejar",
+                Some("Ctrl+rueda"),
+                "reduce el zoom de la onda",
+                Some(format!("{:.1}×", z)),
+            ) {
+                self.zoom = (self.zoom / 1.25).clamp(1.0, MAX_ZOOM);
+            }
+            if tbtn(
+                ui,
+                &mut self.hint,
+                Icon::ZoomIn,
+                false,
+                true,
+                "Acercar",
+                Some("Ctrl+rueda"),
+                "aumenta el zoom de la onda",
+                Some(format!("{:.1}×", z)),
+            ) {
+                self.zoom = (self.zoom * 1.25).clamp(1.0, MAX_ZOOM);
+            }
+            if tbtn(
+                ui,
+                &mut self.hint,
+                Icon::Fit,
+                false,
+                true,
+                "Ajustar",
+                Some("F"),
+                "encuadra la selección (o toda la muestra si no hay selección)",
+                None,
+            ) {
+                self.fit_view();
+            }
+            ui.label(
+                egui::RichText::new(format!("{:.1}×", self.zoom))
+                    .size(10.0)
+                    .color(T.text_dim),
+            );
+            vsep(ui);
+            if tbtn(
+                ui,
+                &mut self.hint,
+                Icon::SelectAll,
+                false,
+                true,
+                "Seleccionar todo",
+                Some("Ctrl+A"),
+                "selecciona toda la muestra",
+                None,
+            ) {
+                self.sel = Some((0.0, 1.0));
+            }
+            if tbtn(
+                ui,
+                &mut self.hint,
+                Icon::Close,
+                false,
+                sel_range.is_some(),
+                "Limpiar selección",
+                Some("Esc"),
+                "quita la selección de la onda",
+                None,
+            ) {
+                self.sel = None;
+            }
+            vsep(ui);
+            if let Some(ov) = self.overlay {
+                if tbtn(
+                    ui,
+                    &mut self.hint,
+                    Icon::Loop,
+                    ov.loop_enabled,
+                    true,
+                    "Loop del clip",
+                    None,
+                    "activa o desactiva la repetición del tramo de loop",
+                    Some(if ov.loop_enabled {
+                        "activado".into()
+                    } else {
+                        "desactivado".into()
+                    }),
+                ) {
+                    let mut e = self.overlay_edit.unwrap_or_default();
+                    e.loop_enabled = Some(!ov.loop_enabled);
+                    self.overlay_edit = Some(e);
+                }
+            }
+            if is_launcher || self.overlay.is_some() {
+                if tbtn(
+                    ui,
+                    &mut self.hint,
+                    Icon::SetLoop,
+                    false,
+                    sel_range.is_some(),
+                    "Loop = selección",
+                    None,
+                    "el loop pasa a ocupar justo la selección",
+                    None,
+                ) {
+                    if let Some((lo, hi)) = sel_range {
+                        if let Some(ov) = self.overlay {
+                            let mut e = self.overlay_edit.unwrap_or_default();
+                            e.loop_start_sec =
+                                Some(((lo as f64 * secs) as f32 - ov.content_offset_sec).max(0.0));
+                            e.loop_len_sec = Some((((hi - lo) as f64 * secs) as f32).max(0.001));
+                            e.loop_enabled = Some(true);
+                            self.overlay_edit = Some(e);
+                        } else {
+                            let sel_secs = (hi - lo) as f64 * secs;
+                            let bars =
+                                ((sel_secs / bar_secs).round().max(1.0) as i64).clamp(1, 255) as u8;
+                            loop_cmd = Some((lo * secs_f, Some(bars)));
                         }
                     }
-                    if ui.button("Todo").on_hover_text("Selecciona todo el audio").clicked() {
-                        self.sel = Some((0.0, 1.0));
-                    }
-                    if sel_range.is_some() && ui.button("Limpiar").on_hover_text("Limpia la selección").clicked() {
+                }
+            }
+            if is_launcher {
+                vsep(ui);
+                let has = sel_range.is_some();
+                if tbtn(
+                    ui,
+                    &mut self.hint,
+                    Icon::Trim,
+                    false,
+                    has,
+                    "Recortar",
+                    None,
+                    "el archivo queda solo con la selección (escribe un WAV nuevo)",
+                    None,
+                ) {
+                    if let Some((lo, hi)) = sel_range {
+                        op = Some(SampleOp::Trim(lo, hi));
                         self.sel = None;
                     }
-                    if is_launcher && lstart > 0.0 {
-                        if ui.button("Offset 0").on_hover_text("El loop vuelve al principio del archivo").clicked() {
-                            loop_cmd = Some((0.0, None));
-                        }
+                }
+                if tbtn(
+                    ui,
+                    &mut self.hint,
+                    Icon::Silence,
+                    false,
+                    has,
+                    "Silenciar",
+                    None,
+                    "deja en silencio la selección",
+                    None,
+                ) {
+                    if let Some((lo, hi)) = sel_range {
+                        op = Some(SampleOp::Silence(lo, hi));
                     }
-                });
-        ui.add_space(4.0);
+                }
+                if tbtn(
+                    ui,
+                    &mut self.hint,
+                    Icon::FadeIn,
+                    false,
+                    has,
+                    "Fade in",
+                    None,
+                    "fundido de entrada sobre la selección",
+                    None,
+                ) {
+                    if let Some((lo, hi)) = sel_range {
+                        op = Some(SampleOp::FadeIn(lo, hi));
+                    }
+                }
+                if tbtn(
+                    ui,
+                    &mut self.hint,
+                    Icon::FadeOut,
+                    false,
+                    has,
+                    "Fade out",
+                    None,
+                    "fundido de salida sobre la selección",
+                    None,
+                ) {
+                    if let Some((lo, hi)) = sel_range {
+                        op = Some(SampleOp::FadeOut(lo, hi));
+                    }
+                }
+                if tbtn(
+                    ui,
+                    &mut self.hint,
+                    Icon::Reverse,
+                    false,
+                    true,
+                    "Reversa",
+                    None,
+                    if has {
+                        "invierte la selección"
+                    } else {
+                        "invierte toda la muestra"
+                    },
+                    None,
+                ) {
+                    op = Some(match sel_range {
+                        Some((lo, hi)) => SampleOp::ReverseRange(lo, hi),
+                        None => SampleOp::Reverse,
+                    });
+                }
+                if tbtn(
+                    ui,
+                    &mut self.hint,
+                    Icon::Normalize,
+                    false,
+                    true,
+                    "Normalizar archivo",
+                    None,
+                    "reescribe el WAV con el pico a 0.99 (no cambia la ganancia del clip)",
+                    None,
+                ) {
+                    op = Some(SampleOp::Normalize);
+                }
+                vsep(ui);
+                let r = ui.add(
+                    egui::DragValue::new(&mut self.gain_db)
+                        .range(-24.0..=24.0)
+                        .speed(0.1)
+                        .suffix(" dB"),
+                );
+                if r.hovered() || r.dragged() {
+                    self.hint = Some((
+                        "Ganancia: valor que escribe «Aplicar» en el WAV".into(),
+                        Some(format!("{:.1} dB", self.gain_db)),
+                    ));
+                }
+                let r = ui.small_button("Aplicar");
+                if r.hovered() {
+                    self.hint = Some((
+                        "Aplicar: escribe un WAV nuevo con esa ganancia y recarga el clip".into(),
+                        None,
+                    ));
+                }
+                if r.clicked() {
+                    op = Some(SampleOp::Gain((10.0f32).powf(self.gain_db / 20.0)));
+                }
+            }
+        });
+        ui.add_space(3.0);
 
-        // ── Onda ──
-        let zoom = self.zoom.clamp(1.0, 64.0);
-        let span = 1.0 / zoom;
-        self.scroll = self.scroll.clamp(0.0, (1.0 - span).max(0.0));
-        let a = self.scroll;
-        let b = (a + span).min(1.0);
-        let w = ui.available_width().max(80.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 210.0), Sense::click_and_drag());
+        // ── Regla + marcadores + onda ──
+        let avail_h = ui.available_height();
+        let wave_h = if avail_h.is_finite() && avail_h < 4000.0 {
+            (avail_h - (RULER_H + STRIP_H + OVERVIEW_H + STATUS_H + 22.0)).clamp(130.0, 320.0)
+        } else {
+            200.0
+        };
+        let (full, resp) =
+            ui.allocate_exact_size(vec2(w, RULER_H + STRIP_H + wave_h), Sense::click_and_drag());
+        let ruler = Rect::from_min_size(full.min, vec2(w, RULER_H));
+        let strip = Rect::from_min_size(pos2(full.left(), ruler.bottom()), vec2(w, STRIP_H));
+        let wave = Rect::from_min_max(pos2(full.left(), strip.bottom()), full.max);
+
+        // zoom / desplazamiento con la rueda
+        let zoom0 = self.zoom.clamp(1.0, MAX_ZOOM);
+        let span0 = 1.0 / zoom0;
+        self.scroll = self.scroll.clamp(0.0, (1.0 - span0).max(0.0));
         if resp.hovered() {
             let (dy, dx, ctrl) = ui.input(|i| {
                 (
@@ -404,332 +923,615 @@ impl SampleEditor {
             if ctrl && dy.abs() > 0.5 {
                 let px = resp
                     .hover_pos()
-                    .map(|p| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0))
+                    .map(|p| ((p.x - full.left()) / full.width()).clamp(0.0, 1.0))
                     .unwrap_or(0.5);
-                let focus = a + px * span;
-                let nz = (zoom * (1.0 + dy * 0.002)).clamp(1.0, 64.0);
+                let focus = self.scroll + px * span0;
+                let nz = (zoom0 * (1.0 + dy * 0.002)).clamp(1.0, MAX_ZOOM);
                 let nspan = 1.0 / nz;
                 self.zoom = nz;
                 self.scroll = (focus - px * nspan).clamp(0.0, (1.0 - nspan).max(0.0));
-            } else if !ctrl && zoom > 1.01 {
-                // Rueda desplaza horizontalmente cuando hay zoom (no roba scroll vertical del panel).
+            } else if !ctrl && zoom0 > 1.01 {
+                // La rueda desplaza horizontalmente cuando hay zoom (no roba el scroll vertical del panel).
                 let delta = if dx.abs() > 0.5 { dx } else { dy };
                 if delta.abs() > 0.5 {
                     self.scroll =
-                        (self.scroll - delta * 0.0015 * span).clamp(0.0, (1.0 - span).max(0.0));
+                        (self.scroll - delta * 0.0015 * span0).clamp(0.0, (1.0 - span0).max(0.0));
                 }
             }
         }
-        let frac = |x: f32| {
-            (a + ((x - rect.left()) / rect.width()).clamp(0.0, 1.0) * span).clamp(0.0, 1.0)
-        };
-        let to_x = |f: f32| rect.left() + ((f - a) / span).clamp(0.0, 1.0) * rect.width();
-        let mut started_overlay_drag = false;
-        if resp.drag_started() {
-            if let (Some(p), Some(ov)) = (resp.interact_pointer_pos(), self.overlay) {
-                let cs = (ov.content_offset_sec as f64 / secs).clamp(0.0, 1.0) as f32;
-                let ce = ((ov.content_offset_sec + ov.clip_len_sec.max(0.001)) as f64 / secs)
-                    .clamp(0.0, 1.0) as f32;
-                let ls = ((ov.content_offset_sec + ov.loop_start_sec) as f64 / secs).clamp(0.0, 1.0)
-                    as f32;
-                let le = ((ov.content_offset_sec + ov.loop_start_sec + ov.loop_len_sec.max(0.001))
-                    as f64
-                    / secs)
-                    .clamp(0.0, 1.0) as f32;
-                let fi = ((ov.content_offset_sec + ov.fade_in_sec.max(0.0)) as f64 / secs)
-                    .clamp(0.0, 1.0) as f32;
-                let fo = (((ov.content_offset_sec + ov.clip_len_sec.max(0.001)
-                    - ov.fade_out_sec.max(0.0))
-                .max(ov.content_offset_sec)) as f64
-                    / secs)
-                    .clamp(0.0, 1.0) as f32;
-                let candidates: [(OverlayDragKind, f32); 5] = [
-                    (OverlayDragKind::ContentStart, to_x(cs)),
-                    (OverlayDragKind::LoopStart, to_x(ls)),
-                    (OverlayDragKind::LoopEnd, to_x(le)),
-                    (OverlayDragKind::FadeIn, to_x(fi)),
-                    (OverlayDragKind::FadeOut, to_x(fo)),
-                ];
-                if let Some((kind, _)) = candidates
-                    .into_iter()
-                    .filter(|(_, x)| {
-                        (p.x - *x).abs() <= 6.0 && p.y >= rect.top() && p.y <= rect.bottom()
-                    })
-                    .min_by(|a, b| {
-                        (p.x - a.1)
-                            .abs()
-                            .partial_cmp(&(p.x - b.1).abs())
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                {
-                    self.drag_overlay = Some((kind, frac(p.x)));
-                    started_overlay_drag = true;
-                }
+        // atajos de teclado (solo con el puntero sobre la onda y sin escribir en un campo)
+        if resp.hovered() && !ui.ctx().wants_keyboard_input() {
+            let (esc, all, fit) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::A),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::F),
+                )
+            });
+            if esc {
+                self.sel = None;
             }
-            if !started_overlay_drag {
-                if let Some(p) = resp.interact_pointer_pos() {
-                    let f = frac(p.x);
+            if all {
+                self.sel = Some((0.0, 1.0));
+            }
+            if fit {
+                self.fit_view();
+            }
+        }
+        let zoom = self.zoom.clamp(1.0, MAX_ZOOM);
+        let span = 1.0 / zoom;
+        self.scroll = self.scroll.clamp(0.0, (1.0 - span).max(0.0));
+        let a = self.scroll;
+        let b = (a + span).min(1.0);
+        let frac = |x: f32| {
+            (a + ((x - full.left()) / full.width()).clamp(0.0, 1.0) * span).clamp(0.0, 1.0)
+        };
+        let to_x = |f: f32| full.left() + ((f - a) / span) * full.width();
+        let sel_range = self
+            .sel
+            .map(|(s0, s1)| (s0.min(s1), s0.max(s1)))
+            .filter(|(lo, hi)| hi - lo > 0.001);
+
+        // candidatos a «asa» (marca arrastrable)
+        let mut cands: Vec<(Grab, f32, f32, f32)> = Vec::new();
+        if let Some(m) = marks {
+            if m.arranger {
+                cands.push((Grab::ContentStart, to_x(m.cs), strip.top() + 4.0, 7.0));
+            }
+            cands.push((Grab::LoopStart, to_x(m.ls), strip.bottom() - 5.0, 8.0));
+            cands.push((Grab::LoopEnd, to_x(m.le), strip.bottom() - 5.0, 8.0));
+            if m.arranger {
+                cands.push((Grab::FadeIn, to_x(m.fi), wave.top() + 8.0, 10.0));
+                cands.push((Grab::FadeOut, to_x(m.fo), wave.top() + 8.0, 10.0));
+            }
+        }
+        if let Some((lo, hi)) = sel_range {
+            cands.push((
+                Grab::SelStart,
+                to_x(lo),
+                wave.center().y,
+                wave.height() * 0.5,
+            ));
+            cands.push((Grab::SelEnd, to_x(hi), wave.center().y, wave.height() * 0.5));
+        }
+        let pick = |pos: egui::Pos2| -> Option<Grab> {
+            cands
+                .iter()
+                .filter(|(_, x, y, tol)| {
+                    (pos.x - x).abs() <= HANDLE_PX && (pos.y - y).abs() <= *tol
+                })
+                .min_by(|p, q| {
+                    let sp = (pos.x - p.1).abs()
+                        + if matches!(p.0, Grab::SelStart | Grab::SelEnd) {
+                            4.0
+                        } else {
+                            0.0
+                        };
+                    let sq = (pos.x - q.1).abs()
+                        + if matches!(q.0, Grab::SelStart | Grab::SelEnd) {
+                            4.0
+                        } else {
+                            0.0
+                        };
+                    sp.partial_cmp(&sq).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|c| c.0)
+        };
+        let hover_pos = resp.hover_pos();
+        let hover_grab = if self.grab.is_none() {
+            hover_pos.and_then(pick)
+        } else {
+            None
+        };
+
+        // arrastre: se decide con la posición donde se PULSÓ (egui avisa del arrastre
+        // unos píxeles después; usar esa posición hacía fallar el agarre de las asas)
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
+                self.grab = pick(o);
+                if self.grab.is_none() {
+                    let f = frac(o.x);
                     self.sel = Some((f, f));
                 }
             }
         }
-        if resp.dragged() {
-            if let Some((kind, _)) = self.drag_overlay {
-                if let (Some(p), Some(ov)) = (resp.interact_pointer_pos(), self.overlay) {
-                    let f = frac(p.x);
-                    let sec_at = (f as f64 * secs).max(0.0) as f32;
-                    let mut edit = self.overlay_edit.unwrap_or_default();
-                    match kind {
-                        OverlayDragKind::ContentStart => {
-                            edit.content_offset_sec = Some(sec_at);
-                        }
-                        OverlayDragKind::LoopStart => {
-                            let rel = (sec_at - ov.content_offset_sec).max(0.0);
-                            edit.loop_start_sec = Some(rel);
-                        }
-                        OverlayDragKind::LoopEnd => {
-                            let rel_end = (sec_at - ov.content_offset_sec).max(0.0);
-                            edit.loop_len_sec = Some((rel_end - ov.loop_start_sec).max(0.001));
-                        }
-                        OverlayDragKind::FadeIn => {
-                            let rel = (sec_at - ov.content_offset_sec).max(0.0);
-                            edit.fade_in_sec = Some(rel.min(ov.clip_len_sec.max(0.0)));
-                        }
-                        OverlayDragKind::FadeOut => {
-                            let end = ov.content_offset_sec + ov.clip_len_sec.max(0.0);
-                            let rel = (end - sec_at).max(0.0);
-                            edit.fade_out_sec = Some(rel.min(ov.clip_len_sec.max(0.0)));
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let f = frac(p.x);
+                let sec_at = (f as f64 * secs) as f32;
+                match self.grab {
+                    Some(Grab::SelStart) => {
+                        if let Some((_, hi)) = self.sel.map(|(x, y)| (x.min(y), x.max(y))) {
+                            self.sel = Some((f, hi));
                         }
                     }
-                    self.overlay_edit = Some(edit);
-                    self.drag_overlay = Some((kind, f));
+                    Some(Grab::SelEnd) => {
+                        if let Some((lo, _)) = self.sel.map(|(x, y)| (x.min(y), x.max(y))) {
+                            self.sel = Some((lo, f));
+                        }
+                    }
+                    Some(g) => {
+                        if let Some(ov) = self.overlay {
+                            let mut e = self.overlay_edit.unwrap_or_default();
+                            let len = ov.clip_len_sec.max(0.0);
+                            match g {
+                                Grab::ContentStart => {
+                                    e.content_offset_sec = Some(sec_at.min(secs_f - 0.001).max(0.0))
+                                }
+                                Grab::LoopStart => {
+                                    e.loop_start_sec =
+                                        Some((sec_at - ov.content_offset_sec).max(0.0));
+                                }
+                                Grab::LoopEnd => {
+                                    let rel_end = (sec_at - ov.content_offset_sec).max(0.0);
+                                    e.loop_len_sec = Some((rel_end - ov.loop_start_sec).max(0.001));
+                                }
+                                Grab::FadeIn => {
+                                    e.fade_in_sec =
+                                        Some((sec_at - ov.content_offset_sec).max(0.0).min(len));
+                                }
+                                Grab::FadeOut => {
+                                    let end = ov.content_offset_sec + len;
+                                    e.fade_out_sec = Some((end - sec_at).max(0.0).min(len));
+                                }
+                                _ => {}
+                            }
+                            self.overlay_edit = Some(e);
+                        } else if is_launcher {
+                            match g {
+                                Grab::LoopStart => {
+                                    loop_cmd =
+                                        Some((sec_at.clamp(0.0, (secs_f - 0.05).max(0.0)), None))
+                                }
+                                Grab::LoopEnd => {
+                                    let bars =
+                                        (((sec_at - lstart) as f64 / bar_secs).round().max(1.0)
+                                            as i64)
+                                            .clamp(1, 255)
+                                            as u8;
+                                    loop_cmd = Some((lstart, Some(bars)));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some((s0, _)) = self.sel {
+                            self.sel = Some((s0, f));
+                        }
+                    }
                 }
-            } else if let (Some(p), Some((s0, _))) = (resp.interact_pointer_pos(), self.sel) {
-                let f = frac(p.x);
-                self.sel = Some((s0, f));
             }
         }
+        if resp.dragged_by(egui::PointerButton::Middle) {
+            let dx = resp.drag_delta().x;
+            self.scroll =
+                (self.scroll - dx / full.width() * span).clamp(0.0, (1.0 - span).max(0.0));
+        }
         if resp.drag_stopped() {
-            self.drag_overlay = None;
+            self.grab = None;
         }
         if resp.double_clicked() {
             self.sel = None;
         }
+        if self.grab.is_some() || hover_grab.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        } else if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
 
+        // ayuda del control bajo el ratón
+        if resp.hovered() || self.grab.is_some() {
+            let g = self.grab.or(hover_grab);
+            let ov = self.overlay;
+            let hint = match g {
+                Some(Grab::ContentStart) => Some((
+                    "Inicio: arrastra para elegir dónde empieza el audio del clip".to_string(),
+                    ov.map(|o| format!("{:.3} s", o.content_offset_sec)),
+                )),
+                Some(Grab::LoopStart) => Some((
+                    "Inicio del loop: arrastra para mover dónde empieza el tramo que se repite".to_string(),
+                    Some(match ov { Some(o) => format!("{:.2} comp", o.loop_start_sec as f64 / bar_secs), None => format!("{:.3} s", lstart) }),
+                )),
+                Some(Grab::LoopEnd) => Some((
+                    "Fin del loop: arrastra para cambiar la longitud del loop".to_string(),
+                    Some(match ov { Some(o) => format!("{:.2} comp", o.loop_len_sec as f64 / bar_secs), None => format!("{} comp", lbars) }),
+                )),
+                Some(Grab::FadeIn) => Some((
+                    "Fade in: arrastra para alargar o acortar el fundido de entrada".to_string(),
+                    ov.map(|o| format!("{:.0} ms", o.fade_in_sec * 1000.0)),
+                )),
+                Some(Grab::FadeOut) => Some((
+                    "Fade out: arrastra para alargar o acortar el fundido de salida".to_string(),
+                    ov.map(|o| format!("{:.0} ms", o.fade_out_sec * 1000.0)),
+                )),
+                Some(Grab::SelStart) | Some(Grab::SelEnd) => Some((
+                    "Borde de la selección: arrastra para ajustarlo".to_string(),
+                    sel_range.map(|(lo, hi)| format!("{:.3} → {:.3} s", lo as f64 * secs, hi as f64 * secs)),
+                )),
+                None => hover_pos.map(|p| {
+                    let t = frac(p.x) as f64 * secs;
+                    (
+                        "Onda: arrastra para seleccionar un rango · Ctrl+rueda zoom · rueda desplaza · botón central arrastra".to_string(),
+                        Some(format!("{:.3} s · {}", t, bar_beat(t, tempo))),
+                    )
+                }),
+            };
+            if hint.is_some() {
+                self.hint = hint;
+            }
+        }
+
+        // columnas min / max / RMS de la vista (en caché: solo se recalculan al cambiar la vista)
         let f0 = ((a * frames as f32) as usize).min(frames - 1);
         let f1 = (((b * frames as f32) as usize).max(f0 + 1)).min(frames);
-        let cols = (rect.width() as usize).clamp(1, 2048);
-        let peaks = waveform::overview_from_samples(&sd.data[f0 * ch..f1 * ch], ch, cols);
-        // Playhead real, mapeado al offset del loop (solo clips de launcher).
-        let head = if is_launcher && t < lanzadera_core::MAX_TRACKS {
-            let lt = (lbars as u32 * lanzadera_core::TICKS_PER_BAR as u32).max(1);
-            if shared.rt.active_scene(t) == Some(s as u8) {
-                let p = shared.rt.playhead(t) as f32 / lt as f32;
-                let file_pos = lstart as f64 + p as f64 * loop_secs;
-                let fr = (file_pos / secs).clamp(0.0, 1.0) as f32;
-                if fr >= a && fr <= b {
-                    Some((fr - a) / span)
-                } else {
-                    None
-                }
+        let cols = (full.width() as usize).clamp(1, 4096);
+        let ck = (key.0, f0, f1, cols);
+        if self.wave_cache.0 != ck {
+            self.wave_cache.1 = self.pyr.columns(&sd.data, ch, f0, f1, cols);
+            self.wave_cache.0 = ck;
+        }
+        if self.over_cache.0 != (key.0, 1024) {
+            self.over_cache.1 = self.pyr.columns(&sd.data, ch, 0, frames, 1024);
+            self.over_cache.0 = (key.0, 1024);
+        }
+
+        let p = ui.painter_at(full);
+        p.rect_filled(ruler, 0.0, T.surface_1);
+        p.rect_filled(strip, 0.0, T.surface_1);
+        p.rect_filled(wave, 0.0, T.surface_0);
+        p.line_segment(
+            [strip.left_bottom(), strip.right_bottom()],
+            Stroke::new(1.0, T.border),
+        );
+        // líneas guía de amplitud: 0, ±50 %
+        let mid = wave.center().y;
+        let half = wave.height() * 0.5 - 3.0;
+        p.line_segment(
+            [pos2(wave.left(), mid), pos2(wave.right(), mid)],
+            Stroke::new(1.0, Color32::from_white_alpha(34)),
+        );
+        for k in [-0.5f32, 0.5] {
+            p.line_segment(
+                [
+                    pos2(wave.left(), mid - k * half),
+                    pos2(wave.right(), mid - k * half),
+                ],
+                Stroke::new(1.0, Color32::from_white_alpha(12)),
+            );
+        }
+        // onda: pico (min/max) translúcido + cuerpo RMS sólido, amplitud lineal.
+        // Fuera de la parte audible del clip se atenúa.
+        let gain = marks.map(|m| 10f32.powf(m.gain_db / 20.0)).unwrap_or(1.0);
+        let mut mesh = egui::Mesh::default();
+        let colw = wave.width() / cols as f32;
+        for (i, &(mn, mx, rms)) in self.wave_cache.1.iter().enumerate() {
+            let x0 = wave.left() + i as f32 * colw;
+            let fpos = a + (i as f32 + 0.5) / cols as f32 * span;
+            let inside = marks
+                .map(|m| !m.arranger || (fpos >= m.cs && fpos <= m.ce))
+                .unwrap_or(true);
+            let k = if inside { 1.0 } else { 0.35 };
+            let ytop = mid - (mx * gain).clamp(-1.0, 1.0) * half;
+            let ybot = mid - (mn * gain).clamp(-1.0, 1.0) * half;
+            let (ytop, ybot) = if ybot - ytop < 1.0 {
+                (mid - 0.5, mid + 0.5)
             } else {
-                None
+                (ytop, ybot)
+            };
+            let r = Rect::from_min_max(pos2(x0, ytop), pos2(x0 + colw.max(1.0), ybot));
+            mesh.add_colored_rect(r, WAVE_BODY.gamma_multiply(0.38 * k));
+            let rh = (rms * gain).clamp(0.0, 1.0) * half;
+            let rr = Rect::from_min_max(
+                pos2(x0, mid - rh.max(0.5)),
+                pos2(x0 + colw.max(1.0), mid + rh.max(0.5)),
+            );
+            mesh.add_colored_rect(rr, WAVE_BODY.gamma_multiply(k));
+        }
+        p.add(egui::Shape::mesh(mesh));
+
+        // lo que NO suena del clip, atenuado
+        if let Some(m) = marks.filter(|m| m.arranger) {
+            let dim = Color32::from_rgba_unmultiplied(8, 9, 12, 150);
+            let (xs, xe) = (
+                to_x(m.cs).clamp(wave.left(), wave.right()),
+                to_x(m.ce).clamp(wave.left(), wave.right()),
+            );
+            if xs > wave.left() {
+                p.rect_filled(
+                    Rect::from_min_max(wave.min, pos2(xs, wave.bottom())),
+                    0.0,
+                    dim,
+                );
             }
-        } else {
-            None
-        };
-        let p = ui.painter_at(rect);
-        waveform::paint(&p, rect, &peaks, head, &waveform::WaveStyle::default());
-        // Región del loop sombreada (offset + compases). Solo en modo clip launcher.
-        if is_launcher {
-            let ls_f = (lstart as f64 / secs).clamp(0.0, 1.0) as f32;
-            let le_f = ((lstart as f64 + loop_secs) / secs).clamp(0.0, 1.0) as f32;
-            if le_f > a && ls_f < b {
-                let x0 = rect.left() + ((ls_f - a) / span).clamp(0.0, 1.0) * rect.width();
-                let x1 = rect.left() + ((le_f - a) / span).clamp(0.0, 1.0) * rect.width();
+            if xe < wave.right() {
+                p.rect_filled(Rect::from_min_max(pos2(xe, wave.top()), wave.max), 0.0, dim);
+            }
+        }
+        paint_time_grid(&p, ruler, wave, a, b, secs, tempo);
+
+        // región de loop
+        if let Some(m) = marks {
+            if m.loop_on && m.le > m.ls {
+                let (x0, x1) = (
+                    to_x(m.ls).clamp(wave.left(), wave.right()),
+                    to_x(m.le).clamp(wave.left(), wave.right()),
+                );
                 if x1 > x0 {
                     p.rect_filled(
-                        Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom())),
+                        Rect::from_min_max(pos2(x0, wave.top()), pos2(x1, wave.bottom())),
                         0.0,
-                        Color32::from_rgba_unmultiplied(230, 190, 80, 26),
+                        Color32::from_rgba_unmultiplied(230, 190, 80, 6),
                     );
+                }
+            }
+            // fades: zona atenuada sobre la rampa + asa
+            if m.arranger {
+                let (xs, xe) = (to_x(m.cs), to_x(m.ce));
+                let shade = Color32::from_rgba_unmultiplied(0, 0, 0, 110);
+                let (xfi, xfo) = (to_x(m.fi), to_x(m.fo));
+                if xfi > xs {
+                    p.add(egui::Shape::convex_polygon(
+                        vec![
+                            pos2(xs, wave.top()),
+                            pos2(xfi, wave.top()),
+                            pos2(xs, wave.bottom()),
+                        ],
+                        shade,
+                        Stroke::NONE,
+                    ));
                     p.line_segment(
-                        [pos2(x0, rect.top()), pos2(x0, rect.bottom())],
-                        Stroke::new(1.5, T.accent_gold),
+                        [pos2(xs, wave.bottom()), pos2(xfi, wave.top())],
+                        Stroke::new(1.5, FADE_IN_COL),
                     );
+                }
+                if xe > xfo {
+                    p.add(egui::Shape::convex_polygon(
+                        vec![
+                            pos2(xe, wave.top()),
+                            pos2(xfo, wave.top()),
+                            pos2(xe, wave.bottom()),
+                        ],
+                        shade,
+                        Stroke::NONE,
+                    ));
                     p.line_segment(
-                        [pos2(x1, rect.top()), pos2(x1, rect.bottom())],
-                        Stroke::new(1.0, T.accent_gold),
+                        [pos2(xe, wave.bottom()), pos2(xfo, wave.top())],
+                        Stroke::new(1.5, FADE_OUT_COL),
+                    );
+                }
+                let hot = |g: Grab| self.grab == Some(g) || hover_grab == Some(g);
+                for (g, x, col) in [
+                    (Grab::FadeIn, xfi, FADE_IN_COL),
+                    (Grab::FadeOut, xfo, FADE_OUT_COL),
+                ] {
+                    let sz = if hot(g) { 9.0 } else { 7.0 };
+                    let hr = Rect::from_center_size(pos2(x, wave.top() + 8.0), vec2(sz, sz));
+                    p.rect_filled(hr, 2.0, col);
+                    p.rect_stroke(hr, 2.0, Stroke::new(1.0, Color32::from_black_alpha(160)));
+                }
+                // bordes del clip
+                for (x, w1) in [(xs, 1.5), (xe, 1.0)] {
+                    p.line_segment(
+                        [pos2(x, wave.top()), pos2(x, wave.bottom())],
+                        Stroke::new(w1, START_COL.gamma_multiply(0.8)),
                     );
                 }
             }
         }
-        // Overlay de arranger: offset/contenido audible, loop y fades.
-        if let Some(ov) = self.overlay {
-            let content_start = (ov.content_offset_sec as f64 / secs).clamp(0.0, 1.0) as f32;
-            let content_end = ((ov.content_offset_sec + ov.clip_len_sec.max(0.001)) as f64 / secs)
-                .clamp(0.0, 1.0) as f32;
-            if content_end > a && content_start < b {
-                let x0 = rect.left() + ((content_start - a) / span).clamp(0.0, 1.0) * rect.width();
-                let x1 = rect.left() + ((content_end - a) / span).clamp(0.0, 1.0) * rect.width();
-                // Región audible del clip
-                p.rect_filled(
-                    Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom())),
-                    0.0,
-                    Color32::from_rgba_unmultiplied(90, 160, 255, 18),
-                );
+
+        // franja de marcadores: bandera de Inicio + llave de Loop
+        if let Some(m) = marks {
+            let hot = |g: Grab| self.grab == Some(g) || hover_grab == Some(g);
+            if m.arranger {
+                let x = to_x(m.cs);
+                let col = if hot(Grab::ContentStart) {
+                    Color32::WHITE
+                } else {
+                    START_COL
+                };
                 p.line_segment(
-                    [pos2(x0, rect.top()), pos2(x0, rect.bottom())],
-                    Stroke::new(1.5, Color32::from_rgb(120, 190, 255)),
+                    [pos2(x, strip.top() + 1.0), pos2(x, strip.bottom())],
+                    Stroke::new(1.5, col),
                 );
-                p.line_segment(
-                    [pos2(x1, rect.top()), pos2(x1, rect.bottom())],
-                    Stroke::new(1.0, Color32::from_rgb(120, 190, 255)),
-                );
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        pos2(x, strip.top() + 1.0),
+                        pos2(x + 9.0, strip.top() + 4.5),
+                        pos2(x, strip.top() + 8.0),
+                    ],
+                    col,
+                    Stroke::NONE,
+                ));
                 p.text(
-                    pos2(x0 + 3.0, rect.top() + 2.0),
+                    pos2(x + 12.0, strip.top() + 1.0),
                     egui::Align2::LEFT_TOP,
                     "Inicio",
-                    egui::FontId::proportional(9.0),
-                    Color32::from_rgb(150, 210, 255),
+                    egui::FontId::proportional(8.5),
+                    START_COL,
                 );
-
-                // Loop dentro del contenido
-                if ov.loop_enabled && ov.loop_len_sec > 0.0 {
-                    let ls = ((ov.content_offset_sec + ov.loop_start_sec) as f64 / secs)
-                        .clamp(0.0, 1.0) as f32;
-                    let le = ((ov.content_offset_sec + ov.loop_start_sec + ov.loop_len_sec) as f64
-                        / secs)
-                        .clamp(0.0, 1.0) as f32;
-                    let lx0 = rect.left() + ((ls - a) / span).clamp(0.0, 1.0) * rect.width();
-                    let lx1 = rect.left() + ((le - a) / span).clamp(0.0, 1.0) * rect.width();
-                    if lx1 > lx0 {
-                        p.rect_filled(
-                            Rect::from_min_max(
-                                pos2(lx0, rect.top() + 14.0),
-                                pos2(lx1, rect.bottom() - 14.0),
-                            ),
-                            0.0,
-                            Color32::from_rgba_unmultiplied(230, 190, 80, 24),
-                        );
-                        p.line_segment(
-                            [
-                                pos2(lx0, rect.top() + 14.0),
-                                pos2(lx0, rect.bottom() - 14.0),
-                            ],
-                            Stroke::new(1.5, T.accent_gold),
-                        );
-                        p.line_segment(
-                            [
-                                pos2(lx1, rect.top() + 14.0),
-                                pos2(lx1, rect.bottom() - 14.0),
-                            ],
-                            Stroke::new(1.0, T.accent_gold),
-                        );
-                        p.text(
-                            pos2(lx0 + 3.0, rect.top() + 14.0),
-                            egui::Align2::LEFT_TOP,
-                            "Loop",
-                            egui::FontId::proportional(9.0),
-                            T.accent_gold,
-                        );
-                    }
-                }
-
-                // Fades
-                let fi = ov.fade_in_sec.max(0.0) as f64;
-                let fo = ov.fade_out_sec.max(0.0) as f64;
-                if fi > 0.0 {
-                    let fx = ((content_start as f64 * secs + fi) / secs).clamp(0.0, 1.0) as f32;
-                    let fxp = rect.left() + ((fx - a) / span).clamp(0.0, 1.0) * rect.width();
-                    p.line_segment(
-                        [pos2(x0, rect.bottom()), pos2(fxp, rect.top() + 8.0)],
-                        Stroke::new(1.5, Color32::from_rgb(120, 220, 160)),
-                    );
-                    p.text(
-                        pos2(x0 + 2.0, rect.bottom() - 2.0),
-                        egui::Align2::LEFT_BOTTOM,
-                        "Fade in",
-                        egui::FontId::proportional(9.0),
-                        Color32::from_rgb(120, 220, 160),
-                    );
-                }
-                if fo > 0.0 {
-                    let fx = ((content_end as f64 * secs - fo) / secs).clamp(0.0, 1.0) as f32;
-                    let fxp = rect.left() + ((fx - a) / span).clamp(0.0, 1.0) * rect.width();
-                    p.line_segment(
-                        [pos2(x1, rect.bottom()), pos2(fxp, rect.top() + 8.0)],
-                        Stroke::new(1.5, Color32::from_rgb(220, 150, 120)),
-                    );
-                    p.text(
-                        pos2(x1 - 2.0, rect.bottom() - 2.0),
-                        egui::Align2::RIGHT_BOTTOM,
-                        "Fade out",
-                        egui::FontId::proportional(9.0),
-                        Color32::from_rgb(220, 150, 120),
-                    );
-                }
+            }
+            let (x0, x1) = (to_x(m.ls), to_x(m.le));
+            let gold = if m.loop_on { T.accent_gold } else { T.text_dim };
+            let bar = Rect::from_min_max(
+                pos2(x0, strip.top() + 8.0),
+                pos2(x1.max(x0 + 1.0), strip.bottom() - 2.0),
+            );
+            p.rect_filled(
+                bar,
+                1.0,
+                gold.gamma_multiply(if m.loop_on { 0.55 } else { 0.3 }),
+            );
+            for (g, x) in [(Grab::LoopStart, x0), (Grab::LoopEnd, x1)] {
+                let wd = if hot(g) { 6.0 } else { 4.0 };
+                p.rect_filled(
+                    Rect::from_min_max(
+                        pos2(x - wd * 0.5, strip.top() + 6.0),
+                        pos2(x + wd * 0.5, strip.bottom() - 1.0),
+                    ),
+                    1.0,
+                    if hot(g) { Color32::WHITE } else { gold },
+                );
+            }
+            if x1 - x0 > 46.0 {
+                p.text(
+                    pos2(x0 + 6.0, bar.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "Loop",
+                    egui::FontId::proportional(8.5),
+                    Color32::from_black_alpha(220),
+                );
             }
         }
-        // Selección.
-        if let Some((s0, s1)) = self.sel {
-            let lo = s0.min(s1);
-            let hi = s0.max(s1);
-            let x0 = rect.left() + ((lo - a) / span).clamp(0.0, 1.0) * rect.width();
-            let x1 = rect.left() + ((hi - a) / span).clamp(0.0, 1.0) * rect.width();
+
+        // selección
+        if let Some((lo, hi)) = sel_range {
+            let (x0, x1) = (
+                to_x(lo).clamp(wave.left(), wave.right()),
+                to_x(hi).clamp(wave.left(), wave.right()),
+            );
             if x1 > x0 {
                 p.rect_filled(
-                    Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom())),
+                    Rect::from_min_max(pos2(x0, wave.top()), pos2(x1, wave.bottom())),
                     0.0,
-                    Color32::from_rgba_unmultiplied(120, 190, 255, 45),
+                    Color32::from_rgba_unmultiplied(120, 190, 255, 28),
+                );
+                for (g, x) in [(Grab::SelStart, to_x(lo)), (Grab::SelEnd, to_x(hi))] {
+                    let hot = self.grab == Some(g) || hover_grab == Some(g);
+                    p.line_segment(
+                        [pos2(x, wave.top()), pos2(x, wave.bottom())],
+                        Stroke::new(
+                            if hot { 2.0 } else { 1.0 },
+                            Color32::from_rgb(160, 210, 255),
+                        ),
+                    );
+                }
+            }
+        }
+
+        // cursor de lectura bajo el ratón
+        if self.grab.is_none() {
+            if let Some(hp) = hover_pos.filter(|hp| wave.contains(*hp)) {
+                p.line_segment(
+                    [pos2(hp.x, wave.top()), pos2(hp.x, wave.bottom())],
+                    Stroke::new(1.0, Color32::from_white_alpha(60)),
                 );
             }
         }
-        // Regla de tiempo.
-        for k in 0..=8 {
-            let f = a + (b - a) * k as f32 / 8.0;
-            let x = rect.left() + rect.width() * k as f32 / 8.0;
-            p.line_segment(
-                [pos2(x, rect.bottom() - 6.0), pos2(x, rect.bottom())],
-                Stroke::new(1.0, T.text_dim),
-            );
-            p.text(
-                pos2(x + 2.0, rect.bottom() - 7.0),
-                egui::Align2::LEFT_BOTTOM,
-                format!("{:.2}s", f * secs as f32),
+
+        // playhead real, mapeado al offset del loop (solo clips de launcher)
+        if is_launcher
+            && t < lanzadera_core::MAX_TRACKS
+            && shared.rt.active_scene(t) == Some(s as u8)
+        {
+            let lt = (lbars as u32 * lanzadera_core::TICKS_PER_BAR as u32).max(1);
+            let pos = shared.rt.playhead(t) as f32 / lt as f32;
+            let file_pos = lstart as f64 + pos as f64 * loop_secs;
+            let fx = (file_pos / secs).clamp(0.0, 1.0) as f32;
+            if fx >= a && fx <= b {
+                let x = to_x(fx);
+                p.line_segment(
+                    [pos2(x, ruler.bottom()), pos2(x, wave.bottom())],
+                    Stroke::new(1.5, Color32::WHITE),
+                );
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        pos2(x - 4.0, ruler.bottom() - 6.0),
+                        pos2(x + 4.0, ruler.bottom() - 6.0),
+                        pos2(x, ruler.bottom()),
+                    ],
+                    Color32::WHITE,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        p.rect_stroke(full, 0.0, Stroke::new(1.0, T.border));
+
+        // ── Mini-mapa de navegación ──
+        let (ovr, ovresp) = ui.allocate_exact_size(vec2(w, OVERVIEW_H), Sense::click_and_drag());
+        if ovresp.dragged() || ovresp.clicked() {
+            if let Some(pp) = ovresp.interact_pointer_pos() {
+                let f = ((pp.x - ovr.left()) / ovr.width()).clamp(0.0, 1.0);
+                self.scroll = (f - span * 0.5).clamp(0.0, (1.0 - span).max(0.0));
+            }
+        }
+        if ovresp.hovered() || ovresp.dragged() {
+            self.hint = Some((
+                "Mini-mapa: arrastra para desplazar la vista; clic para centrarla".to_string(),
+                Some(format!("{:.1}×", self.zoom)),
+            ));
+        }
+        {
+            let po = ui.painter_at(ovr);
+            po.rect_filled(ovr, 2.0, T.surface_1);
+            let ocols = self.over_cache.1.len().max(1);
+            let oh = ovr.height() * 0.5 - 1.0;
+            let ow = ovr.width() / ocols as f32;
+            let mut m = egui::Mesh::default();
+            for (i, &(mn, mx, _)) in self.over_cache.1.iter().enumerate() {
+                let pk = mn.abs().max(mx.abs()).clamp(0.0, 1.0) * oh;
+                let x0 = ovr.left() + i as f32 * ow;
+                m.add_colored_rect(
+                    Rect::from_min_max(
+                        pos2(x0, ovr.center().y - pk.max(0.5)),
+                        pos2(x0 + ow.max(1.0), ovr.center().y + pk.max(0.5)),
+                    ),
+                    WAVE_BODY.gamma_multiply(0.55),
+                );
+            }
+            po.add(egui::Shape::mesh(m));
+            let vx0 = ovr.left() + a * ovr.width();
+            let vx1 = ovr.left() + b * ovr.width();
+            let vr =
+                Rect::from_min_max(pos2(vx0, ovr.top()), pos2(vx1.max(vx0 + 3.0), ovr.bottom()));
+            po.rect_filled(vr, 2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22));
+            po.rect_stroke(vr, 2.0, Stroke::new(1.0, T.text_secondary));
+            po.rect_stroke(ovr, 2.0, Stroke::new(1.0, T.border));
+        }
+
+        // ── Línea de estado (altura reservada: no mueve el layout) ──
+        let (st, _) = ui.allocate_exact_size(vec2(w, STATUS_H), Sense::hover());
+        {
+            let ps = ui.painter_at(st);
+            let left = if let Some((lo, hi)) = sel_range {
+                let (l, h) = (lo as f64 * secs, hi as f64 * secs);
+                Some((
+                    format!(
+                        "Selección {:.3} → {:.3} s · {:.3} s · {:.2} tiempos",
+                        l,
+                        h,
+                        h - l,
+                        (h - l) / beat_secs
+                    ),
+                    T.text_secondary,
+                ))
+            } else if !self.msg.is_empty() {
+                Some((self.msg.clone(), T.accent))
+            } else {
+                Some((
+                    "Arrastra sobre la onda para seleccionar un rango".to_string(),
+                    T.text_dim,
+                ))
+            };
+            if let Some((txt, col)) = left {
+                ps.text(
+                    pos2(st.left() + 2.0, st.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    txt,
+                    egui::FontId::proportional(10.0),
+                    col,
+                );
+            }
+            ps.text(
+                pos2(st.right() - 2.0, st.center().y),
+                egui::Align2::RIGHT_CENTER,
+                "Esc limpia · Ctrl+A todo · F ajusta · Ctrl+rueda zoom",
                 egui::FontId::proportional(9.0),
                 T.text_dim,
             );
         }
-        if zoom > 1.01 {
-            ui.add(
-                egui::Slider::new(&mut self.scroll, 0.0..=(1.0 - span).max(0.001))
-                    .show_value(false),
-            );
-        }
-        // Zona de estado con altura reservada (evita redimensionado del dock al hover/selección).
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), 18.0),
-            egui::Layout::top_down(egui::Align::LEFT),
-            |ui| {
-                if let Some((s0, s1)) = self.sel {
-                    let lo = s0.min(s1) * secs as f32;
-                    let hi = s0.max(s1) * secs as f32;
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Selección: {:.3} s → {:.3} s  ({:.3} s) · doble clic la limpia",
-                            lo,
-                            hi,
-                            hi - lo
-                        ))
-                        .size(10.0)
-                        .color(T.text_dim),
-                    );
-                } else if !self.msg.is_empty() {
-                    ui.label(egui::RichText::new(&self.msg).size(10.0).color(T.accent));
-                }
-            },
-        );
+
+        // ── Aplicar lo pedido ──
         if is_launcher {
             let (t, s) = self.target.unwrap_or((usize::MAX, usize::MAX));
             if let Some((start, bars)) = loop_cmd {
@@ -752,8 +1554,23 @@ impl SampleEditor {
                     Err(e) => format!("⚠ {}", e),
                 };
             }
-        } else if op.is_some() || loop_cmd.is_some() {
-            self.msg = "Edición destructiva disponible en clips de Clip Launch (por ahora).".into();
+        }
+    }
+
+    /// Encuadra la selección (o toda la muestra si no hay selección).
+    fn fit_view(&mut self) {
+        let sel = self
+            .sel
+            .map(|(s0, s1)| (s0.min(s1), s0.max(s1)))
+            .filter(|(lo, hi)| hi - lo > 0.001);
+        if let Some((lo, hi)) = sel {
+            let span = (hi - lo).max(0.001);
+            self.zoom = (1.0 / (span * 1.1)).clamp(1.0, MAX_ZOOM);
+            let nspan = 1.0 / self.zoom;
+            self.scroll = (lo - (nspan - span) * 0.5).clamp(0.0, (1.0 - nspan).max(0.0));
+        } else {
+            self.zoom = 1.0;
+            self.scroll = 0.0;
         }
     }
 
