@@ -118,7 +118,17 @@ Recomendación: compilar nativo en cada sistema, o generar artefactos con CI por
 - Documentación de atajos Arranger: `docs/ARRANGER_SHORTCUTS.md`
 - Controladores: `controller/src/mk3.rs` y `controller/src/keylab_mk3.rs`
 
-## Capturas / ejemplos
+## Capturas
+
+![Lanzadera 1](Screenshot_20261211_174304.png)
+
+![Lanzadera 2](Screenshot_20261211_174423.png)
+
+![Lanzadera 3](Screenshot_20261211_174522.png)
+
+![Lanzadera 4](Screenshot_20261211_174617.png)
+
+## Ejemplos
 
 - Proyectos/presets de ejemplo: `examples/`
 
