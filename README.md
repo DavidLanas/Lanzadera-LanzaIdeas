@@ -48,15 +48,68 @@ sudo apt install -y build-essential pkg-config \
   libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev
 ```
 
-## Compilar y ejecutar
+## Compilar y ejecutar (Linux)
 
 ```bash
 git clone https://github.com/DavidLanas/Lanzadera-LanzaIdeas.git
 cd Lanzadera-LanzaIdeas
 cargo check --workspace --features clap,vst3,jack
 cargo test --workspace
-cargo run --release -p app --features clap,vst3,jack
+cargo run --release -p lanzadera --features clap,vst3,jack
 ```
+
+Binario release:
+
+```bash
+cargo build --release -p lanzadera --features clap,vst3,jack
+# binario: target/release/lanzadera
+```
+
+## Compilar en Windows (nativo)
+
+Requisitos:
+- [Rust (rustup)](https://rustup.rs/) con toolchain MSVC (`x86_64-pc-windows-msvc`)
+- Visual Studio Build Tools (C++ build tools / MSVC) y Windows SDK
+- Git
+
+Compilar (PowerShell o CMD):
+
+```powershell
+git clone https://github.com/DavidLanas/Lanzadera-LanzaIdeas.git
+cd Lanzadera-LanzaIdeas
+cargo check --workspace --features clap,vst3
+cargo build --release -p lanzadera --features clap,vst3
+# binario: target\release\lanzadera.exe
+```
+
+> Nota: en Windows normalmente no se usa la feature `jack` (es típica de Linux). Si usas JACK en Windows y tienes el SDK/servicio configurado, puedes probar a añadir `,jack`.
+
+## Compilar en macOS (nativo)
+
+Requisitos:
+- Xcode Command Line Tools: `xcode-select --install`
+- [Rust (rustup)](https://rustup.rs/)
+
+Compilar:
+
+```bash
+git clone https://github.com/DavidLanas/Lanzadera-LanzaIdeas.git
+cd Lanzadera-LanzaIdeas
+cargo check --workspace --features clap,vst3
+cargo build --release -p lanzadera --features clap,vst3
+# binario: target/release/lanzadera
+```
+
+> Nota: la feature `jack` es opcional y depende de tener JACK instalado/configurado en macOS.
+
+## ¿Se puede compilar para Windows o macOS desde Ubuntu?
+
+**En teoría sí, en la práctica no es lo recomendado para este proyecto.**
+
+- **Windows desde Ubuntu:** es parcialmente posible con toolchain `mingw-w64` (`rustup target add x86_64-pc-windows-gnu`) y dependencias cruzadas, pero proyectos con audio/UI/plugins (cpal/eframe/winit/CLAP/VST3 y crates nativas) suelen fallar por toolchains C/C++ y librerías del sistema. Lo más fiable es compilar **nativamente en Windows** o usar CI (GitHub Actions) con runner Windows.
+- **macOS desde Ubuntu:** muy difícil (requiere osxcross + SDK de Apple, frameworks y configuración delicada; además hay restricciones de licencia/entorno). Lo recomendable es compilar **nativamente en macOS** o usar CI con runner macOS.
+
+Recomendación: compilar nativo en cada sistema, o generar artefactos con CI por plataforma.
 
 > Nota: proyecto en desarrollo activo. Algunas funciones avanzadas (PDC, sidechain, time-stretch, undo global completo, LV2, etc.) están en hoja de ruta.
 
