@@ -47,6 +47,14 @@ pub struct TrackAudio {
     /// 0=Launcher 1=Arranger. Quién manda en la pista.
     pub source_mode: u8,
     pub active_clip: Option<ClipAudioRef>,
+    pub delay_on: bool,
+    pub delay_mix: f32,
+    pub delay_time_ms: f32,
+    pub delay_feedback: f32,
+    pub reverb_on: bool,
+    pub reverb_mix: f32,
+    pub reverb_size: f32,
+    pub reverb_damp: f32,
 }
 
 impl TrackAudio {
@@ -73,6 +81,14 @@ impl TrackAudio {
         arm: false,
         source_mode: 0,
         active_clip: None,
+        delay_on: false,
+        delay_mix: 0.25,
+        delay_time_ms: 380.0,
+        delay_feedback: 0.35,
+        reverb_on: false,
+        reverb_mix: 0.20,
+        reverb_size: 0.70,
+        reverb_damp: 0.35,
     };
 }
 impl Default for TrackAudio {
@@ -371,6 +387,14 @@ impl SessionAudio {
                     _ => 0,
                 },
                 active_clip: active,
+                delay_on: tr.delay_on,
+                delay_mix: tr.delay_mix,
+                delay_time_ms: tr.delay_time_ms,
+                delay_feedback: tr.delay_feedback,
+                reverb_on: tr.reverb_on,
+                reverb_mix: tr.reverb_mix,
+                reverb_size: tr.reverb_size,
+                reverb_damp: tr.reverb_damp,
             };
             out.any_solo |= tr.solo;
         }

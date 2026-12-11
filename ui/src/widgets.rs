@@ -2,7 +2,7 @@
 // Copyright (C) 2026 David Lanas
 //! Widgets custom estilo consola Vibez: knob con arco, fader vertical con
 //! meter LED al lado. Todo con Painter (canvas), sin imágenes.
-use crate::theme::T;
+use crate::theme::theme;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Rounding, Sense, Stroke};
 
 /// Knob de arrastre vertical. Doble click → valor por defecto.
@@ -64,6 +64,29 @@ pub fn knob_with_effective(
     )
 }
 
+/// Knob compacto (para envíos FX, etc.)
+pub fn knob_small(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    label: &str,
+    effective: Option<f32>,
+) -> bool {
+    knob_impl(
+        ui,
+        value,
+        min,
+        max,
+        default,
+        label,
+        effective,
+        vec2(30.0, 40.0),
+        9.0,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn knob_impl(
     ui: &mut egui::Ui,
@@ -120,8 +143,8 @@ fn knob_impl(
 
     let c = rect.center() - vec2(0.0, size.y * 0.12);
     let p = ui.painter();
-    p.circle_filled(c, r, T.knob_bg);
-    p.circle_stroke(c, r, Stroke::new(1.0, T.border_strong));
+    p.circle_filled(c, r, theme().knob_bg);
+    p.circle_stroke(c, r, Stroke::new(1.0, theme().border_strong));
     let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
     let mut pts = Vec::new();
     let steps = 24;
@@ -129,7 +152,7 @@ fn knob_impl(
         let a = (-225.0 + 270.0 * t * k as f32 / steps as f32).to_radians();
         pts.push(c + vec2(a.cos(), a.sin()) * (r - 2.0));
     }
-    p.add(egui::Shape::line(pts, Stroke::new(2.5, T.knob_arc)));
+    p.add(egui::Shape::line(pts, Stroke::new(2.5, theme().knob_arc)));
     let ang = (-225.0 + 270.0 * t).to_radians();
     p.line_segment(
         [c, c + vec2(ang.cos(), ang.sin()) * (r - 4.0)],
@@ -139,7 +162,7 @@ fn knob_impl(
         if (eff - *value).abs() > 0.005 {
             let te = ((eff - min) / (max - min)).clamp(0.0, 1.0);
             let ae = (-225.0 + 270.0 * te).to_radians();
-            p.circle_filled(c + vec2(ae.cos(), ae.sin()) * (r + 2.0), 3.0, T.accent_gold);
+            p.circle_filled(c + vec2(ae.cos(), ae.sin()) * (r + 2.0), 3.0, theme().accent_gold);
         }
     }
     p.text(
@@ -147,7 +170,7 @@ fn knob_impl(
         Align2::CENTER_BOTTOM,
         label,
         FontId::proportional(9.0),
-        T.text_dim,
+        theme().text_dim,
     );
     changed
 }
@@ -278,28 +301,28 @@ fn fader_impl(
     }
     let track = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(10.0, height));
     let p = ui.painter();
-    p.rect_filled(track, Rounding::same(3.0), T.fader_track);
+    p.rect_filled(track, Rounding::same(3.0), theme().fader_track);
     let y = rect.bottom() - *value * height;
     p.rect_filled(
         Rect::from_min_max(pos2(track.min.x, y), track.max),
         Rounding::same(3.0),
-        Color32::from_rgba_unmultiplied(T.accent.r(), T.accent.g(), T.accent.b(), 40),
+        Color32::from_rgba_unmultiplied(theme().accent.r(), theme().accent.g(), theme().accent.b(), 40),
     );
     let thumb = Rect::from_center_size(pos2(track.center().x, y), vec2(22.0, 8.0));
-    p.rect_filled(thumb, Rounding::same(2.0), T.fader_thumb);
+    p.rect_filled(thumb, Rounding::same(2.0), theme().fader_thumb);
     if let Some(eff) = effective.filter(|v| v.is_finite()) {
         if (eff - *value).abs() > 0.005 {
             let ey = rect.bottom() - eff.clamp(0.0, 1.0) * height;
             p.line_segment(
                 [pos2(track.min.x - 3.0, ey), pos2(track.max.x + 3.0, ey)],
-                Stroke::new(2.0, T.accent_gold),
+                Stroke::new(2.0, theme().accent_gold),
             );
         }
     }
 
     // Medidor. En vista ancha usa escala dB (fuente única en core).
     let m = Rect::from_min_size(rect.min + vec2(meter_x, 0.0), vec2(meter_w, height));
-    p.rect_filled(m, Rounding::same(2.0), T.fader_track);
+    p.rect_filled(m, Rounding::same(2.0), theme().fader_track);
     let denom = height.max(1.0);
     if db_scale {
         let pos_db = |db: f32| m.bottom() - lanzadera_core::db_to_norm(db, meter_scale) * denom;
@@ -315,20 +338,20 @@ fn fader_impl(
         if fill_top < m.bottom() {
             let g = Rect::from_min_max(pos2(m.left(), green_top.max(fill_top)), m.max);
             if g.height() > 0.5 {
-                p.rect_filled(g, Rounding::same(2.0), T.meter_low);
+                p.rect_filled(g, Rounding::same(2.0), theme().meter_low);
             }
         }
         if fill_top < yellow_top {
             let y0 = yellow_top.max(fill_top);
             let yr = Rect::from_min_max(pos2(m.left(), y0), pos2(m.right(), green_top));
             if yr.height() > 0.5 {
-                p.rect_filled(yr, Rounding::same(2.0), T.meter_mid);
+                p.rect_filled(yr, Rounding::same(2.0), theme().meter_mid);
             }
         }
         if fill_top < pos_db(0.0) {
             let hr = Rect::from_min_max(pos2(m.left(), fill_top), pos2(m.right(), yellow_top));
             if hr.height() > 0.5 {
-                p.rect_filled(hr, Rounding::same(2.0), T.meter_high);
+                p.rect_filled(hr, Rounding::same(2.0), theme().meter_high);
             }
         }
         for dbm in lanzadera_core::scale_marks_for_law(height, 11.0, meter_scale) {
@@ -338,7 +361,7 @@ fn fader_impl(
                 Stroke::new(0.8, Color32::from_rgba_unmultiplied(0, 0, 0, 120)),
             );
             let label = lanzadera_core::format_db_mark(dbm);
-            let col = if dbm == 0 { T.text_bright } else { T.text_dim };
+            let col = if dbm == 0 { theme().text_bright } else { theme().text_dim };
             p.text(
                 pos2(m.right() + 2.0, ty),
                 Align2::LEFT_CENTER,
@@ -351,32 +374,32 @@ fn fader_impl(
         let y0 = pos_db(0.0);
         p.line_segment(
             [pos2(track.min.x - 2.0, y0), pos2(track.max.x + 2.0, y0)],
-            Stroke::new(1.0, T.text_dim.gamma_multiply(0.5)),
+            Stroke::new(1.0, theme().text_dim.gamma_multiply(0.5)),
         );
         if peak_hold > 0.00001 {
             let ph_db = (20.0 * peak_hold.max(1e-6).log10()).clamp(-60.0, 6.0);
             let py = pos_db(ph_db).clamp(m.top() + 1.0, m.bottom() - 1.0);
             p.line_segment(
                 [pos2(m.left(), py), pos2(m.right(), py)],
-                Stroke::new(1.5, T.text_bright),
+                Stroke::new(1.5, theme().text_bright),
             );
         }
         if clip_latch {
             p.rect_filled(
                 Rect::from_min_size(pos2(m.left(), m.top()), vec2(m.width(), 3.0)),
                 1.0,
-                T.meter_high,
+                theme().meter_high,
             );
         }
     } else {
         let lv = level.clamp(0.0, 1.0).sqrt();
         let mh = lv * height;
         let col = if lv > 0.85 {
-            T.meter_high
+            theme().meter_high
         } else if lv > 0.55 {
-            T.meter_mid
+            theme().meter_mid
         } else {
-            T.meter_low
+            theme().meter_low
         };
         if mh > 0.5 {
             p.rect_filled(
@@ -389,14 +412,14 @@ fn fader_impl(
             let py = m.bottom() - peak_hold.clamp(0.0, 1.0).sqrt() * height;
             p.line_segment(
                 [pos2(m.left(), py), pos2(m.right(), py)],
-                Stroke::new(1.5, T.text_bright),
+                Stroke::new(1.5, theme().text_bright),
             );
         }
         if clip_latch {
             p.rect_filled(
                 Rect::from_min_size(pos2(m.left(), m.top()), vec2(m.width(), 3.0)),
                 1.0,
-                T.meter_high,
+                theme().meter_high,
             );
         }
     }

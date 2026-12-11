@@ -118,28 +118,24 @@ pub struct WindowLayoutState {
 }
 
 impl Default for WindowLayoutState {
-    /// Disposición de arranque, copiada de `plantilla.lanzadera` (pantalla
-    /// 1920×1080): Inspector a la izquierda, Clip Launch ocupando el centro y
-    /// geometrías ya fijadas para Mixer/Browser/Groove. Se usa al iniciar
-    /// Lanzadera, en proyectos nuevos y como respaldo de proyectos antiguos que
-    /// no guardaron posición/tamaño.
+    /// Disposición por defecto (basada en prueba8.lanzadera).
     fn default() -> Self {
         WindowLayoutState {
             clip_launch: true,
-            groove_machine: false,
+            groove_machine: true,
             inspector: true,
-            browser: false,
+            browser: true,
             mixer: false,
-            clip_launch_pos: Some([255.0, 116.0]),
-            groove_pos: Some([257.0, 93.0]),
-            inspector_pos: Some([2.0, 118.0]),
-            browser_pos: Some([1500.0, 120.0]),
-            mixer_pos: Some([263.0, 458.0]),
-            clip_launch_size: Some([1662.0, 879.43066]),
-            groove_size: Some([1664.0, 929.43066]),
-            inspector_size: Some([251.0, 922.43066]),
-            browser_size: Some([426.0, 975.43066]),
-            mixer_size: Some([1668.0, 482.0]),
+            clip_launch_pos: Some([387.0, 80.0]),
+            groove_pos: Some([389.0, 81.0]),
+            inspector_pos: Some([9.0, 80.0]),
+            browser_pos: Some([1498.0, 132.0]),
+            mixer_pos: Some([387.0, 544.0]),
+            clip_launch_size: Some([1532.0, 937.43066]),
+            groove_size: Some([1531.0, 894.0]),
+            inspector_size: Some([379.0, 937.43066]),
+            browser_size: Some([422.0, 410.0]),
+            mixer_size: Some([1451.0, 469.43066]),
             browser_pinned_path: None,
         }
     }
@@ -263,8 +259,21 @@ pub struct SessionState {
     /// Ruta de samples de Groove Machine asociada a este proyecto (C).
     #[serde(default)]
     pub groove_samples_root: String,
+    /// Tono/Punch del synth interno de Groove Machine por pad (0..1).
+    #[serde(default = "default_groove_pad_tone")]
+    pub groove_pad_tone: [f32; 25],
+    #[serde(default = "default_groove_pad_punch")]
+    pub groove_pad_punch: [f32; 25],
 }
 
+
+fn default_groove_pad_tone() -> [f32; 25] {
+    // Defaults por pieza en orden PAD_ORDER (kick,snare,ch,oh,kick2,sn2,ch2,oh2,shaker,clap,rim,ride,egg,tom1,tom2,tom3,crash,cowbell,conga_h,conga_l,clave,timbal_h,timbal_l,guiro,pandereta)
+    [0.55,0.55,0.60,0.65,0.55,0.55,0.60,0.65,0.55,0.50,0.60,0.65,0.55,0.50,0.48,0.45,0.70,0.60,0.50,0.45,0.65,0.55,0.50,0.55,0.65]
+}
+fn default_groove_pad_punch() -> [f32; 25] {
+    [0.65,0.60,0.55,0.45,0.65,0.60,0.55,0.45,0.35,0.70,0.70,0.40,0.35,0.55,0.55,0.55,0.45,0.55,0.55,0.55,0.70,0.55,0.55,0.45,0.45]
+}
 fn default_next_track_id() -> u64 {
     1
 }
@@ -343,6 +352,8 @@ impl Default for SessionState {
             arrangement: crate::arrangement::Arrangement::default(),
             next_track_id: 9,
             groove_samples_root: String::new(),
+            groove_pad_tone: default_groove_pad_tone(),
+            groove_pad_punch: default_groove_pad_punch(),
         };
         st.sync_remote_controls();
         st

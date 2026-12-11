@@ -68,10 +68,25 @@ pub struct Config {
     /// Mostrar la barra superior.
     #[serde(default = "yes")]
     pub toolbar_visible: bool,
+    /// Tema de apariencia: "dark" | "light" | "high_contrast" | "lynx_dark" | ...
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
+    /// Densidad de la UI: "comfortable" | "compact".
+    #[serde(default = "default_density")]
+    pub density: String,
+    /// Notificaciones emergentes (cambios de modo/parámetros de controladores MIDI).
+    #[serde(default = "yes")]
+    pub popup_notifications: bool,
 }
 
 fn default_toolbar_icon_size() -> String {
     "medium".to_string()
+}
+fn default_theme_mode() -> String {
+    "dark".to_string()
+}
+fn default_density() -> String {
+    "comfortable".to_string()
 }
 fn default_mixer_layout() -> String {
     String::new() // vacío = derivar de mixer_wide (migración)
@@ -97,6 +112,9 @@ impl Default for Config {
             toolbar_order: String::new(),
             toolbar_icon_size: default_toolbar_icon_size(),
             toolbar_visible: true,
+            theme_mode: default_theme_mode(),
+            density: default_density(),
+            popup_notifications: true,
         }
     }
 }

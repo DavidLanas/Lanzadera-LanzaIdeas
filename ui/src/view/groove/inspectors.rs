@@ -570,11 +570,19 @@ impl SessionView {
         ui.separator();
 
         // ── Mezcla de la celda (conectada al GrooveKit) ──
-        ui.label(egui::RichText::new("Mezcla").color(theme().accent).size(12.0));
-
         let kit = shared.kit.clone();
         let cfg = kit.snapshot_cfg();
         let c = cfg[pad].clone();
+        let bank_len = shared.caja_store.bank_len[pad].load(std::sync::atomic::Ordering::Relaxed) as usize;
+        let pin_missing = shared.caja_store.pin_missing[pad].load(std::sync::atomic::Ordering::Relaxed);
+        let uses_synth = bank_len == 0 || pin_missing;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Mezcla").color(theme().accent).size(12.0));
+            if uses_synth {
+                ui.add(egui::Label::new(egui::RichText::new("SYNTH").size(10.0).strong().color(theme().accent_gold)).sense(egui::Sense::hover()))
+                    .on_hover_text("Esta celda usa el sintetizador interno (sin muestras asignadas)");
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(12.0, 6.0);
             ui.vertical(|ui| {
@@ -622,6 +630,29 @@ impl SessionView {
                 kit.set_solo(pad, solo);
             }
         });
+
+        if uses_synth {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(12.0, 6.0);
+                ui.vertical(|ui| {
+                    ui.set_width(64.0);
+                    let mut tone = c.tone.clamp(0.0, 1.0);
+                    if widgets::knob(ui, &mut tone, 0.0, 1.0, 0.5, "Tono") {
+                        kit.set_tone(pad, tone);
+                    }
+                    ui.label(egui::RichText::new(format!("{:.0}%", tone * 100.0)).size(9.0).color(theme().text_dim).monospace());
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(64.0);
+                    let mut punch = c.punch.clamp(0.0, 1.0);
+                    if widgets::knob(ui, &mut punch, 0.0, 1.0, 0.5, "Punch") {
+                        kit.set_punch(pad, punch);
+                    }
+                    ui.label(egui::RichText::new(format!("{:.0}%", punch * 100.0)).size(9.0).color(theme().text_dim).monospace());
+                });
+            });
+        }
 
         ui.separator();
 
@@ -1072,7 +1103,7 @@ impl SessionView {
                         if bank.is_empty() {
                             ui.label(
                                 egui::RichText::new(
-                                    "Sin muestras: revisa la carpeta en el Inspector del modo Pad",
+                                    "Sin muestras: usando el sintetizador interno",
                                 )
                                 .color(theme().text_dim)
                                 .size(10.0),

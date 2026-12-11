@@ -271,10 +271,13 @@ impl SessionView {
         st.playing = false;
         st.recording = false;
         let groove_json = st.groove_json.clone();
+        let groove_pad_tone = st.groove_pad_tone;
+        let groove_pad_punch = st.groove_pad_punch;
         shared.edit(|cur| *cur = st);
         if !groove_json.trim().is_empty() {
             let _ = shared.groove.load_json(&groove_json);
         }
+        shared.kit.apply_tone_punch(&groove_pad_tone, &groove_pad_punch);
         Self::history_sync_midi_all(shared);
         self.history_last = json.to_string();
         self.history_pending_since = None;

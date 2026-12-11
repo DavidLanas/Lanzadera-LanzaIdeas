@@ -332,6 +332,11 @@ impl SessionView {
             lanzadera_core::config::update(|c| c.density = self.density.as_str().to_string());
         }
         ui.add_space(8.0);
+        let mut popup_notif = lanzadera_core::config::get().popup_notifications;
+        if ui.checkbox(&mut popup_notif, "Notificaciones emergentes de controladores MIDI").on_hover_text("Muestra un aviso en pantalla cuando cambias el modo del controlador (Device/Mixer/Sends/Drum, pads, etc.)").changed() {
+            lanzadera_core::config::update(|c| c.popup_notifications = popup_notif);
+        }
+        ui.add_space(8.0);
         ui.label(egui::RichText::new("Tamaño de la interfaz").strong());
         let r = ui.add(
             egui::Slider::new(&mut self.ui_scale_edit, 0.75..=1.6)

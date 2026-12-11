@@ -28,7 +28,7 @@ impl SessionView {
                         egui::RichText::new("MIXER")
                             .size(11.0)
                             .strong()
-                            .color(T.accent_gold),
+                            .color(theme().accent_gold),
                     )
                     .sense(egui::Sense::click()),
                 );
@@ -105,7 +105,7 @@ impl SessionView {
                 // Botón +
                 let add_resp = ui.add_sized(
                     vec2(24.0, 22.0),
-                    egui::Button::new("+").fill(T.panel_raised),
+                    egui::Button::new("+").fill(theme().panel_raised),
                 );
                 let add_resp = add_resp.on_hover_text("Añadir pista de audio/instrumento");
                 if add_resp.clicked() {
@@ -119,19 +119,19 @@ impl SessionView {
                 let s_active = any_solo;
                 let s_mem = !self.mixer_solo_mem.is_empty();
                 let s_fill = if s_active {
-                    T.accent_gold.gamma_multiply(0.55)
+                    theme().accent_gold.gamma_multiply(0.55)
                 } else if s_mem {
-                    T.panel_raised
+                    theme().panel_raised
                 } else {
-                    T.panel_raised
+                    theme().panel_raised
                 };
                 let s_resp = ui.add(
                     egui::Button::new(egui::RichText::new("S").size(10.0).color(if s_active {
-                        T.text_bright
+                        theme().text_bright
                     } else if s_mem {
-                        T.accent_gold
+                        theme().accent_gold
                     } else {
-                        T.text_dim
+                        theme().text_dim
                     }))
                     .fill(s_fill)
                     .min_size(vec2(22.0, 20.0)),
@@ -175,17 +175,17 @@ impl SessionView {
                 let m_active = any_mute;
                 let m_mem = !self.mixer_mute_mem.is_empty();
                 let m_fill = if m_active {
-                    T.accent.gamma_multiply(0.35)
+                    theme().accent.gamma_multiply(0.35)
                 } else {
-                    T.panel_raised
+                    theme().panel_raised
                 };
                 let m_resp = ui.add(
                     egui::Button::new(egui::RichText::new("M").size(10.0).color(if m_active {
-                        T.text_bright
+                        theme().text_bright
                     } else if m_mem {
-                        T.accent
+                        theme().accent
                     } else {
-                        T.text_dim
+                        theme().text_dim
                     }))
                     .fill(m_fill)
                     .min_size(vec2(22.0, 20.0)),
@@ -231,7 +231,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(format!("{} pistas · {}", n, self.mixer_layout.name()))
                         .size(10.0)
-                        .color(T.text_dim),
+                        .color(theme().text_dim),
                 );
 
                 // CH/IN/MONO toggle (keep)
@@ -279,7 +279,7 @@ impl SessionView {
                 } else {
                     136.0
                 };
-                self.paint_db_scale_column(ui, scale_w, content_h);
+                self.paint_db_scale_column(ui, shared, scale_w, content_h);
 
                 let tracks_w = (ui.available_width() - 4.0).max(120.0);
                 ui.allocate_ui_with_layout(
@@ -336,10 +336,7 @@ impl SessionView {
             self.inspector_focus = InspectorFocus::Track;
             self.inspector_bus = None;
         }
-        if let Some(bus) = hover_bus {
-            self.inspector_bus = Some(bus);
-            self.inspector_focus = InspectorFocus::None;
-        }
+        // hover_bus: no cambia inspector (solo clic).
         for c in cmds {
             shared.apply_control(c);
         }
@@ -356,7 +353,7 @@ impl SessionView {
 }
 
 impl SessionView {
-    pub(super) fn paint_db_scale_column(&self, ui: &mut egui::Ui, width: f32, total_h: f32) {
+    pub(super) fn paint_db_scale_column(&self, ui: &mut egui::Ui, shared: &SessionShared, width: f32, total_h: f32) {
         let (rect, _resp) = ui.allocate_exact_size(vec2(width, total_h), Sense::hover());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, Color32::TRANSPARENT);
@@ -386,7 +383,7 @@ impl SessionView {
                 pos2(rect.right() - 2.0, bottom + 4.0),
             ),
             4.0,
-            T.panel_raised.gamma_multiply(0.55),
+            theme().panel_raised.gamma_multiply(0.55),
         );
         // Título
         p.text(
@@ -398,21 +395,47 @@ impl SessionView {
             } else {
                 10.0
             }),
-            T.text_dim,
+            theme().text_dim,
         );
 
-        let marks = lanzadera_core::scale_marks_for_law(h, 11.0, self.meter_scale);
         let law = self.meter_scale;
+        // Medidor de la pista en foco (seleccionada)
+        let (_sel, track_name, peak) = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let sel = st.selected_track.min(st.tracks.len().saturating_sub(1));
+            let name = st.tracks.get(sel).map(|t| t.name.clone()).unwrap_or_else(|| format!("T{}", sel + 1));
+            let pk = shared.rt.peak(sel);
+            (sel, name, pk)
+        };
+        let meter_rect = egui::Rect::from_min_max(
+            pos2(rect.left() + 4.0, top),
+            pos2(rect.left() + 14.0, bottom),
+        );
+        p.rect_filled(meter_rect, 2.0, theme().panel_raised.gamma_multiply(0.7));
+        let peak_db = if peak <= 0.0001 { -80.0 } else { 20.0 * peak.log10() };
+        let peak_n = lanzadera_core::db_to_norm(peak_db, law).clamp(0.0, 1.0);
+        if peak_n > 0.0005 {
+            let fill = egui::Rect::from_min_max(
+                pos2(meter_rect.left(), bottom - peak_n * h),
+                pos2(meter_rect.right(), bottom),
+            );
+            let col = if peak >= 0.98 { theme().meter_high } else if peak_n > 0.75 { theme().meter_mid } else { theme().meter_low };
+            p.rect_filled(fill, 2.0, col);
+        }
+        let tname: String = track_name.chars().take(5).collect();
+        p.text(pos2(rect.left() + 28.0, top - 24.0), Align2::CENTER_CENTER, tname, egui::FontId::proportional(8.0), theme().text_secondary);
+
+        let marks = lanzadera_core::scale_marks_for_law(h, 11.0, self.meter_scale);
         for db in marks {
             let norm = lanzadera_core::db_to_norm(db as f32, law);
             let y = bottom - norm * h;
-            let col = if db == 0 { T.text_bright } else { T.text_dim };
+            let col = if db == 0 { theme().text_bright } else { theme().text_dim };
             let tick_x0 = rect.right() - 18.0;
             let tick_x1 = rect.right() - 6.0;
             p.line_segment([pos2(tick_x0, y), pos2(tick_x1, y)], Stroke::new(1.0, col));
             // guía sutil a lo ancho de la columna
             p.line_segment(
-                [pos2(rect.left() + 8.0, y), pos2(tick_x0 - 4.0, y)],
+                [pos2(rect.left() + 18.0, y), pos2(tick_x0 - 4.0, y)],
                 Stroke::new(0.6, col.gamma_multiply(0.25)),
             );
             let label = lanzadera_core::format_db_mark(db);
@@ -433,7 +456,7 @@ impl SessionView {
         let y0 = bottom - lanzadera_core::db_to_norm(0.0, law) * h;
         p.line_segment(
             [pos2(rect.left() + 6.0, y0), pos2(rect.right() - 4.0, y0)],
-            Stroke::new(1.0, T.text_bright.gamma_multiply(0.35)),
+            Stroke::new(1.0, theme().text_bright.gamma_multiply(0.35)),
         );
         // borde sutil a la derecha
         p.line_segment(
@@ -441,7 +464,7 @@ impl SessionView {
                 pos2(rect.right() - 1.0, top - 4.0),
                 pos2(rect.right() - 1.0, bottom + 4.0),
             ],
-            Stroke::new(1.0, T.strip_border.gamma_multiply(0.7)),
+            Stroke::new(1.0, theme().strip_border.gamma_multiply(0.7)),
         );
     }
 }

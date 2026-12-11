@@ -649,6 +649,13 @@ struct Renderer {
     wsola: [crate::time_stretch::Wsola; MAX_TRACKS],
     loop_gate_gain: [f32; MAX_TRACKS],
     loop_gate_step: f32,
+    // FX nativos por pista
+    delay_buf_l: Vec<f32>,
+    delay_buf_r: Vec<f32>,
+    delay_pos: [usize; MAX_TRACKS],
+    delay_max: usize,
+    rv_buf: Vec<f32>,
+    rv_pos: [usize; MAX_TRACKS * 4],
     was_playing: bool,
     /// Notas en vivo pendientes de cerrar (grabación).
     rec_pending: [Option<RecPendingNote>; 32],
@@ -1292,7 +1299,9 @@ impl Renderer {
         let pan = std::array::from_fn(|i| self.caja_kit_live[i].pan);
         let gain = std::array::from_fn(|i| self.caja_kit_live[i].gain);
         let rate = std::array::from_fn(|i| eng[i].rate);
-        self.caja_engine.set_mixer(&mute, &solo, &pan, &gain, &rate);
+        let tone = std::array::from_fn(|i| eng[i].tone);
+        let punch = std::array::from_fn(|i| eng[i].punch);
+        self.caja_engine.set_mixer(&mute, &solo, &pan, &gain, &rate, &tone, &punch);
 
         let n = audio_base.track_count as usize;
         let frames = (out.len() / self.channels.max(1)).min(MAX_BLOCK);
@@ -2175,6 +2184,53 @@ impl Renderer {
                     l *= ng;
                     r *= ng;
                 }
+
+                // FX nativos por pista (Delay / Reverb simples, RT-safe)
+                let trk = &audio.tracks[t];
+                if trk.delay_on && trk.delay_mix > 0.0001 {
+                    let d = ((trk.delay_time_ms / 1000.0) * self.sample_rate as f32) as usize;
+                    let d = d.clamp(1, self.delay_max.saturating_sub(1));
+                    let base = t * self.delay_max;
+                    let pos = self.delay_pos[t] % self.delay_max;
+                    let rp = (pos + self.delay_max - d) % self.delay_max;
+                    let dl = self.delay_buf_l[base + rp];
+                    let dr = self.delay_buf_r[base + rp];
+                    let fb = trk.delay_feedback.clamp(0.0, 0.95);
+                    self.delay_buf_l[base + pos] = l + dl * fb;
+                    self.delay_buf_r[base + pos] = r + dr * fb;
+                    self.delay_pos[t] = (pos + 1) % self.delay_max;
+                    let mix = trk.delay_mix.clamp(0.0, 1.0);
+                    l = l * (1.0 - mix) + dl * mix;
+                    r = r * (1.0 - mix) + dr * mix;
+                }
+                if trk.reverb_on && trk.reverb_mix > 0.0001 {
+                    // Reverb simple: 4 combs por pista (estéreo cruzado), RT-safe/preallocado
+                    const COMB_L: [usize; 4] = [1557, 1617, 1491, 1422];
+                    const COMB_R: [usize; 4] = [1277, 1356, 1188, 1116];
+                    let mix = trk.reverb_mix.clamp(0.0, 1.0);
+                    let size = trk.reverb_size.clamp(0.0, 0.98);
+                    let damp = trk.reverb_damp.clamp(0.0, 0.99);
+                    let mut acc_l = 0.0f32;
+                    let mut acc_r = 0.0f32;
+                    let inp = (l + r) * 0.25;
+                    for i in 0..4 {
+                        let base = ((t * 4 + i) * 4096) as usize;
+                        let len = if i % 2 == 0 { COMB_L[i] } else { COMB_R[i] }.min(4095).max(1);
+                        let p = self.rv_pos[t * 4 + i] % len;
+                        let idx = base + p;
+                        let v = self.rv_buf[idx];
+                        // one-pole damping
+                        let nv = inp + v * size * (1.0 - damp * 0.3);
+                        self.rv_buf[idx] = nv;
+                        self.rv_pos[t * 4 + i] = (p + 1) % len;
+                        if i % 2 == 0 { acc_l += v; } else { acc_r += v; }
+                    }
+                    let wet_l = acc_l * 0.5;
+                    let wet_r = acc_r * 0.5;
+                    l = l * (1.0 - mix) + wet_l * mix;
+                    r = r * (1.0 - mix) + wet_r * mix;
+                }
+
                 let buf = &mut self.bufs[t];
                 buf[0][f] += l;
                 buf[1][f] += r;
@@ -3619,6 +3675,12 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         wsola: core::array::from_fn(|_| crate::time_stretch::Wsola::new()),
         loop_gate_gain: [1.0; MAX_TRACKS],
         loop_gate_step: 1.0 / (0.003 * (sample_rate as f32).max(1.0)),
+        delay_max: ((sample_rate as usize) * 2).max(96000), // 2s
+        delay_buf_l: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
+        delay_buf_r: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
+        delay_pos: [0usize; MAX_TRACKS],
+        rv_buf: vec![0.0f32; MAX_TRACKS * 4 * 4096],
+        rv_pos: [0usize; MAX_TRACKS * 4],
         was_playing: false,
         rec_pending: [None; 32],
         sustain_down: [false; MAX_TRACKS],

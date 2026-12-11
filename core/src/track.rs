@@ -152,6 +152,24 @@ pub struct Track {
     /// Canal de entrada (0-based) que alimenta esta pista: 0 = Entrada 1.
     #[serde(default)]
     pub input_channel: u8,
+
+    // FX nativos por pista (inspector)
+    #[serde(default)]
+    pub delay_on: bool,
+    #[serde(default = "def_delay_mix")]
+    pub delay_mix: f32,
+    #[serde(default = "def_delay_time_ms")]
+    pub delay_time_ms: f32,
+    #[serde(default = "def_delay_feedback")]
+    pub delay_feedback: f32,
+    #[serde(default)]
+    pub reverb_on: bool,
+    #[serde(default = "def_reverb_mix")]
+    pub reverb_mix: f32,
+    #[serde(default = "def_reverb_size")]
+    pub reverb_size: f32,
+    #[serde(default = "def_reverb_damp")]
+    pub reverb_damp: f32,
     // ── Arranger (formato v4; serde default = proyectos antiguos) ──
     /// Identidad estable de pista para clips de arranger/routing, independiente del índice.
     #[serde(default)]
@@ -182,6 +200,13 @@ pub struct Track {
     pub output: Option<u64>,
 }
 
+
+fn def_delay_mix() -> f32 { 0.25 }
+fn def_delay_time_ms() -> f32 { 380.0 }
+fn def_delay_feedback() -> f32 { 0.35 }
+fn def_reverb_mix() -> f32 { 0.20 }
+fn def_reverb_size() -> f32 { 0.70 }
+fn def_reverb_damp() -> f32 { 0.35 }
 fn def_hpf_hz() -> f32 {
     20.0
 }
@@ -234,6 +259,14 @@ impl Default for Track {
             modulation: ModPatch::default(),
             mono: false,
             input_channel: 0,
+            delay_on: false,
+            delay_mix: 0.25,
+            delay_time_ms: 380.0,
+            delay_feedback: 0.35,
+            reverb_on: false,
+            reverb_mix: 0.20,
+            reverb_size: 0.70,
+            reverb_damp: 0.35,
             id: 0,
             height: 0.0,
             folded: false,

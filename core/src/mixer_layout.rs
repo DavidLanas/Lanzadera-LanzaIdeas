@@ -95,7 +95,7 @@ impl MixerLayout {
     pub const fn spec(self) -> MixerLayoutSpec {
         match self {
             MixerLayout::Compact => MixerLayoutSpec {
-                strip_width: 20,
+                strip_width: 14,
                 gap: 2,
                 master_width: 28,
                 vertical_name: true,
@@ -109,7 +109,7 @@ impl MixerLayout {
                 meter_width: 3,
             },
             MixerLayout::Compact2 => MixerLayoutSpec {
-                strip_width: 22,
+                strip_width: 18,
                 gap: 2,
                 master_width: 30,
                 vertical_name: true,
@@ -123,7 +123,7 @@ impl MixerLayout {
                 meter_width: 3,
             },
             MixerLayout::CompactAlt => MixerLayoutSpec {
-                strip_width: 20,
+                strip_width: 16,
                 gap: 2,
                 master_width: 28,
                 vertical_name: true,
@@ -137,7 +137,7 @@ impl MixerLayout {
                 meter_width: 3,
             },
             MixerLayout::Wide => MixerLayoutSpec {
-                strip_width: 44,
+                strip_width: 38,
                 gap: 4,
                 master_width: 56,
                 vertical_name: true,
@@ -151,7 +151,7 @@ impl MixerLayout {
                 meter_width: 5,
             },
             MixerLayout::Wide2 => MixerLayoutSpec {
-                strip_width: 42,
+                strip_width: 46,
                 gap: 4,
                 master_width: 54,
                 vertical_name: true,
@@ -165,7 +165,7 @@ impl MixerLayout {
                 meter_width: 4,
             },
             MixerLayout::Wide3 => MixerLayoutSpec {
-                strip_width: 48,
+                strip_width: 54,
                 gap: 4,
                 master_width: 60,
                 vertical_name: true,
@@ -179,7 +179,7 @@ impl MixerLayout {
                 meter_width: 5,
             },
             MixerLayout::WideAlt => MixerLayoutSpec {
-                strip_width: 44,
+                strip_width: 42,
                 gap: 4,
                 master_width: 56,
                 vertical_name: true,
@@ -193,7 +193,7 @@ impl MixerLayout {
                 meter_width: 5,
             },
             MixerLayout::ExtraLarge => MixerLayoutSpec {
-                strip_width: 64,
+                strip_width: 72,
                 gap: 6,
                 master_width: 78,
                 vertical_name: false,

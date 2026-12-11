@@ -6,6 +6,7 @@
 //! Recibe triggers desde el MK3 (16 pads) o desde el clip de drums y
 //! renderiza audio sample-accurate en el mismo callback que clips/CLAP.
 
+pub mod drum_synth;
 pub mod engine;
 pub mod loader;
 pub mod sample;
@@ -13,6 +14,7 @@ pub mod scheduler;
 pub mod state;
 pub mod store;
 
+pub use drum_synth::DrumSynth;
 pub use engine::CajaEngine;
 pub use loader::CajaLoader;
 pub use sample::Sample;

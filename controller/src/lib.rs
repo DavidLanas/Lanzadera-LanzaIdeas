@@ -241,6 +241,8 @@ pub fn connect_keylab(
                             crate::keylab_leds::KL_PADS_BANK.store(pb, o);
                             crate::keylab_leds::KL_BANK.store(bk, o);
                             crate::keylab_leds::KL_SCENE_BANK.store(sb, o);
+                            cc_shared.ctrl_pads_bank.store(pb, o);
+                            cc_shared.ctrl_scene_bank.store(sb, o);
                         }
                     }
                 },

@@ -52,13 +52,16 @@ impl SessionView {
                 });
             });
         if resp.response.hovered() {
-            *hover_bus = Some(BusFocus::Groove);
             ui.ctx().data_mut(|d| {
                 d.insert_temp(
                     egui::Id::new("hover_hint"),
                     "Volumen master de Groove Machine".to_string(),
                 )
             });
+        }
+        if resp.response.clicked() {
+            self.inspector_bus = Some(BusFocus::Groove);
+            self.inspector_focus = InspectorFocus::None;
         }
     }
 

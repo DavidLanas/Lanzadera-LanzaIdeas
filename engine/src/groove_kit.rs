@@ -53,6 +53,10 @@ pub struct PadCfg {
     /// Re-tirar el dado cada N compases (0 = desactivado; 1 / 2 / 3 / 4).
     /// Por defecto 4: cambia la muestra cada 4 compases.
     pub rate: u8,
+    /// Tono del sintetizador interno (0..1). Solo aplica cuando suena el synth.
+    pub tone: f32,
+    /// Punch/transitorio del sintetizador interno (0..1).
+    pub punch: f32,
 }
 
 /// Valores por defecto de los cuatro parámetros (los mismos de Caja).
@@ -94,6 +98,8 @@ impl Default for PadCfg {
             pin: None,
             param: DEFAULT_PARAM,
             rate: 4,
+            tone: 0.5,
+            punch: 0.5,
         }
     }
 }
@@ -157,6 +163,8 @@ pub struct PadEngine {
     pub choker: bool,
     pub solo: bool,
     pub rate: u8,
+    pub tone: f32,
+    pub punch: f32,
 }
 
 impl Default for PadEngine {
@@ -169,6 +177,8 @@ impl Default for PadEngine {
             choker: false,
             solo: false,
             rate: 4,
+            tone: 0.5,
+            punch: 0.5,
         }
     }
 }
@@ -200,11 +210,15 @@ impl GrooveKit {
         // choke (el hat cerrado corta al abierto) y rangos del dado.
         let cfg = std::array::from_fn(|i| {
             let d = caja_core::kit::PadCfg::default_for(i);
+            let piece_id = caja_core::pieces::PIECES[caja_core::pieces::PAD_ORDER[i]].id;
+            let (tone, punch) = crate::caja_drums::drum_synth::default_tone_punch_for_piece_id(piece_id);
             PadCfg {
                 bank: d.bank,
                 choke_group: d.choke_group,
                 choker: d.choker,
                 param: d.cfg,
+                tone,
+                punch,
                 ..PadCfg::default()
             }
         });
@@ -287,6 +301,42 @@ impl GrooveKit {
             c.pan = pan.clamp(-1000, 1000);
             self.publish_inner(&cfg);
         }
+    }
+
+    pub fn set_tone(&self, pad: usize, tone: f32) {
+        let mut cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cfg.get_mut(pad) {
+            c.tone = tone.clamp(0.0, 1.0);
+            self.publish_inner(&cfg);
+        }
+    }
+
+    pub fn set_punch(&self, pad: usize, punch: f32) {
+        let mut cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cfg.get_mut(pad) {
+            c.punch = punch.clamp(0.0, 1.0);
+            self.publish_inner(&cfg);
+        }
+    }
+
+    pub fn tone_punch_snapshot(&self) -> ([f32; NUM_PADS], [f32; NUM_PADS]) {
+        let cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tone = [0.5f32; NUM_PADS];
+        let mut punch = [0.5f32; NUM_PADS];
+        for i in 0..NUM_PADS {
+            tone[i] = cfg[i].tone.clamp(0.0, 1.0);
+            punch[i] = cfg[i].punch.clamp(0.0, 1.0);
+        }
+        (tone, punch)
+    }
+
+    pub fn apply_tone_punch(&self, tone: &[f32; NUM_PADS], punch: &[f32; NUM_PADS]) {
+        let mut cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        for i in 0..NUM_PADS {
+            cfg[i].tone = tone[i].clamp(0.0, 1.0);
+            cfg[i].punch = punch[i].clamp(0.0, 1.0);
+        }
+        self.publish_inner(&cfg);
     }
 
     pub fn set_mute(&self, pad: usize, mute: bool) {
@@ -406,6 +456,8 @@ impl GrooveKit {
             choker: cfg[i].choker,
             solo: cfg[i].solo,
             rate: cfg[i].rate,
+            tone: cfg[i].tone,
+            punch: cfg[i].punch,
         });
 
         self.any_solo

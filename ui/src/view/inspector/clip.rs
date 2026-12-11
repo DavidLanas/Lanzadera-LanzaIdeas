@@ -1242,6 +1242,58 @@ impl SessionView {
                 ));
             }
 
+            // FX nativos por pista (Delay / Reverb) - estilo analógico
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("FX nativos · pista").size(12.0).color(theme().text_bright));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("↗ ventanas").on_hover_text("Abrir ventanas externas de Delay/Reverb").clicked() {
+                        ui.ctx().memory_mut(|m| { m.data.insert_temp(egui::Id::new(("fxwin_delay", t)), true); m.data.insert_temp(egui::Id::new(("fxwin_reverb", t)), true); });
+                    }
+                });
+            });
+            let (mut d_on, mut d_mix, mut d_time, mut d_fb, mut r_on, mut r_mix, mut r_size, mut r_damp) = {
+                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                let tr = &st.tracks[t.min(st.tracks.len()-1)];
+                (tr.delay_on, tr.delay_mix, tr.delay_time_ms, tr.delay_feedback, tr.reverb_on, tr.reverb_mix, tr.reverb_size, tr.reverb_damp)
+            };
+            let mut fx_changed = false;
+            egui::Frame::none().fill(theme().panel_raised).rounding(egui::Rounding::same(6.0)).inner_margin(egui::Margin::symmetric(8.0,6.0)).stroke(egui::Stroke::new(1.0, theme().strip_border)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("DELAY").strong().size(10.0).color(theme().accent_gold));
+                    fx_changed |= ui.checkbox(&mut d_on, "On").changed();
+                    if ui.small_button("↗").on_hover_text("Ventana externa Delay").clicked() {
+                        ui.ctx().memory_mut(|m| { let k=egui::Id::new(("fxwin_delay", t)); let v=m.data.get_temp::<bool>(k).unwrap_or(false); m.data.insert_temp(k,!v); });
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    fx_changed |= widgets::knob(ui, &mut d_mix, 0.0, 1.0, 0.25, "Mix");
+                    fx_changed |= widgets::knob(ui, &mut d_time, 10.0, 2000.0, 380.0, "Time ms");
+                    fx_changed |= widgets::knob(ui, &mut d_fb, 0.0, 0.95, 0.35, "Fbk");
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("REVERB").strong().size(10.0).color(theme().accent_gold));
+                    fx_changed |= ui.checkbox(&mut r_on, "On").changed();
+                    if ui.small_button("↗").on_hover_text("Ventana externa Reverb").clicked() {
+                        ui.ctx().memory_mut(|m| { let k=egui::Id::new(("fxwin_reverb", t)); let v=m.data.get_temp::<bool>(k).unwrap_or(false); m.data.insert_temp(k,!v); });
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    fx_changed |= widgets::knob(ui, &mut r_mix, 0.0, 1.0, 0.20, "Mix");
+                    fx_changed |= widgets::knob(ui, &mut r_size, 0.0, 1.0, 0.70, "Size");
+                    fx_changed |= widgets::knob(ui, &mut r_damp, 0.0, 1.0, 0.35, "Damp");
+                });
+            });
+            if fx_changed {
+                shared.edit(|st| {
+                    if let Some(tr) = st.tracks.get_mut(t) {
+                        tr.delay_on = d_on; tr.delay_mix = d_mix.clamp(0.0,1.0); tr.delay_time_ms = d_time.clamp(10.0,2000.0); tr.delay_feedback = d_fb.clamp(0.0,0.95);
+                        tr.reverb_on = r_on; tr.reverb_mix = r_mix.clamp(0.0,1.0); tr.reverb_size = r_size.clamp(0.0,1.0); tr.reverb_damp = r_damp.clamp(0.0,1.0);
+                    }
+                });
+            }
+
             // Entrada de audio para grabar loops analógicos
             ui.separator();
             ui.label(egui::RichText::new("Entrada de audio").size(12.0));

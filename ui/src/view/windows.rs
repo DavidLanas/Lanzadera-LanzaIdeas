@@ -8,6 +8,22 @@ impl SessionView {
             .rounding(crate::theme::RADIUS.md)
     }
 
+    pub(super) fn window_frame_inspector_browser() -> egui::Frame {
+        let mut fill = theme().surface_0;
+        if lanzadera_core::config::get().theme_mode == "lynx_ocean" {
+            // Unos tonos más claro que el resto en Lynx Ocean
+            fill = egui::Color32::from_rgb(
+                fill.r().saturating_add(14),
+                fill.g().saturating_add(15),
+                fill.b().saturating_add(20),
+            );
+        }
+        egui::Frame::none()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, theme().border))
+            .rounding(crate::theme::RADIUS.md)
+    }
+
     /// Área útil para las ventanas flotantes: debajo de la barra superior y
     /// dentro del borde visible de la pantalla.
     pub(super) fn floating_area(ctx: &egui::Context) -> egui::Rect {
@@ -339,7 +355,7 @@ impl SessionView {
             .max_size([8000.0, 8000.0])
             .min_size([420.0, 360.0])
             .resizable(true)
-            .frame(Self::window_frame());
+            .frame(Self::window_frame_inspector_browser());
         if apply_layout {
             let sz = saved_sz.unwrap_or(default_sz);
             match self.windows.browser_pos {
@@ -413,7 +429,7 @@ impl SessionView {
             .max_size([8000.0, 8000.0])
             .min_size([240.0, 320.0])
             .resizable(true)
-            .frame(Self::window_frame());
+            .frame(Self::window_frame_inspector_browser());
         if apply_layout {
             let sz = saved_sz.unwrap_or(default_sz);
             match self.windows.inspector_pos {
@@ -502,6 +518,48 @@ impl SessionView {
 
         // Ventana desacoplada del analizador de espectro (Master).
         self.master_spectrum.draw_window(ctx, shared, "master", "Espectro Master");
+
+        // Ventanas externas FX nativos (Delay/Reverb) por pista seleccionada
+        let t = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.selected_track.min(st.tracks.len().saturating_sub(1))
+        };
+        for (fx_name, is_delay) in [("Delay", true), ("Reverb", false)] {
+            let key = egui::Id::new((if is_delay { "fxwin_delay" } else { "fxwin_reverb" }, t));
+            let mut open = ctx.memory(|m| m.data.get_temp::<bool>(key).unwrap_or(false));
+            if !open { continue; }
+            let title = format!("{} · Pista {}", fx_name, t + 1);
+            egui::Window::new(title).id(egui::Id::new((fx_name, "win", t))).open(&mut open).default_size([320.0, 180.0]).resizable(true).show(ctx, |ui| {
+                let (mut d_on, mut d_mix, mut d_time, mut d_fb, mut r_on, mut r_mix, mut r_size, mut r_damp) = {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let tr = &st.tracks[t.min(st.tracks.len()-1)];
+                    (tr.delay_on, tr.delay_mix, tr.delay_time_ms, tr.delay_feedback, tr.reverb_on, tr.reverb_mix, tr.reverb_size, tr.reverb_damp)
+                };
+                let mut changed = false;
+                if is_delay {
+                    changed |= ui.checkbox(&mut d_on, "Delay On").changed();
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= widgets::knob(ui, &mut d_mix, 0.0, 1.0, 0.25, "Mix");
+                        changed |= widgets::knob(ui, &mut d_time, 10.0, 2000.0, 380.0, "Time ms");
+                        changed |= widgets::knob(ui, &mut d_fb, 0.0, 0.95, 0.35, "Feedback");
+                    });
+                } else {
+                    changed |= ui.checkbox(&mut r_on, "Reverb On").changed();
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= widgets::knob(ui, &mut r_mix, 0.0, 1.0, 0.20, "Mix");
+                        changed |= widgets::knob(ui, &mut r_size, 0.0, 1.0, 0.70, "Size");
+                        changed |= widgets::knob(ui, &mut r_damp, 0.0, 1.0, 0.35, "Damp");
+                    });
+                }
+                if changed {
+                    shared.edit(|st| { if let Some(tr) = st.tracks.get_mut(t) {
+                        tr.delay_on=d_on; tr.delay_mix=d_mix.clamp(0.0,1.0); tr.delay_time_ms=d_time.clamp(10.0,2000.0); tr.delay_feedback=d_fb.clamp(0.0,0.95);
+                        tr.reverb_on=r_on; tr.reverb_mix=r_mix.clamp(0.0,1.0); tr.reverb_size=r_size.clamp(0.0,1.0); tr.reverb_damp=r_damp.clamp(0.0,1.0);
+                    }});
+                }
+            });
+            ctx.memory_mut(|m| m.data.insert_temp(key, open));
+        }
     }
 
     pub(super) fn mixer_window(

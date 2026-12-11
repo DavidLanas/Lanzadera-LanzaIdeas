@@ -922,20 +922,37 @@ impl SessionView {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, shared: &Arc<SessionShared>, audio_on: bool) {
-        // Notificación tipo showPopupNotification (modo/parámetros)
+        // Notificación tipo showPopupNotification (solo controladores MIDI: cambios de modo)
         {
-            let (mode, tname, sname) = {
+            let popup_on = lanzadera_core::config::get().popup_notifications;
+            let (mode, pads_bank, scene_bank) = {
                 let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                let t = st.selected_track.min(st.tracks.len().saturating_sub(1));
-                let tname = st.tracks.get(t).map(|tr| tr.name.clone()).unwrap_or_default();
-                let sname = st.scenes.get(st.selected_scene).map(|sc| sc.name.clone()).unwrap_or_else(|| format!("Escena {}", st.selected_scene + 1));
-                (st.ctrl_mode, tname, sname)
+                let o = std::sync::atomic::Ordering::Relaxed;
+                (st.ctrl_mode, shared.ctrl_pads_bank.load(o), shared.ctrl_scene_bank.load(o))
             };
-            let key = format!("mode:{mode}|t:{tname}|s:{sname}");
+            let key = format!("m:{mode}|p:{pads_bank}|s:{scene_bank}");
             if self.last_toast_key.is_empty() { self.last_toast_key = key.clone(); }
-            if key != self.last_toast_key {
+            if popup_on && key != self.last_toast_key {
                 let mode_name = match mode { 1 => "MIXER", 2 => "SENDS", 3 => "DRUM", _ => "DEVICE" };
-                self.toast = Some((format!("{} · {} · {}", mode_name, tname, sname), ctx.input(|i| i.time) + 1.6));
+                let pads_name = match pads_bank { 1 => "Clips", 2 => "Scenes", _ => "Notes/Drum" };
+                let msg = if self.last_toast_key.starts_with("m:") && self.last_toast_key.split('|').next() != Some(&format!("m:{mode}")) {
+                    let detail = match mode {
+                        3 => "Pads: Drum / Groove",
+                        2 => "Sends / FX",
+                        1 => "Mixer / volumen-pan",
+                        _ => "Device / control de parámetros",
+                    };
+                    format!("Controlador: {} · {}", mode_name, detail)
+                } else if self.last_toast_key.contains(&format!("|p:")) && self.last_toast_key.split("|p:").nth(1).and_then(|x| x.split('|').next()) != Some(&pads_bank.to_string()) {
+                    format!("Controlador: Pads → {} ({})", pads_name, mode_name)
+                } else if self.last_toast_key.contains("|s:") && self.last_toast_key.split("|s:").nth(1) != Some(&scene_bank.to_string()) {
+                    format!("Controlador: Banco escenas {} ({})", scene_bank + 1, pads_name)
+                } else {
+                    format!("Controlador: {} · Pads {}", mode_name, pads_name)
+                };
+                self.toast = Some((msg, ctx.input(|i| i.time) + 1.6));
+                self.last_toast_key = key;
+            } else if !popup_on {
                 self.last_toast_key = key;
             }
             if let Some((msg, until)) = &self.toast {
@@ -2074,23 +2091,7 @@ impl SessionView {
             }
         };
 
-        if let Some(t) = actions.hover_track {
-            let t = map_t(t);
-            let cur = {
-                shared
-                    .state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .selected_track
-            };
-            if cur != t {
-                shared.edit(|st| {
-                    st.selected_track = t;
-                });
-            }
-            self.inspector_focus = InspectorFocus::Track;
-            self.inspector_bus = None;
-        }
+        // hover_track: no cambia inspector/foco (solo clic).
         if let Some(t) = actions.select_track {
             let t = map_t(t);
             let cur = {
@@ -2108,10 +2109,7 @@ impl SessionView {
             self.inspector_focus = InspectorFocus::Track;
             self.inspector_bus = None;
         }
-        if actions.hover_groove && actions.hover_track.is_none() && actions.select_track.is_none() {
-            self.inspector_bus = Some(BusFocus::Groove);
-            self.inspector_focus = InspectorFocus::None;
-        }
+        // hover_groove: no cambia inspector/foco (solo clic).
         if actions.select_groove {
             self.inspector_bus = Some(BusFocus::Groove);
             self.inspector_focus = InspectorFocus::None;
@@ -3566,24 +3564,24 @@ impl SessionView {
         let show_io = self.mixer_show_io;
         let meter_scale = self.meter_scale;
         let base_w = match self.mixer_layout {
-            lanzadera_core::MixerLayout::Compact => 56.0,
-            lanzadera_core::MixerLayout::Compact2 => 60.0,
-            lanzadera_core::MixerLayout::CompactAlt => 56.0,
-            lanzadera_core::MixerLayout::Wide => 96.0,
-            lanzadera_core::MixerLayout::Wide2 => 92.0,
-            lanzadera_core::MixerLayout::Wide3 => 100.0,
-            lanzadera_core::MixerLayout::WideAlt => 96.0,
-            lanzadera_core::MixerLayout::ExtraLarge => 124.0,
+            lanzadera_core::MixerLayout::Compact => 44.0,
+            lanzadera_core::MixerLayout::Compact2 => 52.0,
+            lanzadera_core::MixerLayout::CompactAlt => 48.0,
+            lanzadera_core::MixerLayout::Wide => 84.0,
+            lanzadera_core::MixerLayout::Wide2 => 96.0,
+            lanzadera_core::MixerLayout::Wide3 => 110.0,
+            lanzadera_core::MixerLayout::WideAlt => 90.0,
+            lanzadera_core::MixerLayout::ExtraLarge => 136.0,
         };
         let master_w = match self.mixer_layout {
-            lanzadera_core::MixerLayout::Compact => 64.0,
-            lanzadera_core::MixerLayout::Compact2 => 68.0,
-            lanzadera_core::MixerLayout::CompactAlt => 64.0,
-            lanzadera_core::MixerLayout::Wide => 108.0,
-            lanzadera_core::MixerLayout::Wide2 => 104.0,
-            lanzadera_core::MixerLayout::Wide3 => 112.0,
-            lanzadera_core::MixerLayout::WideAlt => 108.0,
-            lanzadera_core::MixerLayout::ExtraLarge => 136.0,
+            lanzadera_core::MixerLayout::Compact => 54.0,
+            lanzadera_core::MixerLayout::Compact2 => 62.0,
+            lanzadera_core::MixerLayout::CompactAlt => 58.0,
+            lanzadera_core::MixerLayout::Wide => 96.0,
+            lanzadera_core::MixerLayout::Wide2 => 108.0,
+            lanzadera_core::MixerLayout::Wide3 => 122.0,
+            lanzadera_core::MixerLayout::WideAlt => 102.0,
+            lanzadera_core::MixerLayout::ExtraLarge => 150.0,
         };
         let strip_w = if track.is_none() { master_w } else { base_w };
         let (name, mut vol, mut pan, mute, solo, arm, selected) = match track {
@@ -3658,16 +3656,11 @@ impl SessionView {
                     // por MIDI y como destinos de modulación.
                     let mut send = shared.state.lock().unwrap().tracks.get(t)
                         .map(|tr| tr.sends[0]).unwrap_or(0.0);
+                    let eff_send = shared.rt.mod_send1(t);
                     let sr = ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("FX").size(9.0).color(theme().accent));
-                        let sldr = ui.add(egui::Slider::new(&mut send, 0.0..=1.0).show_value(false));
-                        if sldr.hovered() { set_hover_hint_simple(ui.ctx(), "Envío al bus FX (S1)".to_string()); }
-                        if sldr.changed() {
+                        if widgets::knob_small(ui, &mut send, 0.0, 1.0, 0.0, "FX", Some(eff_send)) {
                             cmds.push(ControlCmd::SetSend { track: t as u8, send: 0, value: send });
-                        }
-                        let eff = shared.rt.mod_send1(t);
-                        if eff.is_finite() && (eff - send).abs() > 0.005 {
-                            ui.label(egui::RichText::new(format!("∼{:.2}", eff)).size(8.0).color(theme().accent_gold));
                         }
                     }).response.on_hover_text("Envío al bus de retorno (S1). S2–S4 por MIDI/modulación");
                     if sr.hovered() { set_hover_hint_simple(ui.ctx(), "Envío al bus de retorno (S1). S2–S4 por MIDI/modulación".to_string()); }
@@ -3783,10 +3776,38 @@ impl SessionView {
                 }
             });
         });
-        if frame_resp.response.hovered() {
+        // Tinte superior con color de pista (estilo mixer Lynx-share)
+        let rect = frame_resp.response.rect;
+        if let Some(t) = track {
+            let col = {
+                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.tracks.get(t).map(|tr| egui::Color32::from_rgb(tr.color[0], tr.color[1], tr.color[2])).unwrap_or(theme().strip_bg)
+            };
+            let top_h = (rect.height() * 0.48).clamp(40.0, 220.0);
+            let top = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + top_h));
+            ui.painter().rect_filled(top, egui::Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 }, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 70));
+            // línea sutil de separación
+            let y = top.max.y;
+            ui.painter().line_segment([egui::pos2(rect.left()+4.0, y), egui::pos2(rect.right()-4.0, y)], egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 90)));
+        } else {
+            // master: leve tinte neutro
+            let top_h = (rect.height() * 0.30).clamp(30.0, 140.0);
+            let top = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + top_h));
+            ui.painter().rect_filled(top, egui::Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 }, egui::Color32::from_rgba_unmultiplied(120, 120, 130, 28));
+        }
+        // Solo clic cambia foco/inspector (no hover).
+        if frame_resp.response.clicked() {
             match track {
-                Some(t) => *hover_track = Some(t),
-                None => *hover_bus = Some(BusFocus::Master),
+                Some(t) => {
+                    let cur = shared.state.lock().unwrap_or_else(|e| e.into_inner()).selected_track;
+                    if cur != t { shared.edit(|st| st.selected_track = t); }
+                    self.inspector_focus = InspectorFocus::Track;
+                    self.inspector_bus = None;
+                }
+                None => {
+                    self.inspector_bus = Some(BusFocus::Master);
+                    self.inspector_focus = InspectorFocus::None;
+                }
             }
         }
     }

@@ -149,6 +149,9 @@ pub struct SessionShared {
     groove_bank_rev: AtomicU64,
     /// 0=Launcher 1=Arranger; UI sincroniza, controladores leen.
     pub view_mode: AtomicU8,
+    /// Banco/modo de pads del controlador (para notificaciones UI).
+    pub ctrl_pads_bank: AtomicU8,
+    pub ctrl_scene_bank: AtomicU8,
     pub load_queue: Arc<Mutex<VecDeque<LoadRequest>>>,
     /// Comandos estructurales de remote controls/macros (no RT).
     pub remote_queue: Mutex<VecDeque<RemoteCmd>>,
@@ -370,6 +373,8 @@ impl SessionShared {
             seek_req: AtomicU64::new(0),
             groove_bank_rev: AtomicU64::new(0),
             view_mode: AtomicU8::new(0),
+            ctrl_pads_bank: AtomicU8::new(0),
+            ctrl_scene_bank: AtomicU8::new(0),
             load_queue: Arc::new(Mutex::new(VecDeque::new())),
             remote_queue: Mutex::new(VecDeque::new()),
             mod_queue: Mutex::new(VecDeque::new()),
@@ -1784,6 +1789,9 @@ impl SessionShared {
 
         // El patrón Groove se guarda dentro del mismo proyecto que la sesión.
         s.groove_json = self.groove.to_json();
+        let (tone, punch) = self.kit.tone_punch_snapshot();
+        s.groove_pad_tone = tone;
+        s.groove_pad_punch = punch;
         s.groove_view = self.groove_view.load(Ordering::Relaxed).min(1);
         s.groove_bar = self.groove_bar.load(Ordering::Relaxed);
         s.groove_page = self.groove_page.load(Ordering::Relaxed);
@@ -1919,6 +1927,9 @@ impl SessionShared {
         s.selected_scene = 0;
         s.selected_clip = None;
         s.groove_json = self.groove.to_json();
+        let (tone, punch) = self.kit.tone_punch_snapshot();
+        s.groove_pad_tone = tone;
+        s.groove_pad_punch = punch;
         s.groove_view = 0;
         s.groove_bar = 0;
         s.groove_page = 0;
@@ -1966,6 +1977,7 @@ impl SessionShared {
         if let Some(j) = GROOVE_DEFAULT_JSON.get() {
             let _ = self.groove.load_json(j);
         }
+        self.kit.apply_tone_punch(&s.groove_pad_tone, &s.groove_pad_punch);
         self.groove_view
             .store(s.groove_view.min(1), Ordering::Relaxed);
         self.groove_bar.store(s.groove_bar, Ordering::Relaxed);
@@ -1996,6 +2008,7 @@ impl SessionShared {
         // del Groove está corrupto, devolver el error sin sustituir el proyecto.
         if !s.groove_json.is_empty() {
             self.groove.load_json(&s.groove_json)?;
+            self.kit.apply_tone_punch(&s.groove_pad_tone, &s.groove_pad_punch);
         }
 
         self.groove_view
@@ -2064,6 +2077,19 @@ impl SessionShared {
                 }
             }
         }
+        // Resolver rutas de audio del arranger y encolarlas para decodificar.
+        let mut arrange_loads: Vec<(u64, String)> = Vec::new();
+        for src in s.arrangement.sources.iter_mut() {
+            if let lanzadera_core::ClipSourceKind::Audio { path, .. } = &mut src.kind {
+                let abs = if std::path::Path::new(path).is_absolute() {
+                    path.clone()
+                } else {
+                    base_dir.join(&*path).to_string_lossy().into_owned()
+                };
+                *path = abs.clone();
+                arrange_loads.push((src.id, abs));
+            }
+        }
         self.clear_all_slot_stores();
         self.edit(|st| *st = s);
         for (t, sc) in midi {
@@ -2071,6 +2097,9 @@ impl SessionShared {
         }
         for (t, sc, p) in loads {
             self.request_load(t, sc, p);
+        }
+        for (source_id, p) in arrange_loads {
+            self.request_arrange_load(source_id, p);
         }
         Ok(())
     }

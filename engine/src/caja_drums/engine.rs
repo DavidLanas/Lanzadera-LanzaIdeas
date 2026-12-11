@@ -14,6 +14,7 @@ use caja_core::seedrand::RollRng;
 
 use crate::caja_drums::sample::Sample;
 use crate::caja_drums::store::CajaStore;
+use crate::caja_drums::drum_synth::DrumSynth;
 
 /// Voces físicas por pad: hasta 4 sonando + una más para el fundido de la que se roba.
 pub const VOICES_PER_PAD: usize = 5;
@@ -114,6 +115,7 @@ fn svf(ic1: &mut f32, ic2: &mut f32, x: f32, a1: f32, a2: f32, a3: f32) -> f32 {
 
 pub struct CajaEngine {
     voices: Vec<Voice>,
+    synth: DrumSynth,
     sr: f32,
     clock: u64,
     rt: [PadRuntime; NUM_PADS],
@@ -130,12 +132,15 @@ pub struct CajaEngine {
     gain: [f32; NUM_PADS],
     rate: [u8; NUM_PADS],
     last_roll_bar: [i64; NUM_PADS],
+    tone: [f32; NUM_PADS],
+    punch: [f32; NUM_PADS],
 }
 
 impl CajaEngine {
     pub fn new(sr: f32) -> Self {
         let mut e = CajaEngine {
             voices: vec![Voice::idle(); NUM_PADS * VOICES_PER_PAD],
+            synth: DrumSynth::new(sr),
             sr: sr.max(8000.0),
             clock: 0,
             rt: std::array::from_fn(|i| PadRuntime::new(PadLive::default_for(i).seed)),
@@ -152,6 +157,8 @@ impl CajaEngine {
             gain: [1.0; NUM_PADS],
             rate: [0; NUM_PADS],
             last_roll_bar: [i64::MIN; NUM_PADS],
+            tone: [0.5; NUM_PADS],
+            punch: [0.5; NUM_PADS],
         };
         e.set_sample_rate(sr);
         e
@@ -160,6 +167,7 @@ impl CajaEngine {
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sr = sr.max(8000.0);
         self.fade_mul = (-6.9078 / (FADE_MS * 0.001 * self.sr)).exp();
+        self.synth.set_sample_rate(self.sr);
     }
 
     pub fn reset(&mut self) {
@@ -168,6 +176,7 @@ impl CajaEngine {
             v.sample = None;
         }
         self.last = std::array::from_fn(|_| None);
+        self.synth.reset();
     }
 
     pub fn reseed_roll(&mut self, seed: u64) {
@@ -204,6 +213,8 @@ impl CajaEngine {
         pan: &[f32; NUM_PADS],
         gain: &[f32; NUM_PADS],
         rate: &[u8; NUM_PADS],
+        tone: &[f32; NUM_PADS],
+        punch: &[f32; NUM_PADS],
     ) {
         self.mute = *mute;
         self.solo = *solo;
@@ -211,6 +222,8 @@ impl CajaEngine {
         self.pan = *pan;
         self.gain = *gain;
         self.rate = *rate;
+        self.tone = *tone;
+        self.punch = *punch;
     }
 
     fn voice_range(pad: usize) -> std::ops::Range<usize> {
@@ -307,6 +320,50 @@ impl CajaEngine {
             }
             _ => self.last[pad].clone(),
         };
+        let use_synth = n == 0 || (locked && pin >= 0 && store.pin_missing[pad].load(Ordering::Relaxed));
+        if use_synth {
+            // Marcar bit de síntesis activa (UI).
+            store.synth_active.fetch_or(1u32 << (pad.min(31) as u32), Ordering::Relaxed);
+            // Choke groups (también corta voces de muestra y synth del grupo).
+            if cfg.choke_group != 0 && cfg.choker {
+                for q in 0..NUM_PADS {
+                    if q != pad && pads[q].choke_group == cfg.choke_group {
+                        let fm = self.fade_mul;
+                        for v in &mut self.voices[Self::voice_range(q)] {
+                            Self::start_fade(v, fm);
+                        }
+                        self.synth.fade_pad(q);
+                    }
+                }
+            }
+            let poly = usize::from(cfg.poly.clamp(1, 4));
+            let g = self.gain[pad].clamp(0.0, 2.0);
+            let gain = g * vel.clamp(0.0, 1.0);
+            let pan = self.pan[pad].clamp(-1.0, 1.0);
+            let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            let (gl, gr) = (
+                ang.cos() * std::f32::consts::SQRT_2 * gain,
+                ang.sin() * std::f32::consts::SQRT_2 * gain,
+            );
+            let piece_id = caja_core::pieces::PIECES[caja_core::pieces::PAD_ORDER[pad]].id;
+            self.synth.trigger(
+                pad,
+                piece_id,
+                vel,
+                hp.pitch,
+                hp.decay,
+                hp.filter,
+                self.tone[pad],
+                self.punch[pad],
+                gl,
+                gr,
+                poly,
+            );
+            return;
+        }
+        // Camino de muestras: limpiar bit synth.
+        store.synth_active.fetch_and(!(1u32 << (pad.min(31) as u32)), Ordering::Relaxed);
+
         let Some(sample) = sample else { return };
         if sample.is_empty() {
             return;
@@ -319,6 +376,7 @@ impl CajaEngine {
                     for v in &mut self.voices[Self::voice_range(q)] {
                         Self::start_fade(v, fm);
                     }
+                    self.synth.fade_pad(q);
                 }
             }
         }
@@ -427,5 +485,6 @@ impl CajaEngine {
                 v.sample = Some(s);
             }
         }
+        self.synth.render(l, r);
     }
 }

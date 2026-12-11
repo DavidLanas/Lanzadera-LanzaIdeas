@@ -3,7 +3,7 @@
 //! Almacén de muestras del motor de drums.
 
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use caja_core::kit::NUM_PADS;
@@ -24,6 +24,8 @@ pub struct CajaStore {
     pub last_use: [AtomicU64; TOTAL_SLOTS],
     pub clock: AtomicU64,
     pub want: RequestQueue,
+    /// Bitmask 25 bits: pad suena con síntesis (actualizado por el motor al disparar).
+    pub synth_active: AtomicU32,
 }
 
 // SAFETY: el loader escribe, el audio lee, pero nunca concurrentemente en la misma ranura.
@@ -43,6 +45,7 @@ impl CajaStore {
             last_use: std::array::from_fn(|_| AtomicU64::new(0)),
             clock: AtomicU64::new(0),
             want: RequestQueue::new(),
+            synth_active: AtomicU32::new(0),
         }
     }
 
