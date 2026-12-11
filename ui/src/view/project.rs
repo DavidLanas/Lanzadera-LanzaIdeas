@@ -95,6 +95,7 @@ impl SessionView {
                 self.push_recent(&path);
                 self.window_layout_apply_frames = 3;
                 self.apply_window_layout_from_state(shared);
+                self.apply_groove_samples_root_from_state(shared);
                 // Reinicia el audio para cargar los plugins (instrumento, Note FX, FX) del proyecto.
                 lanzadera_engine::state_ctl::skip_capture_on_next_restart();
                 shared
@@ -127,6 +128,23 @@ impl SessionView {
     pub(super) fn autosave_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
         let dir = Self::config_dir()?.join("autosave");
         Some((dir.join("autosave.lanzadera"), dir.join("autosave.origin")))
+    }
+
+    /// Restaura la ruta de samples de Groove Machine guardada en el proyecto (C).
+    pub fn apply_groove_samples_root_from_state(&mut self, shared: &SessionShared) {
+        let root = shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .groove_samples_root
+            .clone();
+        if root.trim().is_empty() {
+            return;
+        }
+        let lib = lanzadera_engine::caja_drums::library_state::shared();
+        let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+        g.set_root(&root);
+        g.request_rescan();
     }
 
     /// Aplica el layout guardado en el proyecto. La visibilidad manda el

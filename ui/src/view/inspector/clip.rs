@@ -42,12 +42,12 @@ impl SessionView {
             let mut scene_name_changed = false;
             let mut track_color_changed: Option<[u8; 3]> = None;
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Pista").size(11.0).color(T.text_dim));
+                ui.label(egui::RichText::new("Pista").size(11.0).color(theme().text_dim));
                 track_name_changed |= ui
                     .add(egui::TextEdit::singleline(&mut track_name).desired_width(120.0))
                     .changed();
-                ui.label(egui::RichText::new("·").size(11.0).color(T.text_dim));
-                ui.label(egui::RichText::new("Escena").size(11.0).color(T.text_dim));
+                ui.label(egui::RichText::new("·").size(11.0).color(theme().text_dim));
+                ui.label(egui::RichText::new("Escena").size(11.0).color(theme().text_dim));
                 scene_name_changed |= ui
                     .add(egui::TextEdit::singleline(&mut scene_name).desired_width(120.0))
                     .changed();
@@ -79,7 +79,7 @@ impl SessionView {
             ui.label(
                 egui::RichText::new(format!("Latencia plugin: {} smp · compensa +{} smp (PDC {})", t_lat, pdc_comp, pdc_max))
                     .size(9.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             ).on_hover_text("Latencia reportada por plugins de la pista y compensación aplicada por PDC (requiere reiniciar audio tras cambios de plugins).");
             if track_focus || sel.is_none() || self.inspector_focus == InspectorFocus::Track {
                 let palettes: [(&str, [[u8; 3]; 12]); 4] = [
@@ -160,7 +160,7 @@ impl SessionView {
                     ui.label(
                         egui::RichText::new("Color pista")
                             .size(10.0)
-                            .color(T.text_dim),
+                            .color(theme().text_dim),
                     );
                     egui::ComboBox::from_id_source("track_color_palette_combo")
                         .width(90.0)
@@ -216,9 +216,9 @@ impl SessionView {
                                 egui::Stroke::new(
                                     if selected { 2.0 } else { 1.0 },
                                     if selected {
-                                        T.accent_gold
+                                        theme().accent_gold
                                     } else {
-                                        T.strip_border
+                                        theme().strip_border
                                     },
                                 ),
                             );
@@ -242,13 +242,13 @@ impl SessionView {
                     egui::RichText::new(format!("Pista: {}", track_name))
                         .size(14.0)
                         .strong()
-                        .color(T.text_bright),
+                        .color(theme().text_bright),
                 );
                 ui.label(
                     egui::RichText::new("Parámetros de pista")
                         .size(11.0)
                         .strong()
-                        .color(T.accent_gold),
+                        .color(theme().accent_gold),
                 );
 
                 let (mut vol, mut pan, mute, solo, arm, mut send) = {
@@ -294,7 +294,7 @@ impl SessionView {
                         } else {
                             format!("{:.1} dB", 20.0 * vol.log10())
                         };
-                        ui.label(egui::RichText::new(db).size(9.0).color(T.text_dim));
+                        ui.label(egui::RichText::new(db).size(9.0).color(theme().text_dim));
                     });
                 });
                 ui.horizontal(|ui| {
@@ -303,9 +303,9 @@ impl SessionView {
                         .add(
                             egui::Button::new(egui::RichText::new("M").size(11.0))
                                 .fill(if mute {
-                                    T.state_trigger.gamma_multiply(0.85)
+                                    theme().state_trigger.gamma_multiply(0.85)
                                 } else {
-                                    T.panel_raised
+                                    theme().panel_raised
                                 })
                                 .min_size(vec2(28.0, 20.0)),
                         )
@@ -317,9 +317,9 @@ impl SessionView {
                         .add(
                             egui::Button::new(egui::RichText::new("S").size(11.0))
                                 .fill(if solo {
-                                    T.state_stop.gamma_multiply(0.85)
+                                    theme().state_stop.gamma_multiply(0.85)
                                 } else {
-                                    T.panel_raised
+                                    theme().panel_raised
                                 })
                                 .min_size(vec2(28.0, 20.0)),
                         )
@@ -331,9 +331,9 @@ impl SessionView {
                         .add(
                             egui::Button::new(egui::RichText::new("R").size(11.0))
                                 .fill(if arm {
-                                    T.clip_rec.gamma_multiply(0.7)
+                                    theme().clip_rec.gamma_multiply(0.7)
                                 } else {
-                                    T.panel_raised
+                                    theme().panel_raised
                                 })
                                 .min_size(vec2(28.0, 20.0)),
                         )
@@ -344,7 +344,7 @@ impl SessionView {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("FX S1").size(10.0).color(T.accent));
+                    ui.label(egui::RichText::new("FX S1").size(10.0).color(theme().accent));
                     if ui
                         .add(egui::Slider::new(&mut send, 0.0..=1.0).show_value(false))
                         .changed()
@@ -361,7 +361,7 @@ impl SessionView {
                         "EQ, entrada de audio, instrumento y cadenas FX más abajo.",
                     )
                     .size(9.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
                 );
             } else if let Some((_ct, _cs)) = sel {
                 let clip = {
@@ -381,7 +381,7 @@ impl SessionView {
                         egui::RichText::new("Clip")
                             .size(11.0)
                             .strong()
-                            .color(T.text_bright),
+                            .color(theme().text_bright),
                     );
                     ui.horizontal(|ui| {
                         ui.label("Nombre");
@@ -403,6 +403,39 @@ impl SessionView {
                             .add(egui::DragValue::new(&mut c.loop_count).range(0..=64))
                             .changed();
                     });
+                    // Loop steps (patrón por pasadas 1..8)
+                    ui.horizontal(|ui| {
+                        ui.label("Pasos loop");
+                        let mut len = c.loop_steps.len as i32;
+                        let resp = ui.add(egui::DragValue::new(&mut len).range(1..=8));
+                        if resp.changed() {
+                            c.loop_steps.set_len(len as u8);
+                            changed = true;
+                        }
+                        resp.on_hover_text("1 = loop constante. 2-8 = patrón por pasadas (suena/calla en cada vuelta).");
+                    });
+                    {
+                        let n = c.loop_steps.len.clamp(1, 8) as usize;
+                        if n > 1 {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Patrón:");
+                                for i in 0..n {
+                                    let on = (c.loop_steps.mask >> i) & 1 == 1;
+                                    let label = format!("{}", i + 1);
+                                    let btn = egui::Button::new(egui::RichText::new(label).size(11.0).color(
+                                        if on { theme().text_primary } else { theme().text_dim }
+                                    )).fill(if on { theme().accent } else { theme().surface_2 });
+                                    if ui.add(btn).on_hover_text(if on { format!("Paso {}: suena (click para silenciar)", i + 1) } else { format!("Paso {}: silencio (click para activar)", i + 1) }).clicked() {
+                                        if c.loop_steps.toggle(i as u8) {
+                                            changed = true;
+                                        }
+                                    }
+                                    // filas de 4: horizontal_wrapped se encarga del wrap natural
+                                }
+                            });
+                            ui.label(egui::RichText::new("Nota: al pasar/capturar al arranger se usa el loop completo.").size(9.0).color(theme().text_dim));
+                        }
+                    }
                     ui.horizontal(|ui| {
                         ui.label("Quantize");
                         egui::ComboBox::from_id_source("clip_q")
@@ -481,7 +514,7 @@ impl SessionView {
                         egui::RichText::new("Random / Seed")
                             .size(11.0)
                             .strong()
-                            .color(T.text_bright),
+                            .color(theme().text_bright),
                     );
                     ui.horizontal(|ui| {
                         ui.label("Seed");
@@ -498,14 +531,14 @@ impl SessionView {
                             changed = true;
                         }
                     });
-                    ui.label(egui::RichText::new("Seed afecta chance de notas MIDI en reproducción. Shuffle/Accent son globales en Groove; fades/crossfades de Arranger no aplican literal aquí.").size(9.0).color(T.text_dim));
+                    ui.label(egui::RichText::new("Seed afecta chance de notas MIDI en reproducción. Shuffle/Accent son globales en Groove; fades/crossfades de Arranger no aplican literal aquí.").size(9.0).color(theme().text_dim));
                     if c.probability < 1.0 {
                         ui.label(
                             egui::RichText::new(
                                 "Legacy: clip probability detectada; migra a Chance de notas.",
                             )
                             .size(10.0)
-                            .color(T.accent_hot),
+                            .color(theme().accent_hot),
                         );
                         if ui.small_button("Aplicar prob. clip a notas").clicked() {
                             for n in &mut c.midi_notes {
@@ -521,7 +554,7 @@ impl SessionView {
                         egui::RichText::new("Audio / MIDI")
                             .size(11.0)
                             .strong()
-                            .color(T.text_bright),
+                            .color(theme().text_bright),
                     );
                     // C2: vista de ondas del clip (picos del loader + playhead).
                     if c.audio_path.is_some() || !c.midi_notes.is_empty() {
@@ -553,7 +586,7 @@ impl SessionView {
                                     secs, ch, frames, pmax
                                 ))
                                 .size(9.0)
-                                .color(T.text_dim),
+                                .color(theme().text_dim),
                             );
                         }
                     }
@@ -576,7 +609,7 @@ impl SessionView {
                             ui.label(
                                 egui::RichText::new(format!("MIDI · {} notas", c.midi_notes.len()))
                                     .size(9.0)
-                                    .color(T.text_dim),
+                                    .color(theme().text_dim),
                             );
                         }
                     }
@@ -584,7 +617,7 @@ impl SessionView {
                         ui.label(
                             egui::RichText::new(format!("🎵 {}", trunc(p, 26)))
                                 .size(10.0)
-                                .color(T.text_dim),
+                                .color(theme().text_dim),
                         );
                         let mut rate = c.playback_rate;
                         if ui
@@ -616,7 +649,7 @@ impl SessionView {
                         ui.label(
                             egui::RichText::new(format!("Warp markers ({})", c.warp_markers.len()))
                                 .size(10.0)
-                                .color(T.text_dim),
+                                .color(theme().text_dim),
                         );
                         ui.horizontal(|ui| {
                             if ui.small_button("+M").clicked() {
@@ -685,11 +718,20 @@ impl SessionView {
                         if c.audio_path.is_some() && ui.button("✂ Editar muestra").clicked() {
                             self.sample_editor.open_for(t, s);
                         }
+                        if c.audio_path.is_some() && ui.button("⤢ Cuantizar inicio").on_hover_text("Ajusta el inicio del clip de audio al grid (corrige desfase de grabación)").clicked() {
+                            let (tempo, global_q) = {
+                                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                                (st.tempo, st.quantize)
+                            };
+                            let grid = if matches!(c.quantize, lanzadera_core::clip::Quantize::Immediate) { global_q } else { c.quantize };
+                            c.quantize_audio_start_to_grid(tempo, grid);
+                            changed = true;
+                        }
                         if ui.button("Piano Roll").clicked() {
                             open_roll = Some((t, s));
                         }
                     });
-                    ui.label(egui::RichText::new("C3 adaptado: sin Arranger literal. Loop/Seed/Chance se aplican al modelo launcher de Lanzadera.").size(9.0).color(T.text_dim));
+                    ui.label(egui::RichText::new("C3 adaptado: sin Arranger literal. Loop/Seed/Chance se aplican al modelo launcher de Lanzadera.").size(9.0).color(theme().text_dim));
                     if changed {
                         clip_edit = Some((t, s, c));
                     }
@@ -741,22 +783,22 @@ impl SessionView {
                         egui::RichText::new("FX de pista (audio/entrada)")
                             .size(12.0)
                             .strong()
-                            .color(T.text_bright),
+                            .color(theme().text_bright),
                     );
-                    ui.label(egui::RichText::new("Pista con audio o entrada analógica/mic: instrumento MIDI y Note FX bloqueados; solo FX.").size(10.0).color(T.text_dim));
+                    ui.label(egui::RichText::new("Pista con audio o entrada analógica/mic: instrumento MIDI y Note FX bloqueados; solo FX.").size(10.0).color(theme().text_dim));
                 } else {
                     ui.label(
                         egui::RichText::new("Instrumento · Note FX · FX")
                             .size(12.0)
                             .strong()
-                            .color(T.text_bright),
+                            .color(theme().text_bright),
                     );
                 }
                 if !lanzadera_engine::CLAP_ENABLED {
                     ui.label(
                         egui::RichText::new("Compila con --features clap")
                             .size(10.0)
-                            .color(T.text_dim),
+                            .color(theme().text_dim),
                     );
                 }
                 if let Some(p) = &cur {
@@ -767,7 +809,7 @@ impl SessionView {
                     ui.label(
                         egui::RichText::new(trunc(plugin_name, 28))
                             .size(10.0)
-                            .color(T.accent),
+                            .color(theme().accent),
                     )
                     .on_hover_text(p);
                 } else if !audio_locked {
@@ -776,7 +818,7 @@ impl SessionView {
                             "Sin instrumento — la pista no suena hasta cargar un plugin",
                         )
                         .size(10.0)
-                        .color(T.text_dim),
+                        .color(theme().text_dim),
                     );
                 }
                 if !audio_locked {
@@ -834,7 +876,7 @@ impl SessionView {
                                 "Instrumento MIDI presente en pista de audio/entrada.",
                             )
                             .size(10.0)
-                            .color(T.clip_rec),
+                            .color(theme().clip_rec),
                         );
                         if ui.small_button("Quitar instrumento").clicked() {
                             plugin_clear = Some(t);
@@ -856,9 +898,9 @@ impl SessionView {
                 };
                 for (target, lbl, chain) in chain_specs {
                     egui::Frame::none()
-                        .fill(T.panel_raised)
+                        .fill(theme().panel_raised)
                         .rounding(egui::Rounding::same(6.0))
-                        .stroke(egui::Stroke::new(1.0, T.strip_border))
+                        .stroke(egui::Stroke::new(1.0, theme().strip_border))
                         .inner_margin(8.0)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -866,7 +908,7 @@ impl SessionView {
                                     egui::RichText::new(lbl)
                                         .size(11.0)
                                         .strong()
-                                        .color(T.text_bright),
+                                        .color(theme().text_bright),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -913,18 +955,18 @@ impl SessionView {
                             ui.add_space(4.0);
                             if chain.is_empty() {
                                 egui::Frame::none()
-                                    .fill(T.bg.gamma_multiply(0.85))
+                                    .fill(theme().bg.gamma_multiply(0.85))
                                     .rounding(egui::Rounding::same(4.0))
                                     .stroke(egui::Stroke::new(
                                         1.0,
-                                        T.strip_border.gamma_multiply(0.7),
+                                        theme().strip_border.gamma_multiply(0.7),
                                     ))
                                     .inner_margin(egui::vec2(8.0, 6.0))
                                     .show(ui, |ui| {
                                         ui.label(
                                             egui::RichText::new("Slot vacío — añade un plugin")
                                                 .size(10.0)
-                                                .color(T.text_dim),
+                                                .color(theme().text_dim),
                                         );
                                     });
                             }
@@ -935,18 +977,18 @@ impl SessionView {
                                     .unwrap_or(&slot.path)
                                     .to_string();
                                 let slot_fill = if slot.bypass {
-                                    T.bg
+                                    theme().bg
                                 } else {
                                     Color32::from_rgb(
-                                        T.panel.r().saturating_add(12),
-                                        T.panel.g().saturating_add(12),
-                                        T.panel.b().saturating_add(14),
+                                        theme().panel.r().saturating_add(12),
+                                        theme().panel.g().saturating_add(12),
+                                        theme().panel.b().saturating_add(14),
                                     )
                                 };
                                 let slot_stroke = if slot.bypass {
-                                    T.strip_border.gamma_multiply(0.7)
+                                    theme().strip_border.gamma_multiply(0.7)
                                 } else {
-                                    T.accent.gamma_multiply(0.35)
+                                    theme().accent.gamma_multiply(0.35)
                                 };
                                 egui::Frame::none()
                                     .fill(slot_fill)
@@ -1008,9 +1050,9 @@ impl SessionView {
                                                 );
                                             }
                                             let name_col = if slot.bypass {
-                                                T.text_dim
+                                                theme().text_dim
                                             } else {
-                                                T.text_bright
+                                                theme().text_bright
                                             };
                                             ui.label(
                                                 egui::RichText::new(trunc(&stem, 18))
@@ -1022,7 +1064,7 @@ impl SessionView {
                                                 ui.label(
                                                     egui::RichText::new("●")
                                                         .size(9.0)
-                                                        .color(T.accent_green),
+                                                        .color(theme().accent_green),
                                                 )
                                                 .on_hover_text("Con parámetros guardados");
                                             }
@@ -1108,7 +1150,7 @@ impl SessionView {
                                                 let sc_err = shared.track_fx_sidechain_error.get(t).map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false);
                                                 let sc_sup = shared.track_fx_sidechain_supported.get(t).map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false);
                                                 if sc_src.is_some() {
-                                                    let (txt, col) = if sc_err { ("SC err", T.clip_rec) } else if sc_sup { ("SC", T.accent_green) } else { ("SC?", T.accent_gold) };
+                                                    let (txt, col) = if sc_err { ("SC err", theme().clip_rec) } else if sc_sup { ("SC", theme().accent_green) } else { ("SC?", theme().accent_gold) };
                                                     ui.label(egui::RichText::new(txt).size(9.0).color(col))
                                                         .on_hover_text(if sc_err { "Sidechain seleccionado pero el plugin falló al procesar con puerto SC (fallback/no soportado)" } else if sc_sup { "Sidechain seleccionado (plugin anuncia audio-ports; se intenta puerto SC en CLAP)" } else { "Sidechain seleccionado pero el plugin no anuncia audio-ports (no se intenta puerto extra)" });
                                                 }
@@ -1138,7 +1180,7 @@ impl SessionView {
             ui.label(
                 egui::RichText::new("Rueda sobre MID = Q (campana) · drag horizontal = freq")
                     .size(9.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
             let (mut eq_p, mut hpf_on, mut lpf_on, mut hpf_hz, mut lpf_hz) = {
                 let st = shared.state.lock().unwrap();
@@ -1170,7 +1212,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(format!("Mid {:.0} Hz  Q={:.2}", eq_p.mid_f, eq_p.mid_q))
                         .size(10.0)
-                        .color(T.text_dim),
+                        .color(theme().text_dim),
                 );
             });
             ui.horizontal(|ui| {
@@ -1206,7 +1248,7 @@ impl SessionView {
             ui.label(
                 egui::RichText::new("Dispositivo para grabar bajo / instrumentos analógicos")
                     .size(9.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
             let devices = lanzadera_engine::audio_input::list_input_devices();
             let current_in = {
@@ -1254,9 +1296,9 @@ impl SessionView {
                 .add(
                     egui::Button::new(if arm { "● Armado" } else { "○ Armar pista" }).fill(
                         if arm {
-                            T.clip_rec.gamma_multiply(0.55)
+                            theme().clip_rec.gamma_multiply(0.55)
                         } else {
-                            T.panel_raised
+                            theme().panel_raised
                         },
                     ),
                 )

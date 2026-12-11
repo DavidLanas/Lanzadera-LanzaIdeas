@@ -6,7 +6,7 @@ use lanzadera_core::clip::{Clip, ClipState as RealClipState, FollowAction, MidiN
 use lanzadera_core::session::SessionState;
 use lanzadera_core::track::Track;
 
-pub fn build_snapshot(state: &SessionState) -> SessionSnapshot {
+pub fn build_snapshot(state: &SessionState, pass_for_track: &[u32]) -> SessionSnapshot {
     let groove_idx = state
         .tracks
         .iter()
@@ -16,7 +16,7 @@ pub fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         .iter()
         .enumerate()
         .filter(|(i, _)| Some(*i) != groove_idx)
-        .map(|(_, t)| snapshot_track(t))
+        .map(|(i, t)| snapshot_track(t, pass_for_track.get(i).copied().unwrap_or(0)))
         .collect();
     let scene_count = compute_scene_count_from_state(state);
     let transport = snapshot_transport(state);
@@ -29,8 +29,9 @@ pub fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         clips: groove_idx
             .and_then(|i| state.tracks.get(i))
             .map(|t| {
+                let p = pass_for_track.get(groove_idx.unwrap_or(usize::MAX)).copied().unwrap_or(0);
                 (0..scene_count)
-                    .map(|si| t.clips.get(si).and_then(|c| c.as_ref()).map(snapshot_clip))
+                    .map(|si| t.clips.get(si).and_then(|c| c.as_ref()).map(|c| snapshot_clip(c, p)))
                     .collect()
             })
             .unwrap_or_else(|| vec![None; scene_count]),
@@ -47,7 +48,7 @@ pub fn build_snapshot(state: &SessionState) -> SessionSnapshot {
     }
 }
 
-fn snapshot_track(t: &Track) -> TrackSnapshot {
+fn snapshot_track(t: &Track, track_pass: u32) -> TrackSnapshot {
     TrackSnapshot {
         name: t.name.clone(),
         color: Color32::from_rgb(t.color[0], t.color[1], t.color[2]),
@@ -58,12 +59,12 @@ fn snapshot_track(t: &Track) -> TrackSnapshot {
         clips: t
             .clips
             .iter()
-            .map(|opt| opt.as_ref().map(snapshot_clip))
+            .map(|opt| opt.as_ref().map(|c| snapshot_clip(c, track_pass)))
             .collect(),
     }
 }
 
-fn snapshot_clip(c: &Clip) -> ClipSnapshot {
+fn snapshot_clip(c: &Clip, track_pass: u32) -> ClipSnapshot {
     let is_groove = c.groove_sequence.is_some();
     let kind_label = if is_groove {
         "Groove"
@@ -88,6 +89,9 @@ fn snapshot_clip(c: &Clip) -> ClipSnapshot {
         muted: c.muted,
         kind_label,
         is_groove,
+        loop_steps_len: c.loop_steps.len,
+        loop_steps_mask: c.loop_steps.mask,
+        current_loop_pass: track_pass,
     }
 }
 

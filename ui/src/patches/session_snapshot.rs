@@ -25,6 +25,9 @@ pub struct ClipSnapshot {
     pub muted: bool,
     pub kind_label: &'static str,
     pub is_groove: bool,
+    pub loop_steps_len: u8,
+    pub loop_steps_mask: u8,
+    pub current_loop_pass: u32,
 }
 impl Default for ClipSnapshot {
     fn default() -> Self {
@@ -40,6 +43,9 @@ impl Default for ClipSnapshot {
             muted: false,
             kind_label: "",
             is_groove: false,
+            loop_steps_len: 1,
+            loop_steps_mask: 0b1,
+            current_loop_pass: 0,
         }
     }
 }

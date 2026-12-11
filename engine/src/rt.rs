@@ -30,9 +30,12 @@ pub fn decode_state(v: u8) -> ClipState {
     }
 }
 
+pub const SPECTRUM_RING: usize = 2048;
+
 pub struct RtStore {
     clip_state: [AtomicU8; MAX_TRACKS * MAX_SCENES],
     playhead: [AtomicU32; MAX_TRACKS],    // ticks del clip activo
+    loop_pass: [AtomicU32; MAX_TRACKS],   // pasada de loop actual (0 = primera)
     active_scene: [AtomicU8; MAX_TRACKS], // 0xFF = sin clip activo
     peak: [AtomicU32; MAX_TRACKS + 1],    // f32 bits; último = master
     /// Valores *efectivos* (base + modulación) publicados por el audio para la GUI.
@@ -44,6 +47,10 @@ pub struct RtStore {
     mod_source: [AtomicU32; MAX_TRACKS * MAX_MOD_SOURCES_PER_TRACK], // f32 bits
     groove_step: AtomicU8,                // step actual del motor de Caja (0..15, 255=parado)
     groove_peak: AtomicU32,               // f32 bits; pico del Groove
+    /// Tap de espectro master (mono) para el analizador UI. Audio escribe, UI lee.
+    spec_ring: [AtomicU32; SPECTRUM_RING],
+    spec_write: AtomicU32,
+    spec_sample_rate: AtomicU32,
 }
 
 impl RtStore {
@@ -51,6 +58,7 @@ impl RtStore {
         RtStore {
             clip_state: std::array::from_fn(|_| AtomicU8::new(0)),
             playhead: std::array::from_fn(|_| AtomicU32::new(0)),
+            loop_pass: std::array::from_fn(|_| AtomicU32::new(0)),
             active_scene: std::array::from_fn(|_| AtomicU8::new(0xFF)),
             peak: std::array::from_fn(|_| AtomicU32::new(0)),
             // NaN = «el audio aún no ha publicado este valor». Así la GUI no
@@ -62,6 +70,9 @@ impl RtStore {
             mod_source: std::array::from_fn(|_| AtomicU32::new(f32::NAN.to_bits())),
             groove_step: AtomicU8::new(255),
             groove_peak: AtomicU32::new(0),
+            spec_ring: std::array::from_fn(|_| AtomicU32::new(0)),
+            spec_write: AtomicU32::new(0),
+            spec_sample_rate: AtomicU32::new(48000),
         }
     }
     pub fn set_clip_state(&self, t: usize, s: usize, st: ClipState) {
@@ -75,6 +86,12 @@ impl RtStore {
     }
     pub fn playhead(&self, t: usize) -> u32 {
         self.playhead[t].load(Ordering::Relaxed)
+    }
+    pub fn set_loop_pass(&self, t: usize, pass: u32) {
+        if let Some(a) = self.loop_pass.get(t) { a.store(pass, Ordering::Relaxed); }
+    }
+    pub fn loop_pass(&self, t: usize) -> u32 {
+        self.loop_pass.get(t).map(|a| a.load(Ordering::Relaxed)).unwrap_or(0)
     }
     pub fn set_active_scene(&self, t: usize, s: u8) {
         self.active_scene[t].store(s, Ordering::Relaxed);
@@ -136,6 +153,25 @@ impl RtStore {
     }
     pub fn groove_peak(&self) -> f32 {
         f32::from_bits(self.groove_peak.load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    pub fn push_spectrum_sample(&self, v: f32) {
+        let i = (self.spec_write.load(Ordering::Relaxed) as usize) % SPECTRUM_RING;
+        self.spec_ring[i].store(v.to_bits(), Ordering::Relaxed);
+        self.spec_write.store(((i + 1) % SPECTRUM_RING) as u32, Ordering::Relaxed);
+    }
+    pub fn set_spectrum_sample_rate(&self, sr: u32) {
+        self.spec_sample_rate.store(sr, Ordering::Relaxed);
+    }
+    pub fn spectrum_snapshot(&self, out: &mut [f32]) -> u32 {
+        let n = out.len().min(SPECTRUM_RING);
+        let end = self.spec_write.load(Ordering::Relaxed) as usize % SPECTRUM_RING;
+        for k in 0..n {
+            let idx = (end + SPECTRUM_RING - n + k) % SPECTRUM_RING;
+            out[k] = f32::from_bits(self.spec_ring[idx].load(Ordering::Relaxed));
+        }
+        self.spec_sample_rate.load(Ordering::Relaxed).max(1)
     }
 }
 

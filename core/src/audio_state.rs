@@ -105,6 +105,9 @@ pub struct ClipMeta {
     pub preserve_pitch: bool,
     pub warp_count: u8,
     pub warp_markers: [crate::arrangement::WarpMarker; 8],
+    /// Loop steps (patrón por pasadas). steps_len 1..=8, steps_mask bit i = suena.
+    pub steps_len: u8,
+    pub steps_mask: u8,
 }
 
 impl ClipMeta {
@@ -131,6 +134,8 @@ impl ClipMeta {
             source_tick: 0,
             local_tick: 0,
         }; 8],
+        steps_len: 1,
+        steps_mask: 0b1,
     };
 }
 impl ClipMeta {
@@ -140,6 +145,16 @@ impl ClipMeta {
         } else {
             self.loop_bars.max(1) as u64 * TICKS_PER_BAR
         }
+    }
+
+    /// ¿Suena esta pasada según el patrón de loop steps?
+    #[inline]
+    pub fn loop_step_plays(&self, pass: u32) -> bool {
+        let len = self.steps_len.clamp(1, 8) as u32;
+        let step = (pass % len) as u8;
+        let mask = self.steps_mask & (if len == 8 { 0xFF } else { ((1u16 << len) - 1) as u8 });
+        let mask = if mask == 0 { 0b1 } else { mask };
+        (mask >> step) & 1 == 1
     }
 }
 
@@ -305,6 +320,8 @@ impl SessionAudio {
                             }
                             a
                         },
+                        steps_len: c.loop_steps.len.clamp(1, 8),
+                        steps_mask: c.loop_steps.mask,
                     };
                     if active.is_none()
                         && matches!(

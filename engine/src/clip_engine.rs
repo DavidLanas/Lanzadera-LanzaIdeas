@@ -61,6 +61,8 @@ pub struct ActiveClip {
     pub preserve_pitch: bool,
     pub warp_count: u8,
     pub warp_markers: [lanzadera_core::arrangement::WarpMarker; 8],
+    /// Pasada de loop actual (0 = primera). Incrementa en cada wrap.
+    pub pass: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -294,6 +296,11 @@ impl ClipEngine {
                 a.loop_ticks as u64,
             )
         })
+    }
+
+    /// Pasada de loop actual del clip activo (0 = primera).
+    pub fn pass(&self, t: usize) -> Option<u32> {
+        self.active[t].map(|a| a.pass)
     }
 
     /// Los ticks NO dependen del tempo (480 PPQ fijo); el tempo solo cambia
@@ -593,16 +600,18 @@ impl ClipEngine {
 
         let loop_ticks = meta.effective_loop_ticks().min(u32::MAX as u64) as u32;
         // Fase del playhead al arrancar:
-        // - Legato: hereda la fase del clip anterior de la pista.
+        // - Legato: hereda la fase y la pasada del clip anterior de la pista.
         // - Quantize Immediate: se engancha al reloj global (mismo grid que
         //   Groove Machine). Si arrancara siempre en 0 a mitad de compás,
         //   el clip y la batería quedarían permanentemente desfasados.
         // - Quantize de barra/subdivision: arranca en 0 porque ya esperamos
         //   la frontera; el downbeat del clip coincide con el del transporte.
         let mut playhead = 0u32;
+        let mut pass = 0u32;
         if meta.launch_mode == LaunchMode::Legato {
             if let Some(prev) = self.active[t] {
                 playhead = prev.playhead % loop_ticks;
+                pass = prev.pass;
             } else if loop_ticks > 0 {
                 playhead = (self.global_ticks % loop_ticks as u64) as u32;
             }
@@ -647,6 +656,7 @@ impl ClipEngine {
             preserve_pitch: meta.preserve_pitch,
             warp_count: meta.warp_count,
             warp_markers: meta.warp_markers,
+            pass,
         });
         self.pending[t] = None;
         Self::emit(
@@ -753,6 +763,7 @@ impl ClipEngine {
                 a.playhead += 1;
                 if a.playhead >= a.loop_ticks {
                     a.playhead = 0;
+                    a.pass = a.pass.wrapping_add(1);
                     if a.repeat_left != u8::MAX {
                         a.repeat_left = a.repeat_left.saturating_sub(1);
                     }

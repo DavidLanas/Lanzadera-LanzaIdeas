@@ -31,11 +31,11 @@ impl SessionView {
                 egui::RichText::new(title)
                     .size(14.0)
                     .strong()
-                    .color(T.accent_gold),
+                    .color(theme().accent_gold),
             );
-            ui.label(egui::RichText::new("· bus").size(10.0).color(T.text_dim));
+            ui.label(egui::RichText::new("· bus").size(10.0).color(theme().text_dim));
         });
-        ui.label(egui::RichText::new(ruta).size(9.0).color(T.text_dim));
+        ui.label(egui::RichText::new(ruta).size(9.0).color(theme().text_dim));
         ui.separator();
 
         ui.horizontal(|ui| {
@@ -63,17 +63,22 @@ impl SessionView {
                 } else {
                     format!("{:.1} dB", 20.0 * vol.log10())
                 };
-                ui.label(egui::RichText::new(db).size(10.0).color(T.text_dim));
+                ui.label(egui::RichText::new(db).size(10.0).color(theme().text_dim));
                 ui.add_space(6.0);
                 ui.label(
                     egui::RichText::new("Solo inserciones FX")
                         .size(9.0)
-                        .color(T.accent),
+                        .color(theme().accent),
                 );
             });
         });
 
         ui.separator();
+        if !groove {
+            ui.label(egui::RichText::new("Espectro (Master)").size(10.0).color(theme().text_dim));
+            self.master_spectrum.draw(ui, shared, 110.0, "master");
+            ui.separator();
+        }
         let chain: Vec<lanzadera_core::track::PluginSlot> = {
             let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             if groove {
@@ -83,9 +88,9 @@ impl SessionView {
             }
         };
         egui::Frame::none()
-            .fill(T.panel_raised)
+            .fill(theme().panel_raised)
             .rounding(egui::Rounding::same(6.0))
-            .stroke(egui::Stroke::new(1.0, T.strip_border))
+            .stroke(egui::Stroke::new(1.0, theme().strip_border))
             .inner_margin(8.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -93,7 +98,7 @@ impl SessionView {
                         egui::RichText::new("FX · bus")
                             .size(11.0)
                             .strong()
-                            .color(T.text_bright),
+                            .color(theme().text_bright),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if !chain.is_empty()
@@ -129,9 +134,9 @@ impl SessionView {
                 ui.add_space(4.0);
                 if chain.is_empty() {
                     egui::Frame::none()
-                        .fill(T.bg.gamma_multiply(0.85))
+                        .fill(theme().bg.gamma_multiply(0.85))
                         .rounding(egui::Rounding::same(4.0))
-                        .stroke(egui::Stroke::new(1.0, T.strip_border.gamma_multiply(0.7)))
+                        .stroke(egui::Stroke::new(1.0, theme().strip_border.gamma_multiply(0.7)))
                         .inner_margin(egui::vec2(8.0, 6.0))
                         .show(ui, |ui| {
                             ui.label(
@@ -139,7 +144,7 @@ impl SessionView {
                                     "Sin FX — añade un EQ o un analizador de espectro",
                                 )
                                 .size(10.0)
-                                .color(T.text_dim),
+                                .color(theme().text_dim),
                             );
                         });
                 }
@@ -155,18 +160,18 @@ impl SessionView {
                         .unwrap_or(&slot.path)
                         .to_string();
                     let slot_fill = if slot.bypass {
-                        T.bg
+                        theme().bg
                     } else {
                         Color32::from_rgb(
-                            T.panel.r().saturating_add(12),
-                            T.panel.g().saturating_add(12),
-                            T.panel.b().saturating_add(14),
+                            theme().panel.r().saturating_add(12),
+                            theme().panel.g().saturating_add(12),
+                            theme().panel.b().saturating_add(14),
                         )
                     };
                     let slot_stroke = if slot.bypass {
-                        T.strip_border.gamma_multiply(0.7)
+                        theme().strip_border.gamma_multiply(0.7)
                     } else {
-                        T.accent.gamma_multiply(0.35)
+                        theme().accent.gamma_multiply(0.35)
                     };
                     egui::Frame::none()
                         .fill(slot_fill)
@@ -217,9 +222,9 @@ impl SessionView {
                                         .store(true, std::sync::atomic::Ordering::Relaxed);
                                 }
                                 let name_col = if slot.bypass {
-                                    T.text_dim
+                                    theme().text_dim
                                 } else {
-                                    T.text_bright
+                                    theme().text_bright
                                 };
                                 ui.label(
                                     egui::RichText::new(trunc(&stem, 18))
@@ -229,7 +234,7 @@ impl SessionView {
                                 .on_hover_text(&slot.path);
                                 if slot.state.is_some() {
                                     ui.label(
-                                        egui::RichText::new("●").size(9.0).color(T.accent_green),
+                                        egui::RichText::new("●").size(9.0).color(theme().accent_green),
                                     )
                                     .on_hover_text("Con parámetros guardados");
                                 }

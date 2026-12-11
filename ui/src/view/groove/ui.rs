@@ -11,9 +11,9 @@ impl SessionView {
         let mut vol = shared.state.lock().unwrap().groove_master;
         let level = shared.rt.groove_peak();
         let resp = egui::Frame::none()
-            .fill(T.strip_bg)
+            .fill(theme().strip_bg)
             .rounding(Rounding::same(6.0))
-            .stroke(egui::Stroke::new(1.0, T.accent_gold.gamma_multiply(0.85)))
+            .stroke(egui::Stroke::new(1.0, theme().accent_gold.gamma_multiply(0.85)))
             .inner_margin(6.0)
             .show(ui, |ui| {
                 ui.vertical(|ui| {
@@ -25,7 +25,7 @@ impl SessionView {
                     ui.label(
                         egui::RichText::new("GROOVE")
                             .size(11.0)
-                            .color(T.accent_gold)
+                            .color(theme().accent_gold)
                             .strong(),
                     )
                     .on_hover_text("Master del Groove Machine (slider del MK3)");
@@ -48,7 +48,7 @@ impl SessionView {
                     } else {
                         format!("{:.1}", 20.0 * vol.log10())
                     };
-                    ui.label(egui::RichText::new(db).size(9.0).color(T.text_dim));
+                    ui.label(egui::RichText::new(db).size(9.0).color(theme().text_dim));
                 });
             });
         if resp.response.hovered() {
@@ -127,7 +127,7 @@ impl SessionView {
                             // Wrap: en una columna estrecha esta fila no debe imponer un ancho
                             // mínimo mayor que el de la columna (agrandaría la ventana).
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(egui::RichText::new("VISTA").size(9.0).color(T.text_dim));
+                                ui.label(egui::RichText::new("VISTA").size(9.0).color(theme().text_dim));
                                 if ui.selectable_label(self.groove_bank == 0, "A").clicked() {
                                     self.groove_bank = 0;
                                 }
@@ -162,12 +162,29 @@ impl SessionView {
                                     self.inspector_focus = InspectorFocus::GrooveMixer;
                                     self.inspector_bus = None;
                                 }
+                                ui.separator();
+                                if ui
+                                    .button("📂 Cambiar samples")
+                                    .on_hover_text("Abrir el navegador en la pestaña Groove para elegir otra carpeta de muestras")
+                                    .clicked()
+                                {
+                                    let root = lanzadera_engine::caja_drums::library_state::shared()
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .root
+                                        .clone();
+                                    if !root.is_empty() {
+                                        self.browser_path = std::path::PathBuf::from(root);
+                                    }
+                                    self.browser_tab = BrowserTab::Groove;
+                                    self.windows.browser_visible = true;
+                                }
                             });
                             ui.add_space(4.0);
                             egui::Frame::none()
-                                .fill(T.surface_1)
+                                .fill(theme().surface_1)
                                 .rounding(Rounding::same(6.0))
-                                .stroke(Stroke::new(1.0, T.border))
+                                .stroke(Stroke::new(1.0, theme().border))
                                 .inner_margin(8.0)
                                 .show(ui, |ui| {
                                     egui::ScrollArea::vertical()
@@ -200,8 +217,8 @@ impl SessionView {
         shared: &Arc<SessionShared>,
     ) {
         let frame = egui::Frame::none()
-            .fill(T.surface_2)
-            .stroke(Stroke::new(1.0, T.border))
+            .fill(theme().surface_2)
+            .stroke(Stroke::new(1.0, theme().border))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::symmetric(10.0, 8.0));
         frame.show(ui, |ui| {
@@ -209,7 +226,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new("GROOVE SAMPLER")
                         .size(11.0)
-                        .color(T.accent_gold)
+                        .color(theme().accent_gold)
                         .strong()
                         .monospace(),
                 );
@@ -217,7 +234,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new("PRESET")
                         .size(9.0)
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .strong(),
                 );
                 let presets = shared.list_groove_presets();
@@ -311,20 +328,20 @@ impl SessionView {
                     )
                     .fill(if enabled {
                         Color32::from_rgba_unmultiplied(
-                            T.state_play.r(),
-                            T.state_play.g(),
-                            T.state_play.b(),
+                            theme().state_play.r(),
+                            theme().state_play.g(),
+                            theme().state_play.b(),
                             90,
                         )
                     } else {
-                        T.surface_2
+                        theme().surface_2
                     })
                     .stroke(Stroke::new(
                         1.0,
                         if enabled {
-                            T.accent_green
+                            theme().accent_green
                         } else {
-                            T.border_strong
+                            theme().border_strong
                         },
                     )),
                 );
@@ -341,12 +358,12 @@ impl SessionView {
                         "STEP --/16".into()
                     })
                     .size(10.0)
-                    .color(if enabled { T.accent_green } else { T.text_dim })
+                    .color(if enabled { theme().accent_green } else { theme().text_dim })
                     .monospace(),
                 );
                 let (rect, _) = ui.allocate_exact_size(vec2(170.0, 14.0), Sense::hover());
                 let p = ui.painter_at(rect);
-                p.rect_filled(rect, 3.0, T.surface_0);
+                p.rect_filled(rect, 3.0, theme().surface_0);
                 let cw = rect.width() / 16.0;
                 for i in 0..16 {
                     let r = Rect::from_min_size(
@@ -359,11 +376,11 @@ impl SessionView {
                         r,
                         1.0,
                         if on {
-                            T.accent_green
+                            theme().accent_green
                         } else if beat {
-                            T.border
+                            theme().border
                         } else {
-                            T.surface_2
+                            theme().surface_2
                         },
                     );
                 }
@@ -376,12 +393,12 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new("OUT")
                         .size(9.0)
-                        .color(T.accent_gold)
+                        .color(theme().accent_gold)
                         .strong(),
                 );
                 let meter_rect = ui.allocate_exact_size(vec2(100.0, 12.0), Sense::hover()).0;
                 let mp = ui.painter_at(meter_rect);
-                mp.rect_filled(meter_rect, 2.0, T.surface_0);
+                mp.rect_filled(meter_rect, 2.0, theme().surface_0);
                 let lvl = gpeak.clamp(0.0, 1.0).sqrt();
                 let fill = Rect::from_min_size(
                     meter_rect.min,
@@ -391,17 +408,17 @@ impl SessionView {
                     fill,
                     2.0,
                     if lvl > 0.9 {
-                        T.meter_high
+                        theme().meter_high
                     } else if lvl > 0.7 {
-                        T.meter_mid
+                        theme().meter_mid
                     } else {
-                        T.accent_green
+                        theme().accent_green
                     },
                 );
                 ui.label(
                     egui::RichText::new(format!("{:>5.1} dB", 20.0 * gpeak.max(1e-5).log10()))
                         .size(9.0)
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .monospace(),
                 );
                 let r = ui.add(
@@ -429,7 +446,7 @@ impl SessionView {
                 s.genre_names.clone(),
             ),
             None => {
-                ui.label(egui::RichText::new("Cargando Groove Machine…").color(T.text_dim));
+                ui.label(egui::RichText::new("Cargando Groove Machine…").color(theme().text_dim));
                 return;
             }
         };
@@ -438,8 +455,8 @@ impl SessionView {
         let cur_rate = kit.snapshot_cfg().get(sel_pad).map(|c| c.rate).unwrap_or(4);
 
         egui::Frame::none()
-            .fill(T.surface_1)
-            .stroke(Stroke::new(1.0, T.border))
+            .fill(theme().surface_1)
+            .stroke(Stroke::new(1.0, theme().border))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::symmetric(8.0, 4.0))
             .show(ui, |ui| {
@@ -447,7 +464,7 @@ impl SessionView {
                     ui.label(
                         egui::RichText::new("SOURCE")
                             .size(9.0)
-                            .color(T.accent_gold)
+                            .color(theme().accent_gold)
                             .strong(),
                     );
                     if crate::icons::small_icon_button(
@@ -484,7 +501,7 @@ impl SessionView {
                             .hint_text("frase / idea…"),
                     );
                     if ui
-                        .add(egui::Button::new("Generar").fill(T.surface_3))
+                        .add(egui::Button::new("Generar").fill(theme().surface_3))
                         .clicked()
                     {
                         shared.groove.generate(&self.groove_phrase);
@@ -498,7 +515,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(&reading)
                         .size(10.0)
-                        .color(T.text_secondary),
+                        .color(theme().text_secondary),
                 );
 
                 ui.add_space(4.0);
@@ -515,7 +532,7 @@ impl SessionView {
                             ui.label(
                                 egui::RichText::new(format!("{}{}", *v, suffix))
                                     .size(9.0)
-                                    .color(T.text_bright)
+                                    .color(theme().text_bright)
                                     .monospace(),
                             );
                         });
@@ -536,7 +553,7 @@ impl SessionView {
 
                     ui.separator();
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("BARS").size(9.0).color(T.text_dim));
+                        ui.label(egui::RichText::new("BARS").size(9.0).color(theme().text_dim));
                         const GM_BARS_LOCAL: [&str; 4] = ["1", "2", "4", "8"];
                         let bars_idx = p.bars_idx.min(3) as usize;
                         egui::ComboBox::from_id_source("gm_bars_main")
@@ -551,7 +568,7 @@ impl SessionView {
                             });
                     });
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("SEED").size(9.0).color(T.text_dim));
+                        ui.label(egui::RichText::new("SEED").size(9.0).color(theme().text_dim));
                         ui.horizontal(|ui| {
                             let mut seed = p.seed as i32;
                             if ui
@@ -572,7 +589,7 @@ impl SessionView {
                     ui.label(
                         egui::RichText::new("CAMBIO MUESTRA")
                             .size(9.0)
-                            .color(T.accent_gold)
+                            .color(theme().accent_gold)
                             .strong(),
                     );
                     for (bars, lbl) in [
@@ -586,9 +603,9 @@ impl SessionView {
                         if ui
                             .add(egui::Button::new(egui::RichText::new(lbl).size(10.0)).fill(
                                 if on {
-                                    T.accent_gold.gamma_multiply(0.85)
+                                    theme().accent_gold.gamma_multiply(0.85)
                                 } else {
-                                    T.surface_2
+                                    theme().surface_2
                                 },
                             ))
                             .clicked()
@@ -600,7 +617,7 @@ impl SessionView {
                     ui.label(
                         egui::RichText::new("FX GLOBAL")
                             .size(9.0)
-                            .color(T.text_dim)
+                            .color(theme().text_dim)
                             .strong(),
                     );
                     let (mut fx_pitch, mut fx_filter, mut fx_perform) = {
@@ -650,8 +667,8 @@ impl SessionView {
         let live = kit.snapshot_live();
 
         egui::Frame::none()
-            .fill(T.surface_1)
-            .stroke(Stroke::new(1.0, T.border))
+            .fill(theme().surface_1)
+            .stroke(Stroke::new(1.0, theme().border))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::symmetric(10.0, 8.0))
             .show(ui, |ui| {
@@ -660,7 +677,7 @@ impl SessionView {
                         egui::RichText::new("PADS")
                             .size(11.0)
                             .strong()
-                            .color(T.accent_gold)
+                            .color(theme().accent_gold)
                             .monospace(),
                     );
                     ui.label(
@@ -670,7 +687,7 @@ impl SessionView {
                             "DRUM PADS"
                         })
                         .size(9.0)
-                        .color(T.text_dim),
+                        .color(theme().text_dim),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
@@ -684,7 +701,7 @@ impl SessionView {
                                 .mk3_pattern_mode
                                 .store(!pattern_mode, std::sync::atomic::Ordering::Relaxed);
                         }
-                        ui.label(egui::RichText::new("RACK").size(9.0).color(T.text_dim));
+                        ui.label(egui::RichText::new("RACK").size(9.0).color(theme().text_dim));
                         if ui.selectable_label(self.groove_bank == 1, "B").clicked() {
                             self.groove_bank = 1;
                         }
@@ -732,16 +749,52 @@ impl SessionView {
 
                             let (rect, resp) =
                                 ui.allocate_exact_size(vec2(pad_w, pad_h), Sense::click());
+
+                            // Drop de muestra desde Browser -> pad (B)
+                            if !pattern_mode {
+                                let dragging_file = egui::DragAndDrop::has_payload_of_type::<crate::view::BrowserFile>(ui.ctx());
+                                if dragging_file && ui.rect_contains_pointer(rect) {
+                                    let stroke_col = theme().accent;
+                                    ui.painter().rect_stroke(rect.shrink(1.0), 5.0, Stroke::new(2.0, stroke_col));
+                                    ui.painter().text(
+                                        rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        "Cargar",
+                                        FontId::proportional(10.0),
+                                        stroke_col,
+                                    );
+                                    if ui.input(|i| i.pointer.any_released()) {
+                                        if let Some(payload) = egui::DragAndDrop::take_payload::<crate::view::BrowserFile>(ui.ctx()) {
+                                            let path = payload.0.clone();
+                                            self.history_push_now(shared);
+                                            if let Some(sample) = lanzadera_engine::caja_drums::loader::decode_sample_path(std::path::Path::new(&path)) {
+                                                let arc = std::sync::Arc::new(sample);
+                                                shared.caja_store.store_sample(i, 0, arc);
+                                                shared.caja_store.set_bank_len(i, 1);
+                                                shared.kit.set_active_slot(i, 0);
+                                                shared.kit.set_pin(i, None);
+                                                // Invalidar cache de waveform del pad.
+                                                self.groove_wave_cache_pad[i] = usize::MAX;
+                                                self.groove_wave_cache[i] = None;
+                                                self.dirty = true;
+                                                self.msg = format!("Sample cargado en pad {}", i + 1);
+                                            } else {
+                                                self.msg = format!("No se pudo cargar muestra: {}", path);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             let p = ui.painter_at(rect);
                             let base = if pattern_mode && filled[slot] {
-                                T.surface_2
+                                theme().surface_2
                             } else {
-                                T.surface_2
+                                theme().surface_2
                             };
-                            let bg = if selected { T.border } else { base };
+                            let bg = if selected { theme().border } else { base };
                             p.rect_filled(rect, 5.0, bg);
                             let hue = PAD_PALETTE[i % PAD_PALETTE.len()];
-                            let border_col = if selected { hue } else { T.border_strong };
+                            let border_col = if selected { hue } else { theme().border_strong };
                             p.rect_stroke(
                                 rect,
                                 5.0,
@@ -763,7 +816,7 @@ impl SessionView {
                             if !pattern_mode {
                                 let peaks = self.groove_pad_wave_peaks(shared, i);
                                 if peaks.is_empty() {
-                                    p.rect_stroke(wf_rect, 3.0, Stroke::new(1.0, T.border));
+                                    p.rect_stroke(wf_rect, 3.0, Stroke::new(1.0, theme().border));
                                     p.text(
                                         wf_rect.center(),
                                         Align2::CENTER_CENTER,
@@ -778,10 +831,10 @@ impl SessionView {
                                         &peaks,
                                         None,
                                         &crate::waveform::WaveStyle {
-                                            bg: T.surface_0,
+                                            bg: theme().surface_0,
                                             wave: hue.gamma_multiply(0.95),
-                                            center: T.border,
-                                            head: T.accent_green,
+                                            center: theme().border,
+                                            head: theme().accent_green,
                                         },
                                     );
                                 }
@@ -792,7 +845,7 @@ impl SessionView {
                                     Align2::CENTER_CENTER,
                                     tag,
                                     FontId::proportional(22.0),
-                                    if filled[slot] { hue } else { T.text_dim },
+                                    if filled[slot] { hue } else { theme().text_dim },
                                 );
                             }
 
@@ -802,9 +855,9 @@ impl SessionView {
                                 &name,
                                 FontId::proportional(10.0),
                                 if selected {
-                                    T.text_primary
+                                    theme().text_primary
                                 } else {
-                                    T.text_secondary
+                                    theme().text_secondary
                                 },
                             );
                             let sub = if pattern_mode {
@@ -817,7 +870,7 @@ impl SessionView {
                                 Align2::RIGHT_BOTTOM,
                                 sub,
                                 FontId::proportional(9.0),
-                                T.text_dim,
+                                theme().text_dim,
                             );
                             if !pattern_mode {
                                 let c = &cfg[i.min(cfg.len() - 1)];
@@ -827,7 +880,7 @@ impl SessionView {
                                         Align2::RIGHT_TOP,
                                         "M",
                                         FontId::proportional(9.0),
-                                        T.clip_rec,
+                                        theme().clip_rec,
                                     );
                                 } else if c.solo {
                                     p.text(
@@ -835,7 +888,7 @@ impl SessionView {
                                         Align2::RIGHT_TOP,
                                         "S",
                                         FontId::proportional(9.0),
-                                        T.accent_gold,
+                                        theme().accent_gold,
                                     );
                                 }
                             }
@@ -927,23 +980,23 @@ impl SessionView {
                 egui::RichText::new("EDITOR DE MUESTRA")
                     .size(11.0)
                     .strong()
-                    .color(T.accent_gold),
+                    .color(theme().accent_gold),
             );
             ui.label(
                 egui::RichText::new(format!("{} · slot {}/8", PIECES[pc].name, slot + 1))
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
         });
         ui.add_space(4.0);
 
         let sample = shared.caja_store.load_sample(pad, slot);
         let Some(sd) = sample else {
-            ui.label(egui::RichText::new("No hay muestra cargada en este slot.").color(T.text_dim));
+            ui.label(egui::RichText::new("No hay muestra cargada en este slot.").color(theme().text_dim));
             ui.label(
                 egui::RichText::new("Usa SAMPLES para asignar/cargar muestras en este pad.")
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
             return;
         };
@@ -985,7 +1038,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(format!("{:+.1} dB", self.groove_sample_gain_db))
                         .size(9.0)
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .monospace(),
                 );
             });
@@ -1015,7 +1068,7 @@ impl SessionView {
                         hi * secs as f32
                     ))
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
                 );
                 if ui.button("Silenciar").clicked() {
                     op = Some(SampleOp::Silence(lo, hi));
@@ -1037,7 +1090,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new("Arrastra sobre la onda para seleccionar")
                         .size(10.0)
-                        .color(T.text_dim),
+                        .color(theme().text_dim),
                 );
             }
         });
@@ -1123,9 +1176,9 @@ impl SessionView {
                     Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom())),
                     0.0,
                     Color32::from_rgba_unmultiplied(
-                        T.selection.r(),
-                        T.selection.g(),
-                        T.selection.b(),
+                        theme().selection.r(),
+                        theme().selection.g(),
+                        theme().selection.b(),
                         45,
                     ),
                 );
@@ -1145,7 +1198,7 @@ impl SessionView {
             ui.label(
                 egui::RichText::new(&self.groove_sample_msg)
                     .size(10.0)
-                    .color(T.accent),
+                    .color(theme().accent),
             );
         }
 
@@ -1202,12 +1255,12 @@ impl SessionView {
                 egui::RichText::new("RACK / PATRÓN")
                     .size(11.0)
                     .strong()
-                    .color(T.accent_gold),
+                    .color(theme().accent_gold),
             );
             ui.label(
                 egui::RichText::new(format!("Slot {}", active + 1))
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
             ui.separator();
             if ui
@@ -1304,7 +1357,7 @@ impl SessionView {
             Align2::RIGHT_CENTER,
             format!("{}", notes[pc]),
             FontId::proportional(9.0),
-            T.text_dim,
+            theme().text_dim,
         );
         for c in 0..cols {
             let st = first + c;
@@ -1321,9 +1374,9 @@ impl SessionView {
                 slot,
                 2.0,
                 if is_active {
-                    T.accent.gamma_multiply(0.18)
+                    theme().accent.gamma_multiply(0.18)
                 } else {
-                    T.panel
+                    theme().panel
                 },
             );
             if cell.on() {
@@ -1339,7 +1392,7 @@ impl SessionView {
                 paint.rect_filled(
                     Rect::from_min_size(pos2(x0 + c as f32 * cw - 1.0, y0), vec2(2.0, row_h)),
                     0.0,
-                    T.text_dim.gamma_multiply(0.6),
+                    theme().text_dim.gamma_multiply(0.6),
                 );
             }
         }
@@ -1350,7 +1403,7 @@ impl SessionView {
                 paint.rect_filled(
                     Rect::from_min_size(pos2(hx, y0), vec2(cw, row_h)),
                     0.0,
-                    T.accent_green.gamma_multiply(0.10),
+                    theme().accent_green.gamma_multiply(0.10),
                 );
             }
         }
@@ -1370,19 +1423,19 @@ impl SessionView {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new("GROOVE MIXER")
-                    .color(T.accent_gold)
+                    .color(theme().accent_gold)
                     .size(12.0)
                     .strong(),
             );
             ui.label(
                 egui::RichText::new("· estilo consola analógica")
-                    .color(T.text_dim)
+                    .color(theme().text_dim)
                     .size(10.0),
             );
         });
         ui.label(
             egui::RichText::new("MK3: pad selecciona · ENCODER = pan · touchstrip = volumen")
-                .color(T.text_dim)
+                .color(theme().text_dim)
                 .size(10.0),
         );
         ui.add_space(6.0);
@@ -1397,13 +1450,13 @@ impl SessionView {
                         let pc = PAD_ORDER[i.min(PAD_ORDER.len() - 1)];
                         let sel = self.groove_sel_pad == i;
                         let border = if sel {
-                            egui::Stroke::new(1.5, T.accent_gold)
+                            egui::Stroke::new(1.5, theme().accent_gold)
                         } else {
-                            egui::Stroke::new(1.0, T.strip_border)
+                            egui::Stroke::new(1.0, theme().strip_border)
                         };
 
                         egui::Frame::none()
-                            .fill(T.strip_bg)
+                            .fill(theme().strip_bg)
                             .rounding(Rounding::same(5.0))
                             .stroke(border)
                             .inner_margin(4.0)
@@ -1413,7 +1466,7 @@ impl SessionView {
 
                                     // Nombre de la celda (click = seleccionar)
                                     let name = trunc(PIECES[pc].name, 7);
-                                    let col = if sel { T.accent_gold } else { T.text_bright };
+                                    let col = if sel { theme().accent_gold } else { theme().text_bright };
                                     let head = ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(format!("{} {}", i + 1, name))
@@ -1455,7 +1508,7 @@ impl SessionView {
                                     } else {
                                         format!("{:+.1}", 20.0 * gain.log10())
                                     };
-                                    ui.label(egui::RichText::new(db).size(9.0).color(T.text_dim));
+                                    ui.label(egui::RichText::new(db).size(9.0).color(theme().text_dim));
 
                                     // M / S
                                     ui.horizontal(|ui| {
@@ -1467,9 +1520,9 @@ impl SessionView {
                                                     egui::RichText::new("M").size(10.0),
                                                 )
                                                 .fill(if mute {
-                                                    T.state_trigger.gamma_multiply(0.85)
+                                                    theme().state_trigger.gamma_multiply(0.85)
                                                 } else {
-                                                    T.panel_raised
+                                                    theme().panel_raised
                                                 })
                                                 .min_size(vec2(18.0, 16.0)),
                                             )
@@ -1486,9 +1539,9 @@ impl SessionView {
                                                     egui::RichText::new("S").size(10.0),
                                                 )
                                                 .fill(if solo {
-                                                    T.state_stop.gamma_multiply(0.85)
+                                                    theme().state_stop.gamma_multiply(0.85)
                                                 } else {
-                                                    T.panel_raised
+                                                    theme().panel_raised
                                                 })
                                                 .min_size(vec2(18.0, 16.0)),
                                             )
@@ -1503,7 +1556,7 @@ impl SessionView {
                                     ui.label(
                                         egui::RichText::new(format!("n{}", 36 + i))
                                             .size(9.0)
-                                            .color(T.text_dim),
+                                            .color(theme().text_dim),
                                     );
                                 });
                             });
@@ -1519,6 +1572,9 @@ impl SessionView {
     ) {
         use caja_core::pattern::STEPS_PER_BAR;
         use caja_core::pieces::{PAD_ORDER, PIECES};
+
+        // Si está vinculado a un clip Groove, mostrar/reflejar su secuencia y compases.
+        self.groove_clip_sequence_panel(ui, shared);
 
         let (pattern, notes) = match &self.groove_snap {
             Some(s) => (s.pattern.clone(), s.notes),
@@ -1606,13 +1662,13 @@ impl SessionView {
             if self.groove_event {
                 ui.label(
                     egui::RichText::new("EVENT")
-                        .color(T.accent)
+                        .color(theme().accent)
                         .strong()
                         .size(11.0),
                 );
             }
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Modo").color(T.text_dim).size(10.0));
+                ui.label(egui::RichText::new("Modo").color(theme().text_dim).size(10.0));
                 if ui
                     .selectable_label(self.groove_follow_playhead, "Seguir")
                     .clicked()
@@ -1767,7 +1823,7 @@ impl SessionView {
         });
         ui.label(egui::RichText::new(
             "Clic: golpe · Arrastre vertical: velocidad · Clic derecho: ghost · SHIFT+◀▶ en MK3: cambiar vista"
-        ).color(T.text_dim).size(10.0));
+        ).color(theme().text_dim).size(10.0));
         ui.add_space(4.0);
 
         // ── Filas: en Rack/EVENT solo la celda elegida; en Roll todas ──
@@ -1816,9 +1872,9 @@ impl SessionView {
                     let col = if is_bar {
                         egui::Color32::WHITE
                     } else if is_beat {
-                        T.text_dim
+                        theme().text_dim
                     } else {
-                        T.text_dim.gamma_multiply(0.5)
+                        theme().text_dim.gamma_multiply(0.5)
                     };
                     paint.text(
                         pos2(x0 + c as f32 * cw + cw * 0.5, outer.min.y + head_h * 0.5),
@@ -1839,11 +1895,11 @@ impl SessionView {
                         paint.rect_filled(
                             Rect::from_min_size(pos2(x0, ry), vec2(grid_w, rh)),
                             0.0,
-                            T.panel.gamma_multiply(0.35),
+                            theme().panel.gamma_multiply(0.35),
                         );
                     }
                     if sel {
-                        paint.rect_filled(row_rect, 2.0, T.accent.gamma_multiply(0.22));
+                        paint.rect_filled(row_rect, 2.0, theme().accent.gamma_multiply(0.22));
                     }
                     let hue = PAD_PALETTE[pad % PAD_PALETTE.len()];
                     paint.rect_filled(
@@ -1857,9 +1913,9 @@ impl SessionView {
                         trunc(PIECES[pc].name, 13),
                         FontId::proportional(10.0),
                         if sel {
-                            T.accent
+                            theme().accent
                         } else {
-                            lighten(T.text_dim, 0.45)
+                            lighten(theme().text_dim, 0.45)
                         },
                     );
                     paint.text(
@@ -1867,7 +1923,7 @@ impl SessionView {
                         Align2::RIGHT_CENTER,
                         format!("{}", notes[pc]),
                         FontId::proportional(9.0),
-                        T.text_dim,
+                        theme().text_dim,
                     );
 
                     for c in 0..cols {
@@ -1885,9 +1941,9 @@ impl SessionView {
                             && abs_step_now != u32::MAX
                             && abs_step_now as usize == st;
                         let slot_fill = if is_active {
-                            T.accent.gamma_multiply(0.18)
+                            theme().accent.gamma_multiply(0.18)
                         } else {
-                            T.panel
+                            theme().panel
                         };
                         paint.rect_filled(slot, 2.0, slot_fill);
                         if cell.on() {
@@ -1901,7 +1957,7 @@ impl SessionView {
                             }
                         }
                         if is_active {
-                            paint.rect_stroke(slot, 2.0, Stroke::new(1.5, T.accent));
+                            paint.rect_stroke(slot, 2.0, Stroke::new(1.5, theme().accent));
                         }
                     }
                     for c in 0..=cols {
@@ -1913,7 +1969,7 @@ impl SessionView {
                                     vec2(2.0, grid_h),
                                 ),
                                 0.0,
-                                T.text_dim.gamma_multiply(0.7),
+                                theme().text_dim.gamma_multiply(0.7),
                             );
                         } else if st % 4 == 0 {
                             paint.rect_filled(
@@ -1922,7 +1978,7 @@ impl SessionView {
                                     vec2(1.0, grid_h),
                                 ),
                                 0.0,
-                                T.text_dim.gamma_multiply(0.3),
+                                theme().text_dim.gamma_multiply(0.3),
                             );
                         }
                     }
@@ -1935,12 +1991,12 @@ impl SessionView {
                         paint.rect_filled(
                             Rect::from_min_size(pos2(hx, outer.min.y), vec2(cw, head_h + grid_h)),
                             0.0,
-                            T.accent.gamma_multiply(0.13),
+                            theme().accent.gamma_multiply(0.13),
                         );
                         paint.rect_filled(
                             Rect::from_min_size(pos2(hx, outer.min.y), vec2(2.0, head_h + grid_h)),
                             0.0,
-                            T.accent,
+                            theme().accent,
                         );
                     }
                 }
@@ -2009,3 +2065,147 @@ impl SessionView {
             });
     }
 }
+
+impl SessionView {
+    pub(in crate::view) fn groove_pad_copy(&mut self, shared: &Arc<SessionShared>) {
+        let pad = self.groove_sel_pad.min(24);
+        let slot = shared.kit.snapshot_live().get(pad).map(|l| l.slot as usize).unwrap_or(0);
+        if let Some(sample) = shared.caja_store.load_sample(pad, slot) {
+            self.groove_pad_clipboard = Some(sample);
+            self.msg = format!("Pad {} copiado", pad + 1);
+        } else {
+            self.msg = "Pad vacío (nada que copiar)".into();
+        }
+    }
+
+    pub(in crate::view) fn groove_pad_cut(&mut self, shared: &Arc<SessionShared>) {
+        let pad = self.groove_sel_pad.min(24);
+        let slot = shared.kit.snapshot_live().get(pad).map(|l| l.slot as usize).unwrap_or(0);
+        let sample = shared.caja_store.load_sample(pad, slot);
+        if sample.is_none() {
+            self.msg = "Pad vacío (nada que cortar)".into();
+            return;
+        }
+        self.history_push_now(shared);
+        self.groove_pad_clipboard = sample;
+        shared.caja_store.set_bank_len(pad, 0);
+        shared.kit.set_pin(pad, None);
+        self.groove_wave_cache_pad[pad] = usize::MAX;
+        self.groove_wave_cache[pad] = None;
+        self.dirty = true;
+        self.msg = format!("Pad {} cortado", pad + 1);
+    }
+
+    pub(in crate::view) fn groove_pad_paste(&mut self, shared: &Arc<SessionShared>) {
+        let Some(sample) = self.groove_pad_clipboard.clone() else {
+            self.msg = "No hay pad copiado".into();
+            return;
+        };
+        let pad = self.groove_sel_pad.min(24);
+        self.history_push_now(shared);
+        shared.caja_store.store_sample(pad, 0, sample);
+        shared.caja_store.set_bank_len(pad, 1);
+        shared.kit.set_active_slot(pad, 0);
+        shared.kit.set_pin(pad, None);
+        self.groove_wave_cache_pad[pad] = usize::MAX;
+        self.groove_wave_cache[pad] = None;
+        self.dirty = true;
+        self.msg = format!("Sample pegado en pad {}", pad + 1);
+    }
+
+    pub(in crate::view) fn groove_pad_duplicate(&mut self, shared: &Arc<SessionShared>) {
+        let pad = self.groove_sel_pad.min(24);
+        let slot = shared.kit.snapshot_live().get(pad).map(|l| l.slot as usize).unwrap_or(0);
+        let Some(sample) = shared.caja_store.load_sample(pad, slot) else {
+            self.msg = "Pad vacío (nada que duplicar)".into();
+            return;
+        };
+        let dst = (pad + 1) % 16;
+        self.history_push_now(shared);
+        shared.caja_store.store_sample(dst, 0, sample);
+        shared.caja_store.set_bank_len(dst, 1);
+        shared.kit.set_active_slot(dst, 0);
+        shared.kit.set_pin(dst, None);
+        self.groove_wave_cache_pad[dst] = usize::MAX;
+        self.groove_wave_cache[dst] = None;
+        self.dirty = true;
+        self.msg = format!("Pad {} duplicado en {}", pad + 1, dst + 1);
+    }
+}
+
+impl SessionView {
+    pub(in crate::view) fn groove_clip_sequence_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        shared: &Arc<SessionShared>,
+    ) {
+        if !self.groove_edit_bind_clip { return; }
+        let Some((track, scene)) = self.groove_edit_clip else { return; };
+        let (name, mut bars, blocks_info, seq_len_ticks) = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(c) = st.tracks.get(track).and_then(|tr| tr.clips.get(scene)).and_then(|c| c.as_ref()) else { return; };
+            if !c.groove_sequence.is_some() { return; }
+            let bars = (c.effective_loop_ticks() as f32 / lanzadera_core::TICKS_PER_BAR as f32).ceil().max(1.0) as u32;
+            let mut infos: Vec<(u64, u64, u64, bool, i32)> = Vec::new();
+            if let Some(seq) = c.groove_sequence.as_ref() {
+                for b in &seq.blocks {
+                    infos.push((b.pattern_id, b.start_tick, b.length_ticks_total(), b.muted, b.transpose));
+                }
+            }
+            let seq_len = c.groove_sequence.as_ref().map(|g| g.length_ticks).unwrap_or(c.effective_loop_ticks());
+            (c.name.clone(), bars, infos, seq_len)
+        };
+
+        egui::Frame::none()
+            .fill(theme().panel)
+            .stroke(egui::Stroke::new(1.0, theme().border))
+            .rounding(egui::Rounding::same(4.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("Clip Groove: {}", name)).strong().color(theme().accent_gold).size(11.0));
+                    ui.separator();
+                    ui.label("Compases");
+                    let mut b = bars as i32;
+                    if ui.add(egui::DragValue::new(&mut b).range(1..=64)).changed() {
+                        let new_bars = b.clamp(1, 64) as u64;
+                        let new_ticks = new_bars * lanzadera_core::TICKS_PER_BAR;
+                        self.history_push_now(shared);
+                        shared.edit(|st| {
+                            if let Some(c) = st.tracks.get_mut(track).and_then(|tr| tr.clips.get_mut(scene)).and_then(|c| c.as_mut()) {
+                                c.loop_bars = new_bars.min(255) as u8;
+                                if let Some(seq) = c.groove_sequence.as_mut() {
+                                    seq.length_ticks = new_ticks;
+                                }
+                            }
+                        });
+                        self.dirty = true;
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new(format!("Variaciones/bloques: {}", blocks_info.len())).size(10.0).color(theme().text_dim));
+                    if ui.small_button("Hacer único").on_hover_text("Clona patrones del clip para edición independiente").clicked() {
+                        self.groove_make_clip_unique(shared, track, scene);
+                    }
+                });
+                if !blocks_info.is_empty() {
+                    ui.add_space(2.0);
+                    egui::ScrollArea::horizontal().max_height(44.0).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (i, (pid, start, len, muted, trp)) in blocks_info.iter().enumerate() {
+                                let start_bar = (*start as f32 / lanzadera_core::TICKS_PER_BAR as f32) + 1.0;
+                                let len_bars = (*len as f32 / lanzadera_core::TICKS_PER_BAR as f32).max(0.25);
+                                let label = format!("#{} P{} · b{:.1} · {:.1}c{}{}", i+1, pid, start_bar, len_bars, if *trp != 0 { format!(" t{}", trp) } else { "".into() }, if *muted { " M" } else { "" });
+                                let col = if *muted { theme().text_dim } else { theme().text_primary };
+                                ui.label(egui::RichText::new(label).size(10.0).color(col));
+                                ui.separator();
+                            }
+                        });
+                    });
+                } else {
+                    ui.label(egui::RichText::new("Sin bloques de variación (patrón único). Las ediciones de pasos afectan el patrón en el banco; usa “Hacer único” si está compartido.").size(10.0).color(theme().text_dim));
+                }
+            });
+        ui.add_space(4.0);
+    }
+}
+

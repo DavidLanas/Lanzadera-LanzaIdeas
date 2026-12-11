@@ -6,6 +6,37 @@ use egui::{
     pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
 };
 
+fn paint_loop_step_dots(ui: &Ui, rect: Rect, len: u8, mask: u8, pass: u32, accent: Color32) {
+    let n = (len.clamp(1, 8)) as usize;
+    if n <= 1 { return; }
+    let r = 2.0f32;
+    let gap = 3.0f32;
+    let total = n as f32 * (r * 2.0) + (n as f32 - 1.0) * gap;
+    let mut x = rect.left() + 8.0 + r;
+    // si no cabe a la izquierda, centrar
+    if x + total > rect.right() - 30.0 {
+        x = rect.center().x - total * 0.5 + r;
+    }
+    let y = rect.max.y - 13.0;
+    let cur = (pass % (n as u32)) as usize;
+    for i in 0..n {
+        let on = (mask >> i) & 1 == 1;
+        let is_cur = i == cur;
+        let col = if is_cur {
+            if on { accent } else { Color32::from_rgb(220, 160, 80) }
+        } else if on {
+            Color32::from_rgba_unmultiplied(230, 230, 230, 150)
+        } else {
+            Color32::from_rgba_unmultiplied(120, 120, 120, 70)
+        };
+        ui.painter().circle_filled(Pos2::new(x, y), if is_cur { r + 0.8 } else { r }, col);
+        if is_cur {
+            ui.painter().circle_stroke(Pos2::new(x, y), r + 1.8, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255,255,255,120)));
+        }
+        x += r * 2.0 + gap;
+    }
+}
+
 /// Payload para arrastrar un clip entre celdas del grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipDragPayload {
@@ -158,7 +189,7 @@ fn render_top_bar(ui: &mut Ui, t: &TransportSnapshot, a: &mut ClipGridActions) {
                 let c = 4_i32 - (t.beat_in_bar as i32 % 4);
                 ui.label(
                     RichText::new(format!("● REC {}", c))
-                        .color(theme::RED)
+                        .color(theme::RED())
                         .strong(),
                 );
             }
@@ -209,8 +240,8 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
             3u8,
         ),
     ] {
-        p.rect_filled(rect, 4.0, theme::TRACK_HEADER_BG);
-        p.rect_stroke(rect, 4.0, Stroke::new(1.0, theme::GRID_LINE));
+        p.rect_filled(rect, 4.0, theme::TRACK_HEADER_BG());
+        p.rect_stroke(rect, 4.0, Stroke::new(1.0, theme::GRID_LINE()));
         let mid = rect.center().y;
         let hover = resp.hover_pos();
         let top_hover = hover.map(|pos| pos.y < mid).unwrap_or(false);
@@ -220,9 +251,9 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
                 Rect::from_min_max(rect.min, Pos2::new(rect.max.x, mid)),
                 4.0,
                 Color32::from_rgba_unmultiplied(
-                    crate::theme::T.state_play.r(),
-                    crate::theme::T.state_play.g(),
-                    crate::theme::T.state_play.b(),
+                    crate::theme::theme().state_play.r(),
+                    crate::theme::theme().state_play.g(),
+                    crate::theme::theme().state_play.b(),
                     26,
                 ),
             );
@@ -232,9 +263,9 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
                 Rect::from_min_max(Pos2::new(rect.min.x, mid), rect.max),
                 4.0,
                 Color32::from_rgba_unmultiplied(
-                    crate::theme::T.state_rec.r(),
-                    crate::theme::T.state_rec.g(),
-                    crate::theme::T.state_rec.b(),
+                    crate::theme::theme().state_rec.r(),
+                    crate::theme::theme().state_rec.g(),
+                    crate::theme::theme().state_rec.b(),
                     26,
                 ),
             );
@@ -244,21 +275,21 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
                 Pos2::new(rect.left() + 4.0, mid),
                 Pos2::new(rect.right() - 4.0, mid),
             ],
-            Stroke::new(1.0, theme::GRID_LINE),
+            Stroke::new(1.0, theme::GRID_LINE()),
         );
         p.text(
             Pos2::new(rect.center().x, rect.top() + rect.height() * 0.25),
             Align2::CENTER_CENTER,
             top_lbl,
             FontId::proportional(13.0),
-            theme::TEXT_COLOR,
+            theme::TEXT_COLOR(),
         );
         p.text(
             Pos2::new(rect.center().x, rect.top() + rect.height() * 0.75),
             Align2::CENTER_CENTER,
             bot_lbl,
             FontId::proportional(13.0),
-            theme::TEXT_COLOR,
+            theme::TEXT_COLOR(),
         );
 
         let tip = if top_hover {
@@ -289,9 +320,9 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
 
 fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mut ClipGridActions) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    ui.painter().rect_filled(rect, 4.0, theme::SCENE_COL_BG);
+    ui.painter().rect_filled(rect, 4.0, theme::SCENE_COL_BG());
     ui.painter()
-        .rect_stroke(rect, 4.0, Stroke::new(1.0, theme::GRID_LINE));
+        .rect_stroke(rect, 4.0, Stroke::new(1.0, theme::GRID_LINE()));
 
     let label = if scene_name.trim().is_empty() {
         format!("Escena {}", si + 1)
@@ -303,7 +334,7 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
         Align2::LEFT_CENTER,
         label,
         crate::theme::semibold_font(theme::FONT_LARGE),
-        theme::TEXT_COLOR,
+        theme::TEXT_COLOR(),
     );
 
     let btn_rect = Rect::from_min_size(
@@ -311,15 +342,15 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
         Vec2::new(18.0, 18.0),
     );
     ui.painter()
-        .rect_filled(btn_rect, 3.0, crate::theme::T.surface_3);
+        .rect_filled(btn_rect, 3.0, crate::theme::theme().surface_3);
     ui.painter()
-        .rect_stroke(btn_rect, 3.0, Stroke::new(1.0, theme::GRID_LINE));
+        .rect_stroke(btn_rect, 3.0, Stroke::new(1.0, theme::GRID_LINE()));
     ui.painter().text(
         btn_rect.center(),
         Align2::CENTER_CENTER,
         "▶",
         FontId::proportional(11.0),
-        theme::TEXT_COLOR,
+        theme::TEXT_COLOR(),
     );
 
     if resp.clicked() {
@@ -335,9 +366,9 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
             rect,
             4.0,
             Color32::from_rgba_unmultiplied(
-                crate::theme::T.state_play.r(),
-                crate::theme::T.state_play.g(),
-                crate::theme::T.state_play.b(),
+                crate::theme::theme().state_play.r(),
+                crate::theme::theme().state_play.g(),
+                crate::theme::theme().state_play.b(),
                 18,
             ),
         );
@@ -384,7 +415,21 @@ fn track_header(
     let (outer, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let p = ui.painter();
 
-    p.rect_filled(outer, 2.0, theme::TRACK_HEADER_BG);
+    // Fondo de la cabecera de pista.
+    p.rect_filled(outer, 2.0, theme::TRACK_HEADER_BG());
+
+    // Color de pista solo en la zona superior (donde está el nombre, hasta antes
+    // del área de faders): tinta sutil para legibilidad sobre el fondo.
+    let name_h = h.min(22.0); // altura fija pero acotada al height total
+    if name_h > 0.0 {
+        p.rect_filled(
+            Rect::from_min_size(outer.min, Vec2::new(w, name_h)),
+            0.0,
+            t.color.gamma_multiply(0.25),
+        );
+    }
+
+    // Barra lateral de 5px con el color completo (siempre visible).
     p.rect_filled(
         Rect::from_min_size(outer.min, Vec2::new(5.0, h)),
         2.0,
@@ -396,9 +441,9 @@ fn track_header(
         Stroke::new(
             if is_selected { 1.5 } else { 1.0 },
             if is_selected {
-                crate::theme::T.accent_gold
+                crate::theme::theme().accent_gold
             } else {
-                theme::GRID_LINE
+                t.color.gamma_multiply(0.35)
             },
         ),
     );
@@ -408,19 +453,19 @@ fn track_header(
         Align2::LEFT_TOP,
         &t.name,
         crate::theme::semibold_font(theme::FONT_LARGE),
-        theme::TEXT_COLOR,
+        theme::TEXT_COLOR(),
     );
 
     let m = Rect::from_min_size(
         Pos2::new(outer.left() + 10.0, outer.bottom() - 8.0),
         Vec2::new(w - 16.0, 4.0),
     );
-    p.rect_filled(m, 1.0, theme::METER_BG);
+    p.rect_filled(m, 1.0, theme::METER_BG());
     let meter = t.meter_level.clamp(0.0, 1.0);
     let meter_col = if meter > 0.85 {
-        crate::theme::T.meter_high
+        crate::theme::theme().meter_high
     } else {
-        theme::METER_FILL
+        theme::METER_FILL()
     };
     p.rect_filled(
         Rect::from_min_size(m.min, Vec2::new(m.width() * meter, 4.0)),
@@ -439,22 +484,22 @@ fn track_header(
     let stop = solo.translate(Vec2::new(bw + 3.0, 0.0));
 
     for (r, label, active, col) in [
-        (arm, "●", t.armed, crate::theme::T.state_rec),
-        (mute, "M", t.muted, crate::theme::T.state_trigger),
-        (solo, "S", t.soloed, crate::theme::T.state_stop),
+        (arm, "●", t.armed, crate::theme::theme().state_rec),
+        (mute, "M", t.muted, crate::theme::theme().state_trigger),
+        (solo, "S", t.soloed, crate::theme::theme().state_stop),
     ] {
         let fill = if active {
             col
         } else {
-            crate::theme::T.surface_3
+            crate::theme::theme().surface_3
         };
         let txt = if active && label == "M" {
-            crate::theme::T.surface_0
+            crate::theme::theme().surface_0
         } else {
-            theme::TEXT_COLOR
+            theme::TEXT_COLOR()
         };
         p.rect_filled(r, 3.0, fill);
-        p.rect_stroke(r, 3.0, Stroke::new(1.0, theme::GRID_LINE));
+        p.rect_stroke(r, 3.0, Stroke::new(1.0, theme::GRID_LINE()));
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
@@ -463,14 +508,14 @@ fn track_header(
             txt,
         );
     }
-    p.rect_filled(stop, 3.0, crate::theme::T.surface_3);
-    p.rect_stroke(stop, 3.0, Stroke::new(1.0, theme::GRID_LINE));
+    p.rect_filled(stop, 3.0, crate::theme::theme().surface_3);
+    p.rect_stroke(stop, 3.0, Stroke::new(1.0, theme::GRID_LINE()));
     p.text(
         stop.center(),
         Align2::CENTER_CENTER,
         "■",
         FontId::proportional(10.0),
-        theme::TEXT_COLOR,
+        theme::TEXT_COLOR(),
     );
 
     if resp.hovered() {
@@ -521,27 +566,27 @@ fn groove_track_header(
 ) {
     let (outer, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let p = ui.painter();
-    let accent = crate::theme::T.state_trigger;
-    p.rect_filled(outer, 2.0, theme::TRACK_HEADER_BG);
+    let accent = crate::theme::theme().state_trigger;
+    p.rect_filled(outer, 2.0, theme::TRACK_HEADER_BG());
     p.rect_filled(
         Rect::from_min_size(outer.min, Vec2::new(5.0, h)),
         2.0,
         accent,
     );
-    p.rect_stroke(outer.shrink(0.5), 2.0, Stroke::new(1.0, theme::GRID_LINE));
+    p.rect_stroke(outer.shrink(0.5), 2.0, Stroke::new(1.0, theme::GRID_LINE()));
     p.text(
         Pos2::new(outer.left() + 10.0, outer.top() + 10.0),
         Align2::LEFT_TOP,
         name,
         FontId::proportional(theme::FONT_MEDIUM),
-        theme::TEXT_COLOR,
+        theme::TEXT_COLOR(),
     );
     p.text(
         Pos2::new(outer.left() + 10.0, outer.top() + 30.0),
         Align2::LEFT_TOP,
         "Groove Machine",
         FontId::proportional(theme::FONT_SMALL),
-        theme::BADGE_TEXT,
+        theme::BADGE_TEXT(),
     );
 
     if resp.hovered() {
@@ -549,7 +594,7 @@ fn groove_track_header(
         ui.painter().rect_stroke(
             outer.shrink(0.5),
             2.0,
-            Stroke::new(1.2, crate::theme::T.accent_gold),
+            Stroke::new(1.2, crate::theme::theme().accent_gold),
         );
     }
     // ARM button, same recording logic as normal tracks; no layout redesign.
@@ -561,18 +606,18 @@ fn groove_track_header(
         arm,
         3.0,
         if armed {
-            crate::theme::T.state_rec
+            crate::theme::theme().state_rec
         } else {
-            crate::theme::T.surface_3
+            crate::theme::theme().surface_3
         },
     );
-    p.rect_stroke(arm, 3.0, Stroke::new(1.0, theme::GRID_LINE));
+    p.rect_stroke(arm, 3.0, Stroke::new(1.0, theme::GRID_LINE()));
     p.text(
         arm.center(),
         Align2::CENTER_CENTER,
         "●",
         FontId::proportional(10.0),
-        theme::TEXT_COLOR,
+        theme::TEXT_COLOR(),
     );
     if resp.clicked() {
         a.select_groove = true;
@@ -593,7 +638,7 @@ fn groove_cell(
     h: f32,
     a: &mut ClipGridActions,
 ) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
     let state = c.map(|x| x.state).unwrap_or(ClipStateView::Empty);
     // Groove slots keep their amber identity but follow the same Clip Launch
     // states: el clip grabado se ve sonando/grabando igual que en una pista normal.
@@ -602,9 +647,9 @@ fn groove_cell(
         ClipStateView::Triggered | ClipStateView::RecQueued => Color32::from_rgb(92, 68, 32),
         ClipStateView::Recording | ClipStateView::Overdubbing => Color32::from_rgb(102, 44, 38),
         _ if c.is_some() => Color32::from_rgb(58, 46, 28),
-        _ => crate::theme::T.surface_0,
+        _ => crate::theme::theme().surface_0,
     };
-    ui.painter().rect_filled(rect, 4.0, theme::CLIP_BORDER);
+    ui.painter().rect_filled(rect, 4.0, theme::CLIP_BORDER());
     ui.painter().rect_filled(rect.shrink(1.0), 4.0, bg);
     let label = c.map(|x| x.name.as_str()).unwrap_or("—");
     ui.painter().text(
@@ -612,7 +657,7 @@ fn groove_cell(
         Align2::LEFT_TOP,
         label,
         FontId::proportional(theme::FONT_SMALL),
-        theme::TEXT_COLOR,
+        theme::TEXT_COLOR(),
     );
     if let Some(x) = c {
         // Icono 4x4 pads
@@ -638,7 +683,7 @@ fn groove_cell(
                 let col = if on {
                     x.color.gamma_multiply(0.85)
                 } else {
-                    crate::theme::T.border
+                    crate::theme::theme().border
                 };
                 ui.painter().rect_filled(cell, 2.0, col);
             }
@@ -650,21 +695,62 @@ fn groove_cell(
             Align2::RIGHT_BOTTOM,
             format!("{bars}c"),
             FontId::proportional(8.0),
-            theme::BADGE_TEXT,
+            theme::BADGE_TEXT(),
         );
+        if x.loop_steps_len > 1 {
+            paint_loop_step_dots(ui, rect, x.loop_steps_len, x.loop_steps_mask, x.current_loop_pass, theme::PROGRESS_FILL());
+        }
     }
     if resp.hovered() {
         ui.painter().rect_filled(
             rect.shrink(0.5),
             4.0,
             Color32::from_rgba_unmultiplied(
-                crate::theme::T.state_trigger.r(),
-                crate::theme::T.state_trigger.g(),
-                crate::theme::T.state_trigger.b(),
+                crate::theme::theme().state_trigger.r(),
+                crate::theme::theme().state_trigger.g(),
+                crate::theme::theme().state_trigger.b(),
                 28,
             ),
         );
     }
+    // Arrastre interno de clips Groove (drag source)
+    let has_clip = c.is_some();
+    if has_clip && resp.drag_started_by(egui::PointerButton::Primary) {
+        egui::DragAndDrop::set_payload(
+            ui.ctx(),
+            ClipDragPayload {
+                track: track_idx,
+                scene: si,
+            },
+        );
+    }
+    let dragging_clip = egui::DragAndDrop::has_payload_of_type::<ClipDragPayload>(ui.ctx());
+    // Drop target: solo ranura vacía de pista Groove (G)
+    if dragging_clip && c.is_none() {
+        let can_drop = ui.rect_contains_pointer(rect);
+        if can_drop {
+            let copy_mode = ui.input(|i| i.modifiers.alt);
+            let stroke_col = if copy_mode { theme::PROGRESS_FILL() } else { theme::TEXT_COLOR() };
+            ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, stroke_col));
+            if copy_mode {
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Copiar",
+                    FontId::proportional(theme::FONT_SMALL),
+                    stroke_col,
+                );
+            }
+            if ui.input(|i| i.pointer.any_released()) {
+                if let Some(src) = egui::DragAndDrop::take_payload::<ClipDragPayload>(ui.ctx()) {
+                    if src.track != track_idx || src.scene != si {
+                        a.move_clip = Some((src.track, src.scene, track_idx, si, copy_mode));
+                    }
+                }
+            }
+        }
+    }
+
     // Groove slots: doble clic abre editor groove (piano roll groove)
     let double_clicked = resp.double_clicked() && !resp.dragged();
     if double_clicked {
@@ -674,7 +760,7 @@ fn groove_cell(
             a.select_clip = Some((track_idx, si));
             a.create_and_record_clip = Some((track_idx, si));
         }
-    } else if resp.clicked() {
+    } else if resp.clicked() && !resp.dragged() {
         a.select_clip = Some((track_idx, si));
         if c.is_none() {
             // Same armed `Groove` + empty slot logic as normal tracks; `view` starts `Record`.
@@ -684,12 +770,46 @@ fn groove_cell(
         }
     }
     resp.context_menu(|ui| {
-        if c.is_some() && ui.button("Editor Groove").clicked() {
+        let has_clip = c.is_some();
+        if has_clip && ui.button("Editor Groove").clicked() {
             a.open_groove_editor = Some((track_idx, si));
             ui.close_menu();
         }
-        if c.is_none() && ui.button("+ Crear clip").clicked() {
+        if !has_clip && ui.button("+ Crear clip").clicked() {
             a.create_and_record_clip = Some((track_idx, si));
+            ui.close_menu();
+        }
+        ui.separator();
+        if has_clip && ui.button("Copiar").clicked() {
+            a.copy_clip = Some((track_idx, si));
+            ui.close_menu();
+        }
+        if has_clip && ui.button("Cortar").clicked() {
+            a.cut_clip = Some((track_idx, si));
+            ui.close_menu();
+        }
+        let can_paste = ui.ctx().data(|d| {
+            d.get_temp::<bool>(egui::Id::new("clip_clipboard_has"))
+                .unwrap_or(false)
+        });
+        if ui
+            .add_enabled(can_paste, egui::Button::new("Pegar"))
+            .clicked()
+        {
+            a.paste_clip = Some((track_idx, si));
+            ui.close_menu();
+        }
+        if has_clip && ui.button("Duplicar").clicked() {
+            a.duplicate_clip = Some((track_idx, si));
+            ui.close_menu();
+        }
+        if has_clip && ui.button("🗑 Borrar clip").clicked() {
+            a.delete_clip = Some((track_idx, si));
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("◎ Seleccionar").clicked() {
+            a.select_clip = Some((track_idx, si));
             ui.close_menu();
         }
     });
@@ -728,11 +848,11 @@ fn clip_cell(
         )
     } else {
         let base = match st {
-            ClipStateView::Empty => theme::CLIP_BG_STOPPED,
-            ClipStateView::Playing => theme::CLIP_BG_PLAYING,
-            ClipStateView::Triggered | ClipStateView::RecQueued => theme::CLIP_BG_TRIGGERED,
-            ClipStateView::Recording | ClipStateView::Overdubbing => theme::CLIP_BG_RECORDING,
-            ClipStateView::Stopping => theme::CLIP_BG_STOPPED,
+            ClipStateView::Empty => theme::CLIP_BG_STOPPED(),
+            ClipStateView::Playing => theme::CLIP_BG_PLAYING(),
+            ClipStateView::Triggered | ClipStateView::RecQueued => theme::CLIP_BG_TRIGGERED(),
+            ClipStateView::Recording | ClipStateView::Overdubbing => theme::CLIP_BG_RECORDING(),
+            ClipStateView::Stopping => theme::CLIP_BG_STOPPED(),
         };
         // Mezcla el color de pista en el fondo del clip para identidad visual.
         Color32::from_rgb(
@@ -756,7 +876,7 @@ fn clip_cell(
         )
     };
     let border = if is_selected_track {
-        crate::theme::T.accent_gold
+        crate::theme::theme().accent_gold
     } else {
         track_tint.gamma_multiply(0.45)
     };
@@ -775,11 +895,11 @@ fn clip_cell(
     }
 
     let btn = Rect::from_min_size(rect.min + Vec2::new(4.0, 4.0), Vec2::new(18.0, 18.0));
-    const YELLOW: Color32 = crate::theme::T.state_trigger;
+    let YELLOW: Color32 = crate::theme::theme().state_trigger;
     const YELLOW_DIM: Color32 = Color32::from_rgb(110, 90, 30);
-    const GREEN: Color32 = crate::theme::T.state_play;
-    const REC_RED: Color32 = crate::theme::T.state_rec;
-    const IDLE: Color32 = crate::theme::T.text_secondary;
+    let GREEN: Color32 = crate::theme::theme().state_play;
+    let REC_RED: Color32 = crate::theme::theme().state_rec;
+    let IDLE: Color32 = crate::theme::theme().text_secondary;
     let time = ui.input(|i| i.time) as f32;
     let blink_on = (time * 5.0).sin() > 0.0;
     let blinking = has_clip && matches!(st, ClipStateView::Triggered | ClipStateView::RecQueued);
@@ -792,7 +912,7 @@ fn clip_cell(
         match st {
             ClipStateView::Empty => ("■", IDLE),
             ClipStateView::Playing => ("▶", GREEN),
-            ClipStateView::Stopping => ("■", crate::theme::T.state_stop),
+            ClipStateView::Stopping => ("■", crate::theme::theme().state_stop),
             ClipStateView::Recording | ClipStateView::Overdubbing => ("●", REC_RED),
             ClipStateView::RecQueued => ("●", if blink_on { YELLOW } else { YELLOW_DIM }),
             ClipStateView::Triggered => ("▶", if blink_on { YELLOW } else { YELLOW_DIM }),
@@ -805,9 +925,9 @@ fn clip_cell(
 
     // Botón de estado: indicador + control de transporte/grabación.
     ui.painter()
-        .rect_filled(btn, 3.0, paint(crate::theme::T.panel_raised));
+        .rect_filled(btn, 3.0, paint(crate::theme::theme().panel_raised));
     ui.painter()
-        .rect_stroke(btn, 3.0, Stroke::new(1.0, paint(theme::GRID_LINE)));
+        .rect_stroke(btn, 3.0, Stroke::new(1.0, paint(theme::GRID_LINE())));
     ui.painter().text(
         btn.center(),
         Align2::CENTER_CENTER,
@@ -818,9 +938,9 @@ fn clip_cell(
 
     if let Some(x) = c {
         let name_col = if x.muted {
-            theme::TEXT_COLOR.gamma_multiply(0.55)
+            theme::TEXT_COLOR().gamma_multiply(0.55)
         } else {
-            theme::TEXT_COLOR
+            theme::TEXT_COLOR()
         };
         ui.painter().text(
             rect.min + Vec2::new(26.0, 5.0),
@@ -836,7 +956,7 @@ fn clip_cell(
                 Align2::CENTER_TOP,
                 x.kind_label,
                 FontId::proportional(9.0),
-                paint(theme::BADGE_TEXT),
+                paint(theme::BADGE_TEXT()),
             );
         }
         if x.muted {
@@ -845,7 +965,7 @@ fn clip_cell(
                 Align2::RIGHT_TOP,
                 "M",
                 FontId::monospace(9.0),
-                paint(crate::theme::T.state_stop),
+                paint(crate::theme::theme().state_stop),
             );
         }
 
@@ -873,7 +993,7 @@ fn clip_cell(
                     let col = if on {
                         x.color.gamma_multiply(0.85)
                     } else {
-                        crate::theme::T.border
+                        crate::theme::theme().border
                     };
                     ui.painter().rect_filled(cell, 2.0, paint(col));
                 }
@@ -901,22 +1021,26 @@ fn clip_cell(
             Pos2::new(rect.left() + 4.0, rect.bottom() - 10.0),
             Vec2::new(rect.width() - 8.0, 4.0),
         );
-        ui.painter().rect_filled(pr, 2.0, paint(theme::GRID_LINE));
+        ui.painter().rect_filled(pr, 2.0, paint(theme::GRID_LINE()));
         ui.painter().rect_filled(
             Rect::from_min_size(
                 pr.min,
                 Vec2::new(pr.width() * x.progress.clamp(0.0, 1.0), 4.0),
             ),
             2.0,
-            paint(theme::PROGRESS_FILL),
+            paint(theme::PROGRESS_FILL()),
         );
+
+        if x.loop_steps_len > 1 {
+            paint_loop_step_dots(ui, rect, x.loop_steps_len, x.loop_steps_mask, x.current_loop_pass, theme::PROGRESS_FILL());
+        }
 
         ui.painter().text(
             rect.right_top() + Vec2::new(-4.0, 4.0),
             Align2::RIGHT_TOP,
             format!("{}b Q{}", x.loop_bars, x.quantize_bars),
             FontId::monospace(9.0),
-            paint(theme::BADGE_TEXT),
+            paint(theme::BADGE_TEXT()),
         );
 
         if let Some(icon) = x.follow_icon {
@@ -925,7 +1049,7 @@ fn clip_cell(
                 Align2::RIGHT_BOTTOM,
                 icon,
                 FontId::monospace(10.0),
-                paint(theme::BADGE_TEXT),
+                paint(theme::BADGE_TEXT()),
             );
         }
     } else if t.armed {
@@ -934,7 +1058,7 @@ fn clip_cell(
             Align2::LEFT_CENTER,
             "●",
             FontId::proportional(theme::FONT_SMALL),
-            paint(theme::RED),
+            paint(theme::RED()),
         );
     }
 
@@ -951,9 +1075,9 @@ fn clip_cell(
             rect.shrink(0.5),
             4.0,
             Color32::from_rgba_unmultiplied(
-                crate::theme::T.state_play.r(),
-                crate::theme::T.state_play.g(),
-                crate::theme::T.state_play.b(),
+                crate::theme::theme().state_play.r(),
+                crate::theme::theme().state_play.g(),
+                crate::theme::theme().state_play.b(),
                 14,
             ),
         );
@@ -965,9 +1089,9 @@ fn clip_cell(
         if can_drop {
             let copy_mode = ui.input(|i| i.modifiers.alt);
             let stroke_col = if copy_mode {
-                theme::PROGRESS_FILL
+                theme::PROGRESS_FILL()
             } else {
-                theme::TEXT_COLOR
+                theme::TEXT_COLOR()
             };
             ui.painter()
                 .rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, stroke_col));
@@ -1087,7 +1211,7 @@ fn clip_cell(
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             4.0,
-            Stroke::new(2.0, theme::PROGRESS_FILL),
+            Stroke::new(2.0, theme::PROGRESS_FILL()),
         );
         if ui.input(|i| i.pointer.any_released()) {
             if let Some(payload) =
@@ -1114,7 +1238,7 @@ fn draw_mini_waveform(painter: &egui::Painter, rect: Rect, peaks: &[f32]) {
     let n = peaks.len();
     let mid = rect.center().y;
     let half = rect.height() * 0.5;
-    let stroke = Stroke::new(1.0, theme::PROGRESS_FILL);
+    let stroke = Stroke::new(1.0, theme::PROGRESS_FILL());
     for (i, p) in peaks.iter().enumerate() {
         let x = rect.left() + (i as f32 / (n - 1).max(1) as f32) * rect.width();
         let amp = p.abs().clamp(0.0, 1.0) * half;
@@ -1130,7 +1254,7 @@ mod tests {
         let tracks = (0..3)
             .map(|i| TrackSnapshot {
                 name: format!("Pista {}", i + 1),
-                color: crate::theme::T.state_play,
+                color: crate::theme::theme().state_play,
                 armed: false,
                 muted: false,
                 soloed: false,

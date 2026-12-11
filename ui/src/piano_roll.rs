@@ -17,7 +17,7 @@
 //! sin código copiado. Lemon Studio hoy es GPL-3.0, no MIT.
 //! El cálculo de posición de teclas negras sigue el estándar de piano físico.
 
-use crate::theme::T;
+use crate::theme::theme;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Rect, Rounding, Sense, Stroke};
 use lanzadera_core::groove::{
     GrooveCell, GrooveNote, GroovePatternBank, PatternSequenceClip, GROOVE_MAX_BARS,
@@ -25,6 +25,7 @@ use lanzadera_core::groove::{
 };
 use lanzadera_core::track::is_groove_track;
 use lanzadera_core::{control::ControlCmd, MidiNote, TICKS_PER_BAR};
+use crate::roll_ui::{self, Scale};
 use lanzadera_engine::shared::SessionShared;
 
 const QUANTS: [(u32, &str); 8] = [
@@ -43,6 +44,12 @@ const KEY_NAMES: [&str; 12] = [
 const KEY_W: f32 = 48.0;
 const VISIBLE_ROWS: u8 = 24;
 const LABEL_ZOOM_THRESHOLD: f32 = 0.18;
+
+/// Mezcla `base` con `with` en la proporción `t` (0 = base, 1 = with).
+fn tint(base: Color32, with: Color32, t: f32) -> Color32 {
+    let l = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(l(base.r(), with.r()), l(base.g(), with.g()), l(base.b(), with.b()))
+}
 
 fn is_black(k: u8) -> bool {
     matches!(k % 12, 1 | 3 | 6 | 8 | 10)
@@ -128,6 +135,22 @@ enum PianoToolbarAction {
     Duplicate,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum NoteTarget {
+    Slot(usize, usize),
+    Source(u64),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum NoteOp {
+    Copy,
+    Cut,
+    Paste,
+    Duplicate,
+    Delete,
+    SelectAll,
+}
+
 pub struct PianoRoll {
     pub open: bool,
     pub target: Option<(usize, usize)>,
@@ -161,6 +184,25 @@ pub struct PianoRoll {
     time_drag: Option<(f32, f32)>,
     time_selection: Option<(u32, u32)>,
     groove_drag: Option<(u64, usize, usize, i32, bool)>, // (pattern_id, pad, step, start_vel, was_on)
+    /// Ayuda del control bajo el ratón en este frame: (texto, valor).
+    hint: Option<(String, Option<String>)>,
+    /// Copia de la ayuda del frame anterior.
+    hint_last: Option<(String, Option<String>)>,
+    /// false = el Arranger muestra la ayuda en su propia columna de información.
+    pub show_info_strip: bool,
+    pub scale_root: u8,
+    pub scale: crate::roll_ui::Scale,
+    pub quick_vel: u8,
+    hum_seed: u32,
+    /// Área (teclado + rejilla) del frame anterior.
+    last_rect: Option<Rect>,
+    last_source: Option<u64>,
+    /// Rect de la ventana/área del roll (para activación por hover).
+    pub rect: egui::Rect,
+    /// Hot = hover+interacción activa (set por show()).
+    pub hot: bool,
+    /// El clip actual mostrado es de secuencia groove.
+    pub groove_clip: bool,
 }
 
 impl Default for PianoRoll {
@@ -198,6 +240,18 @@ impl Default for PianoRoll {
             time_drag: None,
             time_selection: None,
             groove_drag: None,
+            hint: None,
+            hint_last: None,
+            show_info_strip: true,
+            scale_root: 0,
+            scale: crate::roll_ui::Scale::Off,
+            quick_vel: 100,
+            hum_seed: 0x9E37_79B9,
+            last_rect: None,
+            last_source: None,
+            rect: egui::Rect::NOTHING,
+            hot: false,
+            groove_clip: false,
         }
     }
 }
@@ -220,6 +274,244 @@ impl PianoRoll {
     }
     pub fn select_note(&mut self, idx: usize) {
         self.sel = vec![idx];
+    }
+
+    /// Ayuda (texto, valor) del control bajo el ratón, para el inspector del Arranger.
+    pub fn take_hover_hint(&mut self) -> Option<(String, Option<String>)> {
+        self.hint.take()
+    }
+
+    /// Resumen para la ficha del inspector: (herramienta, cuadrícula, escala).
+    pub fn status_labels(&self) -> (&'static str, &'static str, String) {
+        let tool = match self.mode {
+            RollMode::Draw => "Dibujar",
+            RollMode::Select => "Seleccionar",
+            RollMode::Cut => "Borrar",
+            RollMode::Knife => "Dividir",
+        };
+        let grid = QUANTS
+            .iter()
+            .find(|(q, _)| *q == self.quant)
+            .map(|(_, n)| *n)
+            .unwrap_or("1/16");
+        let scale = if self.scale == Scale::Off {
+            "sin escala".to_string()
+        } else {
+            format!(
+                "{} {}",
+                roll_ui::ROOT_NAMES[(self.scale_root % 12) as usize],
+                self.scale.name()
+            )
+        };
+        (tool, grid, scale)
+    }
+
+    /// Cantidad de notas seleccionadas (para la ficha del inspector).
+    pub fn selected_count(&self) -> usize {
+        self.sel.len()
+    }
+
+    /// Atajos de teclado del piano roll (los comparten la ventana y el roll embebido).
+    /// `gate` = false → no hace nada (p. ej. el puntero no está sobre el roll embebido).
+    /// Devuelve true si cambió alguna nota.
+    fn handle_input(
+        &mut self,
+        ctx: &egui::Context,
+        notes: &mut Vec<MidiNote>,
+        loop_ticks: u32,
+        gate: bool,
+    ) -> bool {
+        if !gate || ctx.wants_keyboard_input() {
+            return false;
+        }
+        use egui::{KeyboardShortcut as Ks, Modifiers as M};
+        let has_sel = !self.sel.is_empty();
+        let q = self.quant.max(1) as i32;
+        let (copy, cut, paste, dup, del, all, tool, dt, ds) = ctx.input_mut(|i| {
+            let plain = !i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift;
+            let tool = if !plain {
+                None
+            } else if i.key_pressed(Key::D) {
+                Some(RollMode::Draw)
+            } else if i.key_pressed(Key::S) {
+                Some(RollMode::Select)
+            } else if i.key_pressed(Key::C) {
+                Some(RollMode::Cut)
+            } else if i.key_pressed(Key::K) {
+                Some(RollMode::Knife)
+            } else {
+                None
+            };
+            let mut copy = i.consume_shortcut(&Ks::new(M::COMMAND, Key::C));
+            let mut cut = i.consume_shortcut(&Ks::new(M::COMMAND, Key::X));
+            let mut paste = i.consume_shortcut(&Ks::new(M::COMMAND, Key::V));
+            let dup = i.consume_shortcut(&Ks::new(M::COMMAND, Key::D));
+            let all = i.consume_shortcut(&Ks::new(M::COMMAND, Key::A));
+            for ev in &i.events {
+                match ev {
+                    egui::Event::Copy => copy = true,
+                    egui::Event::Cut => cut = true,
+                    egui::Event::Paste(_) => paste = true,
+                    _ => {}
+                }
+            }
+            let del = i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace);
+            // Flechas: mover la selección (paso de cuadrícula, 1 tick con Alt, semitono, octava).
+            let (mut dt, mut ds) = (0i32, 0i32);
+            if has_sel {
+                // egui compara «lógicamente»: un patrón sin Alt/Mayús también casa con
+                // la tecla pulsada con Alt/Mayús, así que se consume primero lo más específico.
+                if i.consume_key(M::ALT, Key::ArrowLeft) {
+                    dt -= 1;
+                } else if i.consume_key(M::NONE, Key::ArrowLeft) {
+                    dt -= q;
+                }
+                if i.consume_key(M::ALT, Key::ArrowRight) {
+                    dt += 1;
+                } else if i.consume_key(M::NONE, Key::ArrowRight) {
+                    dt += q;
+                }
+                if i.consume_key(M::SHIFT, Key::ArrowUp) {
+                    ds += 12;
+                } else if i.consume_key(M::NONE, Key::ArrowUp) {
+                    ds += 1;
+                }
+                if i.consume_key(M::SHIFT, Key::ArrowDown) {
+                    ds -= 12;
+                } else if i.consume_key(M::NONE, Key::ArrowDown) {
+                    ds -= 1;
+                }
+            }
+            (copy, cut, paste, dup, del, all, tool, dt, ds)
+        });
+        let mut changed = false;
+        if let Some(m) = tool {
+            self.mode = m;
+        }
+        if all {
+            self.sel = (0..notes.len()).collect();
+        }
+        if copy {
+            self.copy_notes(&notes[..]);
+        }
+        if cut {
+            changed |= self.cut_notes(notes);
+        }
+        if paste {
+            changed |= self.paste_notes(notes, loop_ticks);
+        }
+        if dup {
+            changed |= self.duplicate_notes(notes, loop_ticks);
+        }
+        if del && !self.sel.is_empty() {
+            let mut idx = self.sel.clone();
+            idx.sort_unstable();
+            idx.reverse();
+            for i in idx {
+                if i < notes.len() {
+                    notes.remove(i);
+                }
+            }
+            self.sel.clear();
+            changed = true;
+        }
+        if dt != 0 || ds != 0 {
+            let sel = self.sel.clone();
+            changed |= roll_ui::nudge(notes, &sel, dt, ds, loop_ticks);
+        }
+        changed
+    }
+
+    /// Rueda del ratón SOLO cuando el puntero está sobre el roll (antes se leía de toda la
+    /// ventana y movía el roll aunque el ratón estuviera en otro panel).
+    ///   rueda = subir/bajar · Ctrl = zoom horizontal · Alt = zoom vertical · Mayús = desplazar.
+    fn handle_wheel(&mut self, ui: &mut egui::Ui) {
+        let Some(r) = self.last_rect else { return };
+        if !ui.rect_contains_pointer(r) {
+            return;
+        }
+        let (raw, mods) = ui.input(|i| (i.raw_scroll_delta, i.modifiers));
+        if raw == egui::Vec2::ZERO {
+            return;
+        }
+        // consumir: ni el ScrollArea del Arranger ni el resto lo vuelven a usar
+        ui.input_mut(|i| {
+            i.smooth_scroll_delta = egui::Vec2::ZERO;
+            i.raw_scroll_delta = egui::Vec2::ZERO;
+        });
+        let dy = if raw.y != 0.0 { raw.y } else { raw.x };
+        let up = dy > 0.0;
+        if mods.command || mods.ctrl {
+            let f = if up { 1.12 } else { 1.0 / 1.12 };
+            self.px_per_tick = (self.px_per_tick * f).clamp(0.03, 0.9);
+        } else if mods.alt {
+            let f = if up { 1.1 } else { 1.0 / 1.1 };
+            self.row_h = (self.row_h * f).clamp(9.0, 28.0);
+        } else if mods.shift {
+            self.h_scroll_offset = (self.h_scroll_offset - dy).max(0.0);
+        } else {
+            let delta = if up { 2i32 } else { -2i32 };
+            let max_k = 127i32 - self.n_rows as i32 + 1;
+            self.scroll_key = (self.scroll_key as i32 + delta).clamp(0, max_k.max(0)) as u8;
+        }
+    }
+
+    /// Ayuda según la región de la rejilla bajo el ratón (herramienta activa, nota, borde).
+    fn publish_grid_hint(&mut self, resp: &egui::Response, rect: Rect, notes: &[MidiNote]) {
+        let Some(pos) = resp.hover_pos() else { return };
+        let tk = ((pos.x - rect.left()) / self.px_per_tick).max(0.0) as u32;
+        let key = self.key_at_full(rect, pos.y);
+        let over = notes.iter().any(|n| {
+            n.note == key && tk >= n.tick_start && tk < n.tick_start.saturating_add(n.tick_dur)
+        });
+        let edge = notes
+            .iter()
+            .any(|n| self.note_resize_edge(rect, pos, n).is_some());
+        let (title, text) = match self.mode {
+            _ if edge => ("Borde de nota", "arrastra para cambiar su duración"),
+            RollMode::Draw if over => (
+                "Nota",
+                "arrastra para moverla (↑↓ cambia el tono); clic derecho la silencia",
+            ),
+            RollMode::Draw => (
+                "Dibujar",
+                "clic crea una nota con la duración de la cuadrícula; Alt = sin cuadrícula",
+            ),
+            RollMode::Select => (
+                "Seleccionar",
+                "arrastra un rectángulo para elegir notas; Mayús suma; arrastra las notas para moverlas",
+            ),
+            RollMode::Cut => ("Borrar", "clic sobre una nota la elimina"),
+            RollMode::Knife => (
+                "Dividir",
+                "clic parte las notas en ese punto (ajustado a la cuadrícula)",
+            ),
+        };
+        self.hint = Some((
+            format!("{title}: {text}"),
+            Some(format!("{} · {}", key_name(key), roll_ui::bar_beat_str(tk))),
+        ));
+    }
+
+    /// Franja de color en el borde del teclado para las teclas que pertenecen a la escala.
+    fn paint_scale_marks(&self, ui: &egui::Ui, rect: Rect) {
+        if self.scale == Scale::Off {
+            return;
+        }
+        let p = ui.painter_at(rect);
+        for key in self.scroll_key as i32..=self.top_key() {
+            let key = key as u8;
+            if !self.scale.contains(self.scale_root, key) {
+                continue;
+            }
+            let y = self.row_y_full(rect, key);
+            let w = if key % 12 == self.scale_root % 12 { 5.0 } else { 3.0 };
+            p.rect_filled(
+                Rect::from_min_size(pos2(rect.right() - w, y + 1.0), vec2(w, self.row_h - 2.0)),
+                0.0,
+                theme().accent,
+            );
+        }
     }
 
     pub fn show(&mut self, ctx: &egui::Context, shared: &SessionShared) {
@@ -252,127 +544,29 @@ impl PianoRoll {
             .get(t)
             .map(is_groove_track)
             .unwrap_or(false);
-        if is_groove && clip.groove_sequence.is_some() {
+        self.groove_clip = is_groove && clip.groove_sequence.is_some();
+        if self.groove_clip {
             self.show_groove(ctx, shared, &clip, t, s);
             return;
         }
+        self.groove_clip = false;
 
         let mut notes = clip.midi_notes.clone();
         let loop_ticks = clip.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32;
         let mut changed = false;
         let mut close = false;
 
-        let wants_text = ctx.wants_keyboard_input();
-        let (copy_ev, cut_ev, paste_ev, dup_ev, del_ev, undo_k, redo_k) = ctx.input_mut(|i| {
-            let cmd = i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt;
-            if !wants_text {
-                if !cmd && i.key_pressed(Key::D) {
-                    self.mode = RollMode::Draw;
-                }
-                if !cmd && i.key_pressed(Key::S) {
-                    self.mode = RollMode::Select;
-                }
-                if !cmd && i.key_pressed(Key::C) {
-                    self.mode = RollMode::Cut;
-                }
-                if !cmd && i.key_pressed(Key::K) {
-                    self.mode = RollMode::Knife;
-                }
-                if i.key_pressed(Key::A) && i.modifiers.command {
-                    self.sel = (0..notes.len()).collect();
-                }
-            }
+        // Scroll/zoom (los atajos van por el dispatch unificado en view/keymap.rs).
+        ctx.input_mut(|i| {
             if i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0 {
-                let factor = if i.raw_scroll_delta.y > 0.0 {
-                    1.12
-                } else {
-                    1.0 / 1.12
-                };
+                let factor = if i.raw_scroll_delta.y > 0.0 { 1.12 } else { 1.0 / 1.12 };
                 self.px_per_tick = (self.px_per_tick * factor).clamp(0.03, 0.9);
             } else if !i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0 {
-                let delta = if i.raw_scroll_delta.y > 0.0 {
-                    2i32
-                } else {
-                    -2i32
-                };
+                let delta = if i.raw_scroll_delta.y > 0.0 { 2i32 } else { -2i32 };
                 let max_k = 127i32 - self.n_rows as i32 + 1;
                 self.scroll_key = (self.scroll_key as i32 + delta).clamp(0, max_k.max(0)) as u8;
             }
-            let shortcuts = !wants_text;
-            let mut copy = shortcuts
-                && (i.consume_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND,
-                    Key::C,
-                )) || (cmd && i.key_pressed(Key::C)));
-            let mut cut = shortcuts
-                && (i.consume_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND,
-                    Key::X,
-                )) || (cmd && i.key_pressed(Key::X)));
-            let mut paste = shortcuts
-                && (i.consume_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND,
-                    Key::V,
-                )) || (cmd && i.key_pressed(Key::V)));
-            let dup = shortcuts
-                && (i.consume_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND,
-                    Key::D,
-                )) || (cmd && i.key_pressed(Key::D)));
-            let del = shortcuts && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace));
-            let undo_k = shortcuts
-                && (i.consume_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND,
-                    Key::Z,
-                )) || (cmd && i.key_pressed(Key::Z)));
-            let redo_k = shortcuts
-                && (i.consume_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND,
-                    Key::Y,
-                )) || i.consume_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    Key::Z,
-                )));
-            if shortcuts {
-                for ev in &i.events {
-                    match ev {
-                        egui::Event::Copy => copy = true,
-                        egui::Event::Cut => cut = true,
-                        egui::Event::Paste(_) => paste = true,
-                        _ => {}
-                    }
-                }
-            }
-            (copy, cut, paste, dup, del, undo_k, redo_k)
         });
-
-        // Undo/redo: delegamos al historial de la vista a través del SessionShared.
-        // La vista ya consume Ctrl+Z/Y globalmente; aquí no los duplicamos.
-        let _ = (undo_k, redo_k);
-        if copy_ev {
-            self.copy_notes(&notes);
-        }
-        if cut_ev {
-            changed |= self.cut_notes(&mut notes);
-        }
-        if paste_ev {
-            changed |= self.paste_notes(&mut notes, loop_ticks);
-        }
-        if dup_ev {
-            changed |= self.duplicate_notes(&mut notes, loop_ticks);
-        }
-        if del_ev && !self.sel.is_empty() {
-            let mut idx = self.sel.clone();
-            idx.sort_unstable();
-            idx.reverse();
-            for i in idx {
-                if i < notes.len() {
-                    notes.remove(i);
-                }
-            }
-            self.sel.clear();
-            changed = true;
-        }
 
         let mut open = self.open;
         let mut win = egui::Window::new("Piano Roll")
@@ -400,6 +594,12 @@ impl PianoRoll {
         if let Some(r) = &resp {
             self.window_pos = Some(r.response.rect.left_top());
             self.window_size = Some(r.response.rect.size());
+            self.rect = r.response.rect;
+            let hover = ctx.pointer_hover_pos().map(|p| r.response.rect.contains(p)).unwrap_or(false);
+            self.hot = r.response.hovered() || r.response.has_focus() || hover;
+        } else {
+            self.hot = false;
+            self.rect = egui::Rect::NOTHING;
         }
         self.open = open;
 
@@ -495,9 +695,22 @@ impl PianoRoll {
 
         // ── Toolbar ───────────────────────────────────────────────────
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(format!("{} · Groove · mini-arrange", seq.name)).strong().color(T.accent_gold));
+            ui.label(egui::RichText::new(format!("{} · Groove · mini-arrange", seq.name)).strong().color(theme().accent_gold));
             ui.separator();
-            ui.label(egui::RichText::new("Clic vacío = añadir paso · clic nota = quitar · patrón compartido (editar afecta a todos los clips)").small().color(T.text_dim));
+            let mut bars = ((seq.length_ticks_total() as f32 / TICKS_PER_BAR as f32).ceil().max(1.0)) as i32;
+            ui.label("Compases");
+            if ui.add(egui::DragValue::new(&mut bars).range(1..=64)).changed() {
+                let new_ticks = (bars.clamp(1,64) as u64) * TICKS_PER_BAR;
+                shared.edit(|st| {
+                    if let Some(c) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()) {
+                        c.loop_bars = bars.clamp(1,255) as u8;
+                        if let Some(g) = c.groove_sequence.as_mut() { g.length_ticks = new_ticks; }
+                    }
+                });
+            }
+            ui.label(egui::RichText::new(format!("· {} variaciones", seq.blocks.len())).small().color(theme().text_dim));
+            ui.separator();
+            ui.label(egui::RichText::new("Clic vacío = añadir paso · clic nota = quitar · patrón compartido (editar afecta a todos los clips)").small().color(theme().text_dim));
             ui.separator();
             // Banco de patrones: color + nombre + uso.
             let mut used: Vec<u64> = notes.iter().map(|n| n.pattern_id).collect();
@@ -542,8 +755,8 @@ impl PianoRoll {
                 for bar in 0..=(clip_len / bar_ticks) {
                     let x = grid_left + (bar * bar_ticks) as f32 / step_ticks as f32 * STEP_W;
                     let p = ui.painter();
-                    p.line_segment([pos2(x, grid_top + BLOCKS_H), pos2(x, grid_top + blocks_h)], Stroke::new(1.0, T.strip_border));
-                    p.text(pos2(x + 2.0, grid_top + BLOCKS_H), Align2::LEFT_TOP, format!("{}", bar + 1), FontId::proportional(9.0), T.text_dim);
+                    p.line_segment([pos2(x, grid_top + BLOCKS_H), pos2(x, grid_top + blocks_h)], Stroke::new(1.0, theme().strip_border));
+                    p.text(pos2(x + 2.0, grid_top + BLOCKS_H), Align2::LEFT_TOP, format!("{}", bar + 1), FontId::proportional(9.0), theme().text_dim);
                 }
                 for (bi, b) in seq.blocks.iter().enumerate() {
                     let span = b.length_ticks_total().min(u32::MAX as u64) as u32;
@@ -551,13 +764,13 @@ impl PianoRoll {
                     let x1 = x0 + span as f32 / step_ticks as f32 * STEP_W;
                     let rect = Rect::from_min_max(pos2(x0, grid_top), pos2(x1.max(x0 + 1.0), grid_top + BLOCKS_H));
                     let name = bank.pattern(b.pattern_id).map(|p| p.name.clone()).unwrap_or_else(|| format!("#{}", b.pattern_id));
-                    let color = bank.pattern(b.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(T.accent_gold);
+                    let color = bank.pattern(b.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(theme().accent_gold);
                     let p = ui.painter();
                     p.rect_filled(rect, 3.0, color.gamma_multiply(if b.muted { 0.18 } else { 0.42 }));
                     p.rect_stroke(rect, 3.0, Stroke::new(1.0, color));
                     let label = if b.repeats > 1 { format!("{name} ×{}", b.repeats) } else { name };
-                    p.text(rect.left_top() + vec2(3.0, 2.0), Align2::LEFT_TOP, label, FontId::proportional(10.0), T.text_bright);
-                    p.text(rect.left_top() + vec2(3.0, 13.0), Align2::LEFT_TOP, format!("bloque {}", bi + 1), FontId::proportional(8.0), T.text_dim);
+                    p.text(rect.left_top() + vec2(3.0, 2.0), Align2::LEFT_TOP, label, FontId::proportional(10.0), theme().text_bright);
+                    p.text(rect.left_top() + vec2(3.0, 13.0), Align2::LEFT_TOP, format!("bloque {}", bi + 1), FontId::proportional(8.0), theme().text_dim);
                     // repeticiones internas
                     if let Some(pat) = bank.pattern(b.pattern_id) {
                         let pat_steps = pat.steps().max(1);
@@ -580,21 +793,21 @@ impl PianoRoll {
                     let x = left + stp as f32 * STEP_W;
                     let bar = (stp % GROOVE_STEPS_PER_BAR) == 0;
                     let big = ((stp * step_ticks as usize) % bar_ticks as usize) == 0;
-                    let col = if big { T.strip_border } else { T.strip_border };
+                    let col = if big { theme().strip_border } else { theme().strip_border };
                     painter.line_segment([pos2(x, top), pos2(x, top + h)], Stroke::new(if bar { 1.2 } else { 0.5 }, col));
                 }
                 // filas + etiquetas pad
                 for pad in 0..PADS {
                     let y = top + pad as f32 * ROW_H;
-                    painter.line_segment([pos2(left, y), pos2(left + w, y)], Stroke::new(0.5, T.strip_border));
-                    painter.rect_filled(Rect::from_min_size(pos2(grid.left(), y), vec2(KEY_W - 2.0, ROW_H)), 0.0, if pad % 2 == 0 { T.bg } else { T.panel });
-                    painter.text(pos2(grid.left() + 4.0, y + ROW_H * 0.5), Align2::LEFT_CENTER, pad_name(pad), FontId::proportional(9.0), T.text_dim);
+                    painter.line_segment([pos2(left, y), pos2(left + w, y)], Stroke::new(0.5, theme().strip_border));
+                    painter.rect_filled(Rect::from_min_size(pos2(grid.left(), y), vec2(KEY_W - 2.0, ROW_H)), 0.0, if pad % 2 == 0 { theme().bg } else { theme().panel });
+                    painter.text(pos2(grid.left() + 4.0, y + ROW_H * 0.5), Align2::LEFT_CENTER, pad_name(pad), FontId::proportional(9.0), theme().text_dim);
                 }
-                painter.line_segment([pos2(left, top + h), pos2(left + w, top + h)], Stroke::new(1.0, T.strip_border));
+                painter.line_segment([pos2(left, top + h), pos2(left + w, top + h)], Stroke::new(1.0, theme().strip_border));
                 // límites de bloque
                 for b in &seq.blocks {
                     let x = left + b.start_tick as f32 / step_ticks as f32 * STEP_W;
-                    painter.line_segment([pos2(x, top), pos2(x, top + h)], Stroke::new(1.2, T.accent_gold.gamma_multiply(0.5)));
+                    painter.line_segment([pos2(x, top), pos2(x, top + h)], Stroke::new(1.2, theme().accent_gold.gamma_multiply(0.5)));
                 }
                 // notas coloreadas por patrón (ghost = más tenue)
                 for n in notes {
@@ -602,7 +815,7 @@ impl PianoRoll {
                     if pad >= PADS { continue; }
                     let x = left + n.midi.tick_start as f32 / step_ticks as f32 * STEP_W;
                     let rect = Rect::from_min_size(pos2(x + 1.0, top + pad as f32 * ROW_H + 1.0), vec2(STEP_W - 2.0, ROW_H - 2.0));
-                    let color = bank.pattern(n.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(T.accent_gold);
+                    let color = bank.pattern(n.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(theme().accent_gold);
                     let v = 0.45 + 0.55 * (n.midi.vel as f32 / 127.0);
                     let is_ghost = n.midi.vel <= 40; // heurística visual (vel baja)
                     let alpha = if is_ghost { 90u8 } else { 255u8 };
@@ -610,7 +823,7 @@ impl PianoRoll {
                     painter.rect_filled(rect, 2.0, col);
                     painter.rect_stroke(rect, 2.0, Stroke::new(0.5, Color32::from_rgba_unmultiplied(0,0,0,70)));
                     if is_ghost {
-                        painter.text(rect.center(), Align2::CENTER_CENTER, "g", FontId::proportional(8.0), T.text_dim);
+                        painter.text(rect.center(), Align2::CENTER_CENTER, "g", FontId::proportional(8.0), theme().text_dim);
                     }
                 }
 
@@ -693,6 +906,18 @@ impl PianoRoll {
         clip.midi_notes = notes.clone();
         let mut changed = false;
         let mut close = false;
+        // Al cambiar de clip: la selección de otro clip dejaba índices que apuntaban a notas
+        // equivocadas, y la vista se quedaba en un registro sin notas.
+        if self.last_source != Some(source_id) {
+            self.last_source = Some(source_id);
+            self.sel.clear();
+            self.drag = None;
+            self.band = None;
+            self.focus_notes_on_open = true;
+        }
+        // Atajos de teclado también en el roll embebido, solo con el puntero encima.
+        let over = self.last_rect.map(|r| ui.rect_contains_pointer(r)).unwrap_or(false);
+        changed |= self.handle_input(ui.ctx(), &mut notes, loop_ticks, over);
         self.show_body(
             ui,
             &clip,
@@ -763,9 +988,24 @@ impl PianoRoll {
         let bar_ticks = (TICKS_PER_BAR as u32).max(step_ticks);
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(format!("{} · Groove · mini-arrange", seq.name)).strong().color(T.accent_gold));
+            ui.label(egui::RichText::new(format!("{} · Groove · mini-arrange", seq.name)).strong().color(theme().accent_gold));
             ui.separator();
-            ui.label(egui::RichText::new("Clic vacío = añadir paso · clic nota = quitar · patrón compartido (editar afecta a todos los clips)").small().color(T.text_dim));
+            let mut bars = ((seq.length_ticks_total() as f32 / TICKS_PER_BAR as f32).ceil().max(1.0)) as i32;
+            ui.label("Compases");
+            if ui.add(egui::DragValue::new(&mut bars).range(1..=64)).changed() {
+                let new_ticks = (bars.clamp(1,64) as u64) * TICKS_PER_BAR;
+                shared.edit(|st| {
+                    if let Some(src) = st.arrangement.source_mut(source_id) {
+                        if let lanzadera_core::ClipSourceKind::GroovePatternSequence { sequence, length_tick } = &mut src.kind {
+                            sequence.length_ticks = new_ticks;
+                            *length_tick = new_ticks;
+                        }
+                    }
+                });
+            }
+            ui.label(egui::RichText::new(format!("· {} variaciones", seq.blocks.len())).small().color(theme().text_dim));
+            ui.separator();
+            ui.label(egui::RichText::new("Clic vacío = añadir paso · clic nota = quitar · patrón compartido (editar afecta a todos los clips)").small().color(theme().text_dim));
             ui.separator();
             let mut used: Vec<u64> = notes.iter().map(|n| n.pattern_id).collect();
             used.extend(seq.blocks.iter().map(|b| b.pattern_id));
@@ -807,8 +1047,8 @@ impl PianoRoll {
                 for bar in 0..=(clip_len / bar_ticks) {
                     let x = grid_left + (bar * bar_ticks) as f32 / step_ticks as f32 * STEP_W;
                     let p = ui.painter();
-                    p.line_segment([pos2(x, grid_top + BLOCKS_H), pos2(x, grid_top + blocks_h)], Stroke::new(1.0, T.strip_border));
-                    p.text(pos2(x + 2.0, grid_top + BLOCKS_H), Align2::LEFT_TOP, format!("{}", bar + 1), FontId::proportional(9.0), T.text_dim);
+                    p.line_segment([pos2(x, grid_top + BLOCKS_H), pos2(x, grid_top + blocks_h)], Stroke::new(1.0, theme().strip_border));
+                    p.text(pos2(x + 2.0, grid_top + BLOCKS_H), Align2::LEFT_TOP, format!("{}", bar + 1), FontId::proportional(9.0), theme().text_dim);
                 }
                 for (bi, b) in seq.blocks.iter().enumerate() {
                     let span = b.length_ticks_total().min(u32::MAX as u64) as u32;
@@ -816,13 +1056,13 @@ impl PianoRoll {
                     let x1 = x0 + span as f32 / step_ticks as f32 * STEP_W;
                     let rect = Rect::from_min_max(pos2(x0, grid_top), pos2(x1.max(x0 + 1.0), grid_top + BLOCKS_H));
                     let name = bank.pattern(b.pattern_id).map(|p| p.name.clone()).unwrap_or_else(|| format!("#{}", b.pattern_id));
-                    let color = bank.pattern(b.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(T.accent_gold);
+                    let color = bank.pattern(b.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(theme().accent_gold);
                     let p = ui.painter();
                     p.rect_filled(rect, 3.0, color.gamma_multiply(if b.muted { 0.18 } else { 0.42 }));
                     p.rect_stroke(rect, 3.0, Stroke::new(1.0, color));
                     let label = if b.repeats > 1 { format!("{name} ×{}", b.repeats) } else { name };
-                    p.text(rect.left_top() + vec2(3.0, 2.0), Align2::LEFT_TOP, label, FontId::proportional(10.0), T.text_bright);
-                    p.text(rect.left_top() + vec2(3.0, 13.0), Align2::LEFT_TOP, format!("bloque {}", bi + 1), FontId::proportional(8.0), T.text_dim);
+                    p.text(rect.left_top() + vec2(3.0, 2.0), Align2::LEFT_TOP, label, FontId::proportional(10.0), theme().text_bright);
+                    p.text(rect.left_top() + vec2(3.0, 13.0), Align2::LEFT_TOP, format!("bloque {}", bi + 1), FontId::proportional(8.0), theme().text_dim);
                     if let Some(pat) = bank.pattern(b.pattern_id) {
                         let pat_steps = pat.steps().max(1);
                         let total = (span / step_ticks).max(1) as usize;
@@ -842,33 +1082,33 @@ impl PianoRoll {
                     let x = left + stp as f32 * STEP_W;
                     let bar = (stp % GROOVE_STEPS_PER_BAR) == 0;
                     let big = ((stp * step_ticks as usize) % bar_ticks as usize) == 0;
-                    let col = if big { T.strip_border } else { T.strip_border };
+                    let col = if big { theme().strip_border } else { theme().strip_border };
                     painter.line_segment([pos2(x, top), pos2(x, top + h)], Stroke::new(if bar { 1.2 } else { 0.5 }, col));
                 }
                 for pad in 0..PADS {
                     let y = top + pad as f32 * ROW_H;
-                    painter.line_segment([pos2(left, y), pos2(left + w, y)], Stroke::new(0.5, T.strip_border));
-                    painter.rect_filled(Rect::from_min_size(pos2(grid.left(), y), vec2(KEY_W - 2.0, ROW_H)), 0.0, if pad % 2 == 0 { T.bg } else { T.panel });
-                    painter.text(pos2(grid.left() + 4.0, y + ROW_H * 0.5), Align2::LEFT_CENTER, pad_name(pad), FontId::proportional(9.0), T.text_dim);
+                    painter.line_segment([pos2(left, y), pos2(left + w, y)], Stroke::new(0.5, theme().strip_border));
+                    painter.rect_filled(Rect::from_min_size(pos2(grid.left(), y), vec2(KEY_W - 2.0, ROW_H)), 0.0, if pad % 2 == 0 { theme().bg } else { theme().panel });
+                    painter.text(pos2(grid.left() + 4.0, y + ROW_H * 0.5), Align2::LEFT_CENTER, pad_name(pad), FontId::proportional(9.0), theme().text_dim);
                 }
-                painter.line_segment([pos2(left, top + h), pos2(left + w, top + h)], Stroke::new(1.0, T.strip_border));
+                painter.line_segment([pos2(left, top + h), pos2(left + w, top + h)], Stroke::new(1.0, theme().strip_border));
                 for b in &seq.blocks {
                     let x = left + b.start_tick as f32 / step_ticks as f32 * STEP_W;
-                    painter.line_segment([pos2(x, top), pos2(x, top + h)], Stroke::new(1.2, T.accent_gold.gamma_multiply(0.5)));
+                    painter.line_segment([pos2(x, top), pos2(x, top + h)], Stroke::new(1.2, theme().accent_gold.gamma_multiply(0.5)));
                 }
                 for n in &notes {
                     let pad = n.pad as usize;
                     if pad >= PADS { continue; }
                     let x = left + n.midi.tick_start as f32 / step_ticks as f32 * STEP_W;
                     let rect = Rect::from_min_size(pos2(x + 1.0, top + pad as f32 * ROW_H + 1.0), vec2(STEP_W - 2.0, ROW_H - 2.0));
-                    let color = bank.pattern(n.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(T.accent_gold);
+                    let color = bank.pattern(n.pattern_id).map(|p| Color32::from_rgb(p.color[0], p.color[1], p.color[2])).unwrap_or(theme().accent_gold);
                     let v = 0.45 + 0.55 * (n.midi.vel as f32 / 127.0);
                     let is_ghost = n.midi.vel <= 40;
                     let alpha = if is_ghost { 90u8 } else { 255u8 };
                     let col = Color32::from_rgba_unmultiplied((color.r() as f32 * v) as u8, (color.g() as f32 * v) as u8, (color.b() as f32 * v) as u8, alpha);
                     painter.rect_filled(rect, 2.0, col);
                     painter.rect_stroke(rect, 2.0, Stroke::new(0.5, Color32::from_rgba_unmultiplied(0,0,0,70)));
-                    if is_ghost { painter.text(rect.center(), Align2::CENTER_CENTER, "g", FontId::proportional(8.0), T.text_dim); }
+                    if is_ghost { painter.text(rect.center(), Align2::CENTER_CENTER, "g", FontId::proportional(8.0), theme().text_dim); }
                 }
 
                 let resolve_cell = |pos: egui::Pos2| -> Option<(u64, usize, usize, bool, u8)> {
@@ -942,6 +1182,7 @@ impl PianoRoll {
         close: &mut bool,
     ) {
         let notes = notes; // silence
+        self.hint = None;
         let mut toolbar_action: Option<PianoToolbarAction> = None;
         self.show_toolbar(ui, clip, notes, t, s, changed, close, &mut toolbar_action);
         if let Some(act) = toolbar_action {
@@ -959,47 +1200,9 @@ impl PianoRoll {
             }
         }
         ui.separator();
-        // Panel Info/Ayuda estilo Lynx (consistente con editor de muestra)
-        let hint = ui
-            .ctx()
-            .data(|d| d.get_temp::<crate::view::HoverHint>(egui::Id::new("hover_hint")))
-            .unwrap_or_else(|| {
-                crate::view::HoverHint::simple(
-                    "Piano roll: edita notas. Pasa el mouse por un control para ver ayuda."
-                        .to_string(),
-                )
-            });
-        egui::Frame::none()
-            .fill(egui::Color32::from_rgb(30, 32, 38))
-            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58, 62, 72)))
-            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new("INFO / AYUDA")
-                            .size(9.5)
-                            .strong()
-                            .color(egui::Color32::from_rgb(170, 190, 220)),
-                    );
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(&hint.text)
-                            .size(9.5)
-                            .color(if hint.active {
-                                egui::Color32::from_rgb(235, 210, 140)
-                            } else {
-                                egui::Color32::from_rgb(190, 195, 205)
-                            }),
-                    );
-                    if let Some(v) = &hint.value {
-                        ui.label(
-                            egui::RichText::new(format!("· {v}"))
-                                .size(9.5)
-                                .color(egui::Color32::from_rgb(140, 210, 255)),
-                        );
-                    }
-                });
-            });
+        if self.show_info_strip {
+            roll_ui::hint_strip(ui, &self.hint_last);
+        }
         ui.add_space(2.0);
 
         if self.follow_head && shared.rt.active_scene(t) == Some(s as u8) {
@@ -1024,6 +1227,7 @@ impl PianoRoll {
                 Sense::click(),
             );
             self.paint_keyboard(ui, krect_keys, notes);
+            self.paint_scale_marks(ui, krect_keys);
             if kresp.clicked() {
                 if let Some(pos) = kresp.interact_pointer_pos() {
                     let key = self.key_at_full(krect_keys, pos.y);
@@ -1046,11 +1250,11 @@ impl PianoRoll {
                         self.paint_ruler(ui, rrect, loop_ticks);
                         self.interact_ruler(&rresp, rrect, notes, loop_ticks);
 
-                        egui::ScrollArea::vertical()
-                            .id_source(egui::Id::new(("roll_vscroll", t, s)))
-                            .max_height(h_keys)
-                            .show(ui, |ui| {
-                                let h_full = 128.0 * self.row_h;
+                        // Sin ScrollArea vertical propio: el desplazamiento lo manda `scroll_key`
+                        // (teclado y rejilla comparten el mismo mapeo). Antes la rueda movía las
+                        // dos cosas a la vez y la rejilla se desalineaba del teclado.
+                        ui.scope(|ui| {
+                                let h_full = h_keys;
                                 let (rect, resp) = ui.allocate_exact_size(
                                     vec2(w_notes, h_full),
                                     Sense::click_and_drag(),
@@ -1059,6 +1263,12 @@ impl PianoRoll {
                                 *changed |=
                                     self.interact_notes(&resp, rect, notes, loop_ticks, shared);
                                 self.paint_band_rect(ui, rect);
+                                self.publish_grid_hint(&resp, rect, notes);
+                                let vis = rect.intersect(ui.clip_rect());
+                                self.last_rect = Some(Rect::from_min_max(
+                                    pos2(krect_keys.left(), vis.top()),
+                                    vis.max,
+                                ));
                             });
                         let (vrect, vresp) =
                             ui.allocate_exact_size(vec2(w_notes, h_vel), Sense::click_and_drag());
@@ -1070,6 +1280,8 @@ impl PianoRoll {
                     });
                 });
         });
+        self.handle_wheel(ui);
+        self.hint_last = self.hint.clone();
     }
 
     fn show_clip_automation(
@@ -1090,7 +1302,7 @@ impl PianoRoll {
             ui.label(
                 egui::RichText::new("Automatización de clip")
                     .size(10.0)
-                    .color(T.accent_gold),
+                    .color(theme().accent_gold),
             );
             let add = |label: &str,
                        target: AutomationTarget,
@@ -1147,7 +1359,7 @@ impl PianoRoll {
                 ui.label(
                     egui::RichText::new(lane.target.label())
                         .size(9.0)
-                        .color(T.text_dim),
+                        .color(theme().text_dim),
                 );
                 let mut mode = lane.mode;
                 egui::ComboBox::from_id_source(("clip_auto_mode", t, s, li))
@@ -1212,8 +1424,8 @@ impl PianoRoll {
             });
             let (rect, resp) = ui.allocate_exact_size(vec2(w_notes, lane_h), Sense::click());
             let p = ui.painter_at(rect);
-            p.rect_filled(rect, 2.0, T.panel);
-            p.rect_stroke(rect, 2.0, Stroke::new(1.0, T.strip_border));
+            p.rect_filled(rect, 2.0, theme().panel);
+            p.rect_stroke(rect, 2.0, Stroke::new(1.0, theme().strip_border));
             // grid
             let bar = TICKS_PER_BAR as f32;
             let mut x = 0.0f32;
@@ -1221,7 +1433,7 @@ impl PianoRoll {
                 let px = rect.left() + x * self.px_per_tick;
                 p.line_segment(
                     [pos2(px, rect.top()), pos2(px, rect.bottom())],
-                    Stroke::new(1.0, T.strip_border.gamma_multiply(0.5)),
+                    Stroke::new(1.0, theme().strip_border.gamma_multiply(0.5)),
                 );
                 x += bar;
             }
@@ -1238,14 +1450,14 @@ impl PianoRoll {
                     let y1 = rect.bottom() - b.value.clamp(0.0, 1.0) * rect.height();
                     p.line_segment(
                         [pos2(x0, y0), pos2(x1, y1)],
-                        Stroke::new(1.5, T.accent_gold),
+                        Stroke::new(1.5, theme().accent_gold),
                     );
                 }
             }
             for pt in &pts {
                 let x = rect.left() + pt.tick as f32 * self.px_per_tick;
                 let y = rect.bottom() - pt.value.clamp(0.0, 1.0) * rect.height();
-                p.circle_filled(pos2(x, y), 3.0, T.accent_gold);
+                p.circle_filled(pos2(x, y), 3.0, theme().accent_gold);
             }
             // click add point
             if resp.clicked() {
@@ -1308,6 +1520,7 @@ impl PianoRoll {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn show_toolbar(
         &mut self,
         ui: &mut egui::Ui,
@@ -1319,45 +1532,93 @@ impl PianoRoll {
         close: &mut bool,
         toolbar_action: &mut Option<PianoToolbarAction>,
     ) {
-        // Barra estilo DAW: título · modos · grid · herramientas · zoom · info
+        use crate::icons::Icon;
+        let loop_ticks = clip.loop_bars.max(1) as u32 * TICKS_PER_BAR as u32;
+        let has_sel = !self.sel.is_empty();
+        // Los botones de edición actúan sobre la selección; sin selección, sobre todas las notas.
+        let targets_of = |sel: &Vec<usize>, n: usize| -> Vec<usize> {
+            if sel.is_empty() {
+                (0..n).collect()
+            } else {
+                sel.clone()
+            }
+        };
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing = vec2(3.0, 4.0);
+            // ── fila 1: herramientas · portapapeles · cuadrícula · edición ──
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(
-                    format!("{} · P{} · S{}", clip.name, t+1, s+1))
-                    .strong().color(T.accent_gold));
-                ui.separator();
-                let b = ui.small_button("Copiar").on_hover_text("Copiar notas (Ctrl+C)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Copiar notas seleccionadas (Ctrl+C)".to_string()))); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Copy); }
-                let b = ui.small_button("Pegar").on_hover_text("Pegar notas (Ctrl+V)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Pegar notas (Ctrl+V)".to_string()))); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Paste); }
-                let b = ui.small_button("Duplicar").on_hover_text("Duplicar selección (Ctrl+D)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Duplicar selección (Ctrl+D)".to_string()))); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Duplicate); }
-                let b = ui.small_button("Cortar").on_hover_text("Cortar notas (Ctrl+X)"); if b.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Cortar notas (Ctrl+X)".to_string()))); } if b.clicked() { *toolbar_action = Some(PianoToolbarAction::Cut); }
-                ui.separator();
-                for (m, lbl, tip) in [(RollMode::Draw, "✏ D", "Dibujar notas (D)"),
-                                       (RollMode::Select, "⬚ S", "Seleccionar notas (S)"),
-                                       (RollMode::Cut, "✂ C", "Cortar notas (C)"),
-                                       (RollMode::Knife, "🔪 K", "Cuchillo/Dividir notas (K)")] {
-                    let active = self.mode == m;
-                    let r = ui.add(egui::Button::new(egui::RichText::new(lbl).size(11.0)).small()
-                        .fill(if active { T.accent.gamma_multiply(0.45) } else { T.panel_raised }))
-                        .on_hover_text(tip);
-                    if r.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple(tip.to_string()))); }
-                    if r.clicked() { self.mode = m; }
+                ui.label(
+                    egui::RichText::new(format!("{} · P{} · S{}", clip.name, t + 1, s + 1))
+                        .strong()
+                        .color(theme().accent_gold),
+                );
+                roll_ui::vsep(ui);
+                for (m, icon, name, key, help) in [
+                    (RollMode::Draw, Icon::Pencil, "Dibujar", "D", "clic crea una nota; arrastra para moverla o cambiar su duración"),
+                    (RollMode::Select, Icon::Pointer, "Seleccionar", "S", "arrastra un rectángulo para elegir notas; Mayús suma"),
+                    (RollMode::Cut, Icon::Eraser, "Borrar", "C", "clic sobre una nota la elimina"),
+                    (RollMode::Knife, Icon::Knife, "Dividir", "K", "clic parte las notas en ese punto (ajustado a la cuadrícula)"),
+                ] {
+                    if roll_ui::tool_button(ui, &mut self.hint, icon, self.mode == m, true, name, Some(key), help, None) {
+                        self.mode = m;
+                    }
                 }
-                ui.separator();
-                ui.label(egui::RichText::new("Grid").size(10.0).color(T.text_dim));
-                let qname = QUANTS.iter().find(|(q,_)| *q == self.quant).map(|(_, n)| *n).unwrap_or("1/16");
-                egui::ComboBox::from_id_source("roll_quant").selected_text(qname).width(56.0)
-                    .show_ui(ui, |ui| { for (q, n) in QUANTS { ui.selectable_value(&mut self.quant, q, n); } });
-                ui.add(egui::DragValue::new(&mut self.quant_amount).range(0.0..=1.0).speed(0.01).prefix("Q start ")).on_hover_text("Cantidad de cuantización (inicio)");
-                ui.add(egui::DragValue::new(&mut self.quant_end_amount).range(0.0..=1.0).speed(0.01).prefix("Q end ")).on_hover_text("Cantidad de cuantización (final)");
-                let qbtn = ui.small_button("Cuantizar").on_hover_text("Cuantizar notas al grid seleccionado");
-                if qbtn.hovered() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Cuantizar notas al grid (inicio/final)".to_string()))); }
-                if qbtn.clicked() {
+                roll_ui::vsep(ui);
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Copy, false, has_sel, "Copiar", Some("Ctrl+C"), "copia las notas seleccionadas", None) {
+                    *toolbar_action = Some(PianoToolbarAction::Copy);
+                }
+                let can_paste = !self.note_clipboard.is_empty();
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Paste, false, can_paste, "Pegar", Some("Ctrl+V"), "pega las notas copiadas", None) {
+                    *toolbar_action = Some(PianoToolbarAction::Paste);
+                }
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Duplicate, false, has_sel, "Duplicar", Some("Ctrl+D"), "duplica la selección justo después de ella", None) {
+                    *toolbar_action = Some(PianoToolbarAction::Duplicate);
+                }
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Scissors, false, has_sel, "Cortar", Some("Ctrl+X"), "corta las notas seleccionadas al portapapeles", None) {
+                    *toolbar_action = Some(PianoToolbarAction::Cut);
+                }
+                roll_ui::vsep(ui);
+                ui.label(egui::RichText::new("Grid").size(10.0).color(theme().text_dim));
+                let qname = QUANTS.iter().find(|(q, _)| *q == self.quant).map(|(_, n)| *n).unwrap_or("1/16");
+                let cb = egui::ComboBox::from_id_source("roll_quant")
+                    .selected_text(qname)
+                    .width(52.0)
+                    .show_ui(ui, |ui| {
+                        for (q, n) in QUANTS {
+                            ui.selectable_value(&mut self.quant, q, n);
+                        }
+                    });
+                if cb.response.hovered() {
+                    self.hint = Some(("Cuadrícula: tamaño del paso al dibujar, mover y cuantizar. Alt = sin cuadrícula".into(), Some(qname.to_string())));
+                }
+                let pct = |v: f64, _r: std::ops::RangeInclusive<usize>| format!("{:.0} %", v * 100.0);
+                let parse_pct = |s: &str| s.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0);
+                for (label, which, help) in [
+                    ("inicio", 0, "cuánto se acerca el inicio de cada nota a la cuadrícula al cuantizar (100 % = exacto)"),
+                    ("fin", 1, "cuánto se acerca el final de cada nota a la cuadrícula al cuantizar (0 % = no lo toca)"),
+                ] {
+                    let v = if which == 0 { &mut self.quant_amount } else { &mut self.quant_end_amount };
+                    let r = ui.add(
+                        egui::DragValue::new(v)
+                            .range(0.0..=1.0)
+                            .speed(0.01)
+                            .custom_formatter(pct)
+                            .custom_parser(parse_pct)
+                            .prefix(format!("{label} ")),
+                    );
+                    if r.hovered() || r.dragged() {
+                        self.hint = Some((format!("Cuantizar {label}: {help}"), Some(format!("{:.0} %", *v * 100.0))));
+                    }
+                }
+                if roll_ui::tool_button(
+                    ui, &mut self.hint, Icon::Quantize, false, true, "Cuantizar", None,
+                    "ajusta inicio y final de las notas a la cuadrícula (selección, o todas si no hay)",
+                    Some(format!("inicio {:.0} % · fin {:.0} %", self.quant_amount * 100.0, self.quant_end_amount * 100.0)),
+                ) {
                     let q = self.quant.max(1) as f32;
                     let amt_s = self.quant_amount.clamp(0.0, 1.0);
                     let amt_e = self.quant_end_amount.clamp(0.0, 1.0);
-                    let targets: Vec<usize> = if self.sel.is_empty() { (0..notes.len()).collect() } else { self.sel.clone() };
-                    for i in targets {
+                    for i in targets_of(&self.sel, notes.len()) {
                         if let Some(n) = notes.get_mut(i) {
                             let end = n.tick_start.saturating_add(n.tick_dur.max(1));
                             let qs = ((n.tick_start as f32 / q).round() * q).max(0.0);
@@ -1370,100 +1631,204 @@ impl PianoRoll {
                     }
                     *changed = true;
                 }
-                if ui.small_button("Vel 100").clicked() {
-                    let targets: Vec<usize> = if self.sel.is_empty() { (0..notes.len()).collect() } else { self.sel.clone() };
-                    for i in targets { if let Some(n) = notes.get_mut(i) { n.vel = 100; } }
+                if roll_ui::tool_button(
+                    ui, &mut self.hint, Icon::Humanize, false, true, "Humanizar", None,
+                    "mueve un poco al azar el inicio y la velocidad (cantidades en «Notas seleccionadas»)",
+                    Some(format!("tiempo {:.0} % · velocidad {:.0} %", self.humanize_amt * 100.0, self.humanize_vel * 100.0)),
+                ) {
+                    let t_range = (self.quant.max(4) as f32 * self.humanize_amt.clamp(0.0, 1.0)).round() as i32;
+                    let v_range = (self.humanize_vel.clamp(0.0, 1.0) * 24.0).round() as i32;
+                    self.hum_seed = self.hum_seed.wrapping_mul(1664525).wrapping_add(1013904223) ^ (notes.len() as u32);
+                    let targets = targets_of(&self.sel, notes.len());
+                    roll_ui::humanize(notes, &targets, t_range, v_range, loop_ticks, self.hum_seed);
                     *changed = true;
                 }
-                ui.add(egui::DragValue::new(&mut self.humanize_amt).range(0.0..=1.0).speed(0.01).prefix("Hum T")).on_hover_text("Humanize timing amount");
-                ui.add(egui::DragValue::new(&mut self.humanize_vel).range(0.0..=1.0).speed(0.01).prefix("Hum V")).on_hover_text("Humanize velocity amount");
-                if ui.small_button("Humanize").clicked() {
-                    let q = self.quant.max(4) as f32 * self.humanize_amt.clamp(0.0, 1.0);
-                    let vamt = (self.humanize_vel.clamp(0.0, 1.0) * 24.0) as i32;
-                    let targets: Vec<usize> = if self.sel.is_empty() { (0..notes.len()).collect() } else { self.sel.clone() };
-                    for i in targets {
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Mute, false, true, "Silenciar notas", None, "silencia o reactiva las notas seleccionadas (clic derecho sobre una nota hace lo mismo)", None) {
+                    for i in targets_of(&self.sel, notes.len()) {
                         if let Some(n) = notes.get_mut(i) {
-                            let seed_t = (n.tick_start.wrapping_mul(1103515245).wrapping_add(12345)) as i32;
-                            let range = (q as i32).max(1);
-                            let dt = (seed_t % (range * 2 + 1)) - range;
-                            n.tick_start = n.tick_start.saturating_add_signed(dt).max(0);
-                            if vamt > 0 {
-                                let seed_v = (n.tick_start ^ (n.note as u32).wrapping_mul(2654435761)) as i32;
-                                let dv = (seed_v % (vamt * 2 + 1)) - vamt;
-                                n.vel = (n.vel as i32 + dv).clamp(1, 127) as u8;
-                            }
+                            n.muted = !n.muted;
                         }
                     }
                     *changed = true;
                 }
             });
-            ui.add_space(2.0);
+            // ── fila 2: vista · escala · color · carril ──
             ui.horizontal_wrapped(|ui| {
-                let mode_txt = match self.mode { RollMode::Draw => "Draw: click crea, arrastra mueve/redimensiona", RollMode::Select => "Select: banda/rango selecciona, arrastra mueve", RollMode::Cut => "Cut: click borra nota", RollMode::Knife => "Knife: click divide nota en grid" };
-                ui.label(egui::RichText::new(mode_txt).size(9.0).color(T.text_dim));
-                ui.label(egui::RichText::new("Ruler: doble click limpia · lane: doble click borra expresión · click der. nota: mute").size(9.0).color(T.text_dim));
-                ui.separator();
-                ui.label(egui::RichText::new("Zoom").size(10.0).color(T.text_dim));
-                ui.add(egui::Slider::new(&mut self.px_per_tick, 0.03..=0.9).show_value(false));
-                ui.toggle_value(&mut self.follow_head, "👁").on_hover_text("Seguir playhead");
-                ui.checkbox(&mut self.audition, "Audition").on_hover_text("Audition: reproduce nota al clicar/arrastrar (LiveNoteOn/Off).");
-                egui::ComboBox::from_id_source("note_color_mode").selected_text(match self.note_color { NoteColorMode::Clip=>"Color: Clip", NoteColorMode::Velocity=>"Color: Vel", NoteColorMode::Channel=>"Color: Ch", NoteColorMode::PitchClass=>"Color: Pitch" })
+                ui.label(egui::RichText::new("Zoom").size(10.0).color(theme().text_dim));
+                ui.spacing_mut().slider_width = 80.0;
+                let r = ui.add(egui::Slider::new(&mut self.px_per_tick, 0.03..=0.9).show_value(false));
+                if r.hovered() || r.dragged() {
+                    self.hint = Some(("Zoom horizontal: ancho del tiempo. Ctrl + rueda también".into(), Some(format!("{:.2} px/tick", self.px_per_tick))));
+                }
+                ui.label(egui::RichText::new("Alto").size(10.0).color(theme().text_dim));
+                ui.spacing_mut().slider_width = 50.0;
+                let r = ui.add(egui::Slider::new(&mut self.row_h, 9.0..=28.0).show_value(false));
+                if r.hovered() || r.dragged() {
+                    self.hint = Some(("Zoom vertical: alto de cada tecla. Alt + rueda también".into(), Some(format!("{:.0} px", self.row_h))));
+                }
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Eye, self.follow_head, true, "Seguir", None, "la vista acompaña al cursor de reproducción", Some(if self.follow_head { "activado".into() } else { "desactivado".into() })) {
+                    self.follow_head = !self.follow_head;
+                }
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Speaker, self.audition, true, "Escuchar", None, "suena la nota al hacer clic o arrastrar", Some(if self.audition { "activado".into() } else { "desactivado".into() })) {
+                    self.audition = !self.audition;
+                }
+                roll_ui::vsep(ui);
+                ui.label(egui::RichText::new("Escala").size(10.0).color(theme().text_dim));
+                let rc = egui::ComboBox::from_id_source("roll_scale_root")
+                    .selected_text(roll_ui::ROOT_NAMES[(self.scale_root % 12) as usize])
+                    .width(40.0)
+                    .show_ui(ui, |ui| {
+                        for (k, n) in roll_ui::ROOT_NAMES.iter().enumerate() {
+                            ui.selectable_value(&mut self.scale_root, k as u8, *n);
+                        }
+                    });
+                let rs = egui::ComboBox::from_id_source("roll_scale_kind")
+                    .selected_text(self.scale.name())
+                    .width(116.0)
+                    .show_ui(ui, |ui| {
+                        for sc in Scale::ALL {
+                            ui.selectable_value(&mut self.scale, sc, sc.name());
+                        }
+                    });
+                if rc.response.hovered() || rs.response.hovered() {
+                    self.hint = Some((
+                        "Escala: resalta en la rejilla las notas de la escala (tónica + tipo); las demás se oscurecen".into(),
+                        Some(format!("{} {}", roll_ui::ROOT_NAMES[(self.scale_root % 12) as usize], self.scale.name())),
+                    ));
+                }
+                roll_ui::vsep(ui);
+                egui::ComboBox::from_id_source("note_color_mode")
+                    .selected_text(match self.note_color {
+                        NoteColorMode::Clip => "Color: Clip",
+                        NoteColorMode::Velocity => "Color: Velocidad",
+                        NoteColorMode::Channel => "Color: Canal",
+                        NoteColorMode::PitchClass => "Color: Nota",
+                    })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.note_color, NoteColorMode::Clip, "Clip");
-                        ui.selectable_value(&mut self.note_color, NoteColorMode::Velocity, "Velocity");
-                        ui.selectable_value(&mut self.note_color, NoteColorMode::Channel, "Channel");
-                        ui.selectable_value(&mut self.note_color, NoteColorMode::PitchClass, "Pitch class");
+                        ui.selectable_value(&mut self.note_color, NoteColorMode::Velocity, "Velocidad");
+                        ui.selectable_value(&mut self.note_color, NoteColorMode::Channel, "Canal");
+                        ui.selectable_value(&mut self.note_color, NoteColorMode::PitchClass, "Nota (clase de tono)");
                     });
-                egui::ComboBox::from_id_source("note_lane").selected_text(match self.note_lane {
-                        NoteLane::Velocity=>"Lane: Vel", NoteLane::Release=>"Lane: Release", NoteLane::Gain=>"Lane: Gain",
-                        NoteLane::Pan=>"Lane: Pan", NoteLane::Pitch=>"Lane: Pitch", NoteLane::Timbre=>"Lane: Timbre", NoteLane::Pressure=>"Lane: Pressure",
-                    }).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.note_lane, NoteLane::Velocity, "Velocity");
-                        ui.selectable_value(&mut self.note_lane, NoteLane::Release, "Release Velocity");
-                        ui.selectable_value(&mut self.note_lane, NoteLane::Gain, "Gain");
+                egui::ComboBox::from_id_source("note_lane")
+                    .selected_text(match self.note_lane {
+                        NoteLane::Velocity => "Carril: Velocidad",
+                        NoteLane::Release => "Carril: Release",
+                        NoteLane::Gain => "Carril: Ganancia",
+                        NoteLane::Pan => "Carril: Pan",
+                        NoteLane::Pitch => "Carril: Tono fino",
+                        NoteLane::Timbre => "Carril: Timbre",
+                        NoteLane::Pressure => "Carril: Presión",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Velocity, "Velocidad");
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Release, "Velocidad de release");
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Gain, "Ganancia");
                         ui.selectable_value(&mut self.note_lane, NoteLane::Pan, "Pan");
-                        ui.selectable_value(&mut self.note_lane, NoteLane::Pitch, "Pitch (cents)");
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Pitch, "Tono fino (cents)");
                         ui.selectable_value(&mut self.note_lane, NoteLane::Timbre, "Timbre");
-                        ui.selectable_value(&mut self.note_lane, NoteLane::Pressure, "Pressure");
+                        ui.selectable_value(&mut self.note_lane, NoteLane::Pressure, "Presión");
                     });
-                ui.separator();
-                ui.add(egui::DragValue::new(&mut self.quick_chance).range(0.0..=1.0).speed(0.01).prefix("Chance ")).on_hover_text("Chance para notas seleccionadas");
-                ui.add(egui::DragValue::new(&mut self.quick_occurrence).range(0..=4).prefix("Occ ")).on_hover_text("0=siempre, 1-4=ciclo de 4");
-                ui.add(egui::DragValue::new(&mut self.quick_channel).range(0..=15).prefix("Ch "));
-                if ui.small_button("Aplicar").clicked() {
-                    let targets: Vec<usize> = if self.sel.is_empty() { (0..notes.len()).collect() } else { self.sel.clone() };
-                    for i in targets { if let Some(n) = notes.get_mut(i) { n.probability = self.quick_chance; n.occurrence = self.quick_occurrence; n.channel = self.quick_channel; } }
-                    *changed = true;
+                roll_ui::vsep(ui);
+                ui.label(egui::RichText::new(format!("{} notas · {} comp", notes.len(), clip.loop_bars)).size(10.0).color(theme().text_dim));
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Close, false, true, "Cerrar", None, "cierra el piano roll", None) {
+                    *close = true;
                 }
-                if ui.small_button("Mute").clicked() {
-                    let targets: Vec<usize> = if self.sel.is_empty() { (0..notes.len()).collect() } else { self.sel.clone() };
-                    for i in targets { if let Some(n) = notes.get_mut(i) { n.muted = !n.muted; } }
-                    *changed = true;
-                }
-                if ui.small_button("Loop Sel").clicked() {
-                    if let Some((min_t, max_t)) = sel_time_bounds(notes, &self.sel) {
-                        let len = (max_t - min_t).max(self.quant.max(1));
-                        let q = self.quant.max(1);
-                        let min_t_q = (min_t / q) * q;
-                        let mut kept: Vec<MidiNote> = notes.iter().cloned().filter(|n| {
-                            let end = n.tick_start.saturating_add(n.tick_dur.max(1));
-                            end > min_t && n.tick_start < max_t
-                        }).collect();
-                        for n in &mut kept {
-                            let start = n.tick_start.max(min_t);
-                            let end = n.tick_start.saturating_add(n.tick_dur.max(1)).min(max_t);
-                            n.tick_start = start.saturating_sub(min_t_q);
-                            n.tick_dur = end.saturating_sub(start).max(1);
+            });
+            // ── fila 3 (plegable): propiedades de las notas seleccionadas ──
+            egui::CollapsingHeader::new(
+                egui::RichText::new(format!("NOTAS SELECCIONADAS ({})", self.sel.len()))
+                    .size(10.0)
+                    .strong()
+                    .color(theme().text_secondary),
+            )
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let r = ui.add(egui::DragValue::new(&mut self.quick_vel).range(1..=127).prefix("Velocidad "));
+                    if r.hovered() || r.dragged() {
+                        self.hint = Some(("Velocidad: fuerza de las notas (1–127). «Fijar» la escribe en la selección".into(), Some(format!("{}", self.quick_vel))));
+                    }
+                    let r = ui.small_button("Fijar");
+                    if r.hovered() {
+                        self.hint = Some(("Fijar velocidad: pone esa velocidad a las notas seleccionadas (o a todas si no hay selección)".into(), Some(format!("{}", self.quick_vel))));
+                    }
+                    if r.clicked() {
+                        for i in targets_of(&self.sel, notes.len()) {
+                            if let Some(n) = notes.get_mut(i) {
+                                n.vel = self.quick_vel;
+                            }
                         }
-                        *notes = kept;
-                        self.sel.clear();
-                        self.pending_loop_bars = Some(((len as f32 / TICKS_PER_BAR as f32).ceil().max(1.0) as u8).max(1));
                         *changed = true;
                     }
-                }
-                ui.separator();
-                ui.label(egui::RichText::new(format!("{} notas · {} comp", notes.len(), clip.loop_bars)).size(10.0).color(T.text_dim));
-                if ui.button("✖").on_hover_text("Cerrar").clicked() { *close = true; }
+                    roll_ui::vsep(ui);
+                    let pct = |v: f64, _r: std::ops::RangeInclusive<usize>| format!("{:.0} %", v * 100.0);
+                    let parse_pct = |s: &str| s.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0);
+                    let r = ui.add(egui::DragValue::new(&mut self.quick_chance).range(0.0..=1.0).speed(0.01).custom_formatter(pct).custom_parser(parse_pct).prefix("Probabilidad "));
+                    if r.hovered() || r.dragged() {
+                        self.hint = Some(("Probabilidad: con qué frecuencia suena la nota (100 % = siempre)".into(), Some(format!("{:.0} %", self.quick_chance * 100.0))));
+                    }
+                    let r = ui.add(egui::DragValue::new(&mut self.quick_occurrence).range(0..=4).prefix("Ocurrencia "));
+                    if r.hovered() || r.dragged() {
+                        self.hint = Some(("Ocurrencia: 0 = suena siempre; 1–4 = solo en esa repetición de un ciclo de 4".into(), Some(format!("{}", self.quick_occurrence))));
+                    }
+                    let r = ui.add(egui::DragValue::new(&mut self.quick_channel).range(0..=15).prefix("Canal "));
+                    if r.hovered() || r.dragged() {
+                        self.hint = Some(("Canal: canal MIDI de las notas (0–15)".into(), Some(format!("{}", self.quick_channel))));
+                    }
+                    let r = ui.small_button("Aplicar");
+                    if r.hovered() {
+                        self.hint = Some(("Aplicar: escribe probabilidad, ocurrencia y canal en la selección (o en todas si no hay selección)".into(), None));
+                    }
+                    if r.clicked() {
+                        for i in targets_of(&self.sel, notes.len()) {
+                            if let Some(n) = notes.get_mut(i) {
+                                n.probability = self.quick_chance;
+                                n.occurrence = self.quick_occurrence;
+                                n.channel = self.quick_channel;
+                            }
+                        }
+                        *changed = true;
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let pct = |v: f64, _r: std::ops::RangeInclusive<usize>| format!("{:.0} %", v * 100.0);
+                    let parse_pct = |s: &str| s.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0);
+                    let r = ui.add(egui::DragValue::new(&mut self.humanize_amt).range(0.0..=1.0).speed(0.01).custom_formatter(pct).custom_parser(parse_pct).prefix("Humanizar tiempo "));
+                    if r.hovered() || r.dragged() {
+                        self.hint = Some(("Humanizar tiempo: cuánto puede moverse el inicio (100 % = un paso de cuadrícula)".into(), Some(format!("{:.0} %", self.humanize_amt * 100.0))));
+                    }
+                    let r = ui.add(egui::DragValue::new(&mut self.humanize_vel).range(0.0..=1.0).speed(0.01).custom_formatter(pct).custom_parser(parse_pct).prefix("Humanizar velocidad "));
+                    if r.hovered() || r.dragged() {
+                        self.hint = Some(("Humanizar velocidad: cuánto puede variar la fuerza (100 % = ±24)".into(), Some(format!("{:.0} %", self.humanize_vel * 100.0))));
+                    }
+                    roll_ui::vsep(ui);
+                    if roll_ui::tool_button(ui, &mut self.hint, Icon::SetLoop, false, has_sel, "Loop = selección", None, "recorta el clip a las notas seleccionadas y ajusta su longitud en compases", None) {
+                        if let Some((min_t, max_t)) = sel_time_bounds(notes, &self.sel) {
+                            let len = (max_t - min_t).max(self.quant.max(1));
+                            let q = self.quant.max(1);
+                            let min_t_q = (min_t / q) * q;
+                            let mut kept: Vec<MidiNote> = notes
+                                .iter()
+                                .cloned()
+                                .filter(|n| {
+                                    let end = n.tick_start.saturating_add(n.tick_dur.max(1));
+                                    end > min_t && n.tick_start < max_t
+                                })
+                                .collect();
+                            for n in &mut kept {
+                                let start = n.tick_start.max(min_t);
+                                let end = n.tick_start.saturating_add(n.tick_dur.max(1)).min(max_t);
+                                n.tick_start = start.saturating_sub(min_t_q);
+                                n.tick_dur = end.saturating_sub(start).max(1);
+                            }
+                            *notes = kept;
+                            self.sel.clear();
+                            self.pending_loop_bars = Some(((len as f32 / TICKS_PER_BAR as f32).ceil().max(1.0) as u8).max(1));
+                            *changed = true;
+                        }
+                    }
+                });
             });
         });
     }
@@ -1491,7 +1856,7 @@ impl PianoRoll {
     ) {
         let p = ui.painter_at(rect);
         let px = self.px_per_tick;
-        p.rect_filled(rect, Rounding::ZERO, T.bg);
+        p.rect_filled(rect, Rounding::ZERO, theme().bg);
         let top = self.top_key();
         let bottom = self.scroll_key as i32;
         for key in (bottom..=top).rev() {
@@ -1501,11 +1866,21 @@ impl PianoRoll {
                 continue;
             }
             let col = if is_black(key) {
-                T.surface_0
+                theme().surface_0
             } else if key % 12 == 0 {
-                T.surface_2
+                theme().surface_2
             } else {
-                T.surface_1
+                theme().surface_1
+            };
+            let col = if self.scale != crate::roll_ui::Scale::Off {
+                if self.scale.contains(self.scale_root, key) {
+                    let amt = if key % 12 == self.scale_root % 12 { 0.28 } else { 0.12 };
+                    tint(col, theme().accent, amt)
+                } else {
+                    tint(col, Color32::BLACK, 0.30)
+                }
+            } else {
+                col
             };
             p.rect_filled(
                 Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), self.row_h)),
@@ -1542,7 +1917,7 @@ impl PianoRoll {
         let x_end = rect.left() + loop_ticks as f32 * px;
         p.line_segment(
             [pos2(x_end, rect.top()), pos2(x_end, rect.bottom())],
-            Stroke::new(1.5, T.accent.gamma_multiply(0.45)),
+            Stroke::new(1.5, theme().accent.gamma_multiply(0.45)),
         );
 
         let track_col = shared
@@ -1552,7 +1927,7 @@ impl PianoRoll {
             .tracks
             .get(t)
             .map(|tr| Color32::from_rgb(tr.color[0], tr.color[1], tr.color[2]))
-            .unwrap_or(T.accent);
+            .unwrap_or(theme().accent);
         for (i, n) in notes.iter().enumerate() {
             let y = self.row_y_full(rect, n.note);
             if y + self.row_h < rect.top() || y > rect.bottom() {
@@ -1571,9 +1946,9 @@ impl PianoRoll {
                 ),
                 NoteColorMode::Channel => {
                     let palette = [
-                        T.accent,
-                        T.accent_hot,
-                        T.accent_gold,
+                        theme().accent,
+                        theme().accent_hot,
+                        theme().accent_gold,
                         Color32::from_rgb(90, 180, 255),
                         Color32::from_rgb(255, 140, 90),
                         Color32::from_rgb(180, 120, 255),
@@ -1610,7 +1985,7 @@ impl PianoRoll {
                 Stroke::new(
                     1.0,
                     if self.sel.contains(&i) {
-                        T.accent_gold
+                        theme().accent_gold
                     } else {
                         Color32::from_rgba_unmultiplied(0, 0, 0, 55)
                     },
@@ -1622,7 +1997,7 @@ impl PianoRoll {
                     Align2::RIGHT_TOP,
                     format!("{}%", (n.probability * 100.0).round() as i32),
                     FontId::proportional(8.0),
-                    T.text_dim,
+                    theme().text_dim,
                 );
             }
             if n.occurrence > 0 {
@@ -1631,15 +2006,15 @@ impl PianoRoll {
                     Align2::LEFT_BOTTOM,
                     format!("O{}", n.occurrence),
                     FontId::proportional(8.0),
-                    T.accent_hot,
+                    theme().accent_hot,
                 );
             }
             if self.px_per_tick >= LABEL_ZOOM_THRESHOLD && w > 18.0 {
                 let lum = (col.r() as u16 + col.g() as u16 + col.b() as u16) / 3;
                 let txt_col = if lum > 140 {
-                    T.surface_0
+                    theme().surface_0
                 } else {
-                    T.text_primary
+                    theme().text_primary
                 };
                 p.text(
                     pos2(x + 3.0, y + self.row_h * 0.5),
@@ -1654,14 +2029,14 @@ impl PianoRoll {
             let x = rect.left() + shared.rt.playhead(t) as f32 * px;
             p.line_segment(
                 [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                Stroke::new(2.0, T.accent_hot),
+                Stroke::new(2.0, theme().accent_hot),
             );
             let tri = vec![
                 pos2(x - 5.0, rect.top()),
                 pos2(x + 5.0, rect.top()),
                 pos2(x, rect.top() + 8.0),
             ];
-            p.add(egui::Shape::convex_polygon(tri, T.accent_hot, Stroke::NONE));
+            p.add(egui::Shape::convex_polygon(tri, theme().accent_hot, Stroke::NONE));
         }
     }
 
@@ -1673,12 +2048,12 @@ impl PianoRoll {
                 p.rect_filled(
                     r,
                     Rounding::same(2.0),
-                    Color32::from_rgba_unmultiplied(T.accent.r(), T.accent.g(), T.accent.b(), 24),
+                    Color32::from_rgba_unmultiplied(theme().accent.r(), theme().accent.g(), theme().accent.b(), 24),
                 );
                 p.rect_stroke(
                     r,
                     Rounding::same(2.0),
-                    Stroke::new(1.0, T.accent.gamma_multiply(0.8)),
+                    Stroke::new(1.0, theme().accent.gamma_multiply(0.8)),
                 );
             }
         }
@@ -1686,18 +2061,18 @@ impl PianoRoll {
 
     fn paint_ruler(&self, ui: &egui::Ui, rect: Rect, loop_ticks: u32) {
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, Rounding::ZERO, T.surface_1);
+        p.rect_filled(rect, Rounding::ZERO, theme().surface_1);
         let px = self.px_per_tick;
         let bar_ticks = TICKS_PER_BAR as u32;
         if let Some((a, b)) = self.time_selection {
             let x0 = rect.left() + a.min(b) as f32 * px;
             let x1 = rect.left() + a.max(b) as f32 * px;
             let sr = Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom()));
-            p.rect_filled(sr, Rounding::ZERO, T.accent.gamma_multiply(0.18));
+            p.rect_filled(sr, Rounding::ZERO, theme().accent.gamma_multiply(0.18));
             p.rect_stroke(
                 sr,
                 Rounding::ZERO,
-                Stroke::new(1.0, T.accent.gamma_multiply(0.55)),
+                Stroke::new(1.0, theme().accent.gamma_multiply(0.55)),
             );
         }
         let mut t = 0u32;
@@ -1709,7 +2084,7 @@ impl PianoRoll {
                     pos2(x, rect.bottom() - if strong { 10.0 } else { 6.0 }),
                     pos2(x, rect.bottom()),
                 ],
-                Stroke::new(1.0, if strong { T.text_dim } else { T.border_strong }),
+                Stroke::new(1.0, if strong { theme().text_dim } else { theme().border_strong }),
             );
             if strong {
                 let bar = t / bar_ticks + 1;
@@ -1718,7 +2093,7 @@ impl PianoRoll {
                     Align2::LEFT_TOP,
                     format!("{}", bar),
                     FontId::proportional(9.0),
-                    T.text_dim,
+                    theme().text_dim,
                 );
             }
             t += self.quant.max(1);
@@ -1728,7 +2103,7 @@ impl PianoRoll {
                 pos2(rect.left(), rect.bottom() - 1.0),
                 pos2(rect.right(), rect.bottom() - 1.0),
             ],
-            Stroke::new(1.0, T.strip_border),
+            Stroke::new(1.0, theme().strip_border),
         );
     }
 
@@ -1791,8 +2166,19 @@ impl PianoRoll {
             }
             return false;
         };
+        let cur = pos;
+        let alt = resp.ctx.input(|i| i.modifiers.alt);
+        // El arrastre se detecta unos píxeles DESPUÉS de pulsar: las decisiones de inicio
+        // (¿nota?, ¿borde?, ¿crear?) se toman donde se PULSÓ, no donde ya está el ratón
+        // (antes, al agarrar el borde de una nota pequeña se creaba otra nota).
+        let pos = if resp.drag_started() {
+            resp.ctx.input(|i| i.pointer.press_origin()).unwrap_or(cur)
+        } else {
+            cur
+        };
         let px = self.px_per_tick;
-        let q = self.quant.max(1);
+        // Alt = sin cuadrícula
+        let q = roll_ui::effective_quant(self.quant, alt);
         let tk = ((pos.x - rect.left()) / px).max(0.0);
         let key = self.key_at_full(rect, pos.y);
         let hit = notes.iter().position(|n| {
@@ -1894,7 +2280,7 @@ impl PianoRoll {
                             ((tk / q as f32).floor() as u32 * q).min(loop_ticks.saturating_sub(1));
                         notes.push(MidiNote {
                             tick_start: start,
-                            tick_dur: q,
+                            tick_dur: self.quant.max(1),
                             note: key,
                             vel: 100,
                             channel: 0,
@@ -1965,7 +2351,7 @@ impl PianoRoll {
 
         if resp.dragged() {
             if let Some(b) = self.band.as_mut() {
-                b.cur = pos;
+                b.cur = cur;
                 let band_rect = Rect::from_two_pos(b.start, b.cur);
                 self.sel.clear();
                 for (i, n) in notes.iter().enumerate() {
@@ -1985,8 +2371,15 @@ impl PianoRoll {
                 } else {
                     d.start_x
                 };
-                let dt_ticks = ((pos.x - sx) / px / q as f32).round() as i32 * q as i32;
-                let dt_semis = ((d.start_y - pos.y) / self.row_h).round() as i32;
+                let dt_ticks = ((cur.x - sx) / px / q as f32).round() as i32 * q as i32;
+                let dt_semis = ((d.start_y - cur.y) / self.row_h).round() as i32;
+                // mover: recortar el desplazamiento del GRUPO para no deformar acordes ni ritmo
+                let (dt_ticks, dt_semis) = if d.resize {
+                    (dt_ticks, dt_semis)
+                } else {
+                    let pairs: Vec<(u32, u8)> = d.orig.iter().map(|o| (o.1, o.3)).collect();
+                    roll_ui::clamp_move(&pairs, dt_ticks, dt_semis, loop_ticks)
+                };
                 for (i, st0, du0, note0) in &d.orig {
                     if let Some(n) = notes.get_mut(*i) {
                         if d.resize {
@@ -2095,7 +2488,7 @@ impl PianoRoll {
 
     fn paint_keyboard(&self, ui: &egui::Ui, rect: Rect, notes: &[MidiNote]) {
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, Rounding::ZERO, T.surface_1);
+        p.rect_filled(rect, Rounding::ZERO, theme().surface_1);
         let top = self.top_key();
         let bottom = self.scroll_key as i32;
         for key in (bottom..=top).rev() {
@@ -2118,17 +2511,17 @@ impl PianoRoll {
                     vec2(rect.width() * 0.62, self.row_h - 2.0),
                 );
                 let bg = if selected_pitch {
-                    T.accent.gamma_multiply(0.7)
+                    theme().accent.gamma_multiply(0.7)
                 } else if has_note {
-                    T.surface_2
+                    theme().surface_2
                 } else {
-                    T.surface_0
+                    theme().surface_0
                 };
                 p.rect_filled(r, Rounding::same(2.0), bg);
-                p.rect_stroke(r, Rounding::same(2.0), Stroke::new(1.0, T.border));
+                p.rect_stroke(r, Rounding::same(2.0), Stroke::new(1.0, theme().border));
             } else {
                 let bg = if selected_pitch {
-                    T.accent.gamma_multiply(0.45)
+                    theme().accent.gamma_multiply(0.45)
                 } else if has_note {
                     Color32::from_rgb(170, 205, 180)
                 } else if c_note {
@@ -2154,7 +2547,7 @@ impl PianoRoll {
                         Align2::RIGHT_CENTER,
                         key_name(key),
                         FontId::proportional(9.0),
-                        T.border,
+                        theme().border,
                     );
                 }
             }
@@ -2164,7 +2557,7 @@ impl PianoRoll {
                 pos2(rect.right() - 1.0, rect.top()),
                 pos2(rect.right() - 1.0, rect.bottom()),
             ],
-            Stroke::new(1.0, T.border),
+            Stroke::new(1.0, theme().border),
         );
     }
 
@@ -2219,13 +2612,13 @@ impl PianoRoll {
         shared: &SessionShared,
     ) {
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, Rounding::ZERO, T.surface_0);
+        p.rect_filled(rect, Rounding::ZERO, theme().surface_0);
         p.line_segment(
             [
                 pos2(rect.left(), rect.top()),
                 pos2(rect.right(), rect.top()),
             ],
-            Stroke::new(1.0, T.border),
+            Stroke::new(1.0, theme().border),
         );
         let px = self.px_per_tick;
         let track_col = shared
@@ -2235,7 +2628,7 @@ impl PianoRoll {
             .tracks
             .get(t)
             .map(|tr| Color32::from_rgb(tr.color[0], tr.color[1], tr.color[2]))
-            .unwrap_or(T.accent);
+            .unwrap_or(theme().accent);
         let label = match self.note_lane {
             NoteLane::Velocity => "Velocity",
             NoteLane::Release => "Release Velocity",
@@ -2252,7 +2645,7 @@ impl PianoRoll {
         ) {
             p.line_segment(
                 [pos2(rect.left(), mid), pos2(rect.right(), mid)],
-                Stroke::new(1.0, T.border_strong),
+                Stroke::new(1.0, theme().border_strong),
             );
         }
         for (i, n) in notes.iter().enumerate() {
@@ -2315,7 +2708,7 @@ impl PianoRoll {
             Align2::LEFT_TOP,
             label,
             FontId::proportional(9.0),
-            T.text_dim,
+            theme().text_dim,
         );
     }
 
@@ -2363,7 +2756,84 @@ impl PianoRoll {
         false
     }
 
-    fn copy_notes(&mut self, notes: &[MidiNote]) {
+    pub fn notes_op(&mut self, shared: &SessionShared, target: NoteTarget, op: NoteOp) -> String {
+        match target {
+            NoteTarget::Slot(t, s) => {
+                let mut notes = {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref()).map(|c| c.midi_notes.clone()).unwrap_or_default()
+                };
+                let loop_ticks = {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref()).map(|c| c.loop_bars.max(1) as u32 * lanzadera_core::TICKS_PER_BAR as u32).unwrap_or(lanzadera_core::TICKS_PER_BAR as u32)
+                };
+                let mut changed = false;
+                let msg = match op {
+                    NoteOp::SelectAll => { self.sel = (0..notes.len()).collect(); "Notas seleccionadas".to_string() }
+                    NoteOp::Copy => { self.copy_notes(&notes); "Notas copiadas".to_string() }
+                    NoteOp::Cut => { changed = self.cut_notes(&mut notes); if changed { "Notas cortadas".into() } else { String::new() } }
+                    NoteOp::Paste => { changed = self.paste_notes(&mut notes, loop_ticks); if changed { "Notas pegadas".into() } else { String::new() } }
+                    NoteOp::Duplicate => { changed = self.duplicate_notes(&mut notes, loop_ticks); if changed { "Notas duplicadas".into() } else { String::new() } }
+                    NoteOp::Delete => {
+                        if self.sel.is_empty() { String::new() } else {
+                            let mut idx = self.sel.clone(); idx.sort_unstable(); idx.dedup(); idx.reverse();
+                            for i in idx { if i < notes.len() { notes.remove(i); } }
+                            self.sel.clear(); changed = true; "Notas borradas".into()
+                        }
+                    }
+                };
+                if changed {
+                    shared.edit(|st| {
+                        if let Some(c) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()) {
+                            c.midi_notes = notes;
+                        }
+                    });
+                    shared.sync_midi(t, s);
+                }
+                msg
+            }
+            NoteTarget::Source(source_id) => {
+                // Caso embebido en Arranger: editar notas de la fuente MIDI.
+                let (mut notes, loop_ticks) = {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let src = st.arrangement.source(source_id);
+                    let notes = match src.map(|s| &s.kind) {
+                        Some(lanzadera_core::ClipSourceKind::Midi { notes, .. }) => notes.clone(),
+                        _ => Vec::new(),
+                    };
+                    let len: u32 = st.arrangement.clips.iter().find(|c| c.source_id == source_id).map(|c| c.length_tick.max(1) as u32).unwrap_or(lanzadera_core::TICKS_PER_BAR as u32);
+                    (notes, len)
+                };
+                let mut changed = false;
+                let msg = match op {
+                    NoteOp::SelectAll => { self.sel = (0..notes.len()).collect(); "Notas seleccionadas".to_string() }
+                    NoteOp::Copy => { self.copy_notes(&notes); "Notas copiadas".to_string() }
+                    NoteOp::Cut => { changed = self.cut_notes(&mut notes); if changed { "Notas cortadas".into() } else { String::new() } }
+                    NoteOp::Paste => { changed = self.paste_notes(&mut notes, loop_ticks); if changed { "Notas pegadas".into() } else { String::new() } }
+                    NoteOp::Duplicate => { changed = self.duplicate_notes(&mut notes, loop_ticks); if changed { "Notas duplicadas".into() } else { String::new() } }
+                    NoteOp::Delete => {
+                        if self.sel.is_empty() { String::new() } else {
+                            let mut idx = self.sel.clone(); idx.sort_unstable(); idx.dedup(); idx.reverse();
+                            for i in idx { if i < notes.len() { notes.remove(i); } }
+                            self.sel.clear(); changed = true; "Notas borradas".into()
+                        }
+                    }
+                };
+                if changed {
+                    shared.edit(|st| {
+                        if let Some(src) = st.arrangement.source_mut(source_id) {
+                            if let lanzadera_core::ClipSourceKind::Midi { notes: n, .. } = &mut src.kind {
+                                *n = notes.clone();
+                            }
+                        }
+                    });
+                }
+                msg
+            }
+        }
+    }
+
+    pub(crate) fn copy_notes(&mut self, notes: &[MidiNote]) {
         let src: Vec<MidiNote> = if self.sel.is_empty() {
             notes.to_vec()
         } else {
@@ -2385,7 +2855,7 @@ impl PianoRoll {
             .collect();
     }
 
-    fn cut_notes(&mut self, notes: &mut Vec<MidiNote>) -> bool {
+    pub(crate) fn cut_notes(&mut self, notes: &mut Vec<MidiNote>) -> bool {
         if self.sel.is_empty() {
             return false;
         }
@@ -2402,7 +2872,7 @@ impl PianoRoll {
         true
     }
 
-    fn paste_notes(&mut self, notes: &mut Vec<MidiNote>, loop_ticks: u32) -> bool {
+    pub(crate) fn paste_notes(&mut self, notes: &mut Vec<MidiNote>, loop_ticks: u32) -> bool {
         if self.note_clipboard.is_empty() {
             return false;
         }
@@ -2433,7 +2903,7 @@ impl PianoRoll {
         }
     }
 
-    fn duplicate_notes(&mut self, notes: &mut Vec<MidiNote>, loop_ticks: u32) -> bool {
+    pub(crate) fn duplicate_notes(&mut self, notes: &mut Vec<MidiNote>, loop_ticks: u32) -> bool {
         if self.sel.is_empty() {
             return false;
         }
@@ -2660,33 +3130,31 @@ fn make_unique_clip(shared: &SessionShared, t: usize, s: usize) {
     shared.edit(|st| {
         let mut bank = std::mem::take(&mut st.groove_pattern_bank);
         let mut ids: Vec<u64> = Vec::new();
-        if let Some(seq) = st
-            .tracks
-            .get(t)
-            .and_then(|tr| tr.clips.get(s))
-            .and_then(|c| c.as_ref())
-            .and_then(|c| c.groove_sequence.as_ref())
-        {
+        if let Some(seq) = st.tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref()).and_then(|c| c.groove_sequence.as_ref()) {
             ids = seq.blocks.iter().map(|b| b.pattern_id).collect();
         }
         ids.sort_unstable();
         ids.dedup();
+        // solo los compartidos (referenciados fuera de este clip)
         let mut remap: Vec<(u64, u64)> = Vec::new();
         for id in ids {
-            if let Some(new_id) = bank_duplicate(&mut bank, id) {
-                remap.push((id, new_id));
+            let mut uses_outside = 0usize;
+            for (ti,tr) in st.tracks.iter().enumerate() {
+                for (si, slot) in tr.clips.iter().enumerate() {
+                    if ti == t && si == s { continue; }
+                    let Some(c) = slot.as_ref() else { continue; };
+                    let Some(gs) = c.groove_sequence.as_ref() else { continue; };
+                    if gs.blocks.iter().any(|bb| bb.pattern_id == id) { uses_outside += 1; }
+                }
+            }
+            if uses_outside > 0 {
+                if let Some(new_id) = bank_duplicate(&mut bank, id) { remap.push((id, new_id)); }
             }
         }
-        if let Some(seq) = st
-            .tracks
-            .get_mut(t)
-            .and_then(|tr| tr.clips.get_mut(s))
-            .and_then(|c| c.as_mut())
-            .and_then(|c| c.groove_sequence.as_mut())
-        {
-            for b in &mut seq.blocks {
-                if let Some((_, n)) = remap.iter().find(|(o, _)| *o == b.pattern_id) {
-                    b.pattern_id = *n;
+        if !remap.is_empty() {
+            if let Some(seq) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()).and_then(|c| c.groove_sequence.as_mut()) {
+                for b in &mut seq.blocks {
+                    if let Some((_, n)) = remap.iter().find(|(o, _)| *o == b.pattern_id) { b.pattern_id = *n; }
                 }
             }
         }

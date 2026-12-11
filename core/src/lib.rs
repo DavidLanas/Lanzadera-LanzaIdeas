@@ -13,6 +13,7 @@ pub mod control;
 pub mod edit;
 pub mod groove;
 pub mod json;
+pub mod loop_steps;
 pub mod meter_scale;
 pub mod mixer_layout;
 pub mod modulation;
@@ -31,6 +32,7 @@ pub use arrangement::{
 };
 pub use audio_state::{ClipAudioRef, ClipMeta, SessionAudio, TrackAudio};
 pub use clip::{Clip, ClipState, FollowAction, LaunchMode, MidiNote, Quantize};
+pub use loop_steps::LoopSteps;
 pub use control::{ControlCmd, SCENE_CURSOR, TRACK_CURSOR};
 pub use modulation::{
     compile_mod_snapshot, compile_patch_rt, compile_track_patch_rt, AdsrParams, GrooveModTarget,

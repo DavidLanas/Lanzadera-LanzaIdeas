@@ -37,7 +37,7 @@ impl SessionView {
         } else {
             self.browser_path.display().to_string()
         };
-        ui.label(egui::RichText::new(path_line).color(T.text_dim).size(10.0));
+        ui.label(egui::RichText::new(path_line).color(theme().text_dim).size(10.0));
         ui.separator();
 
         egui::ScrollArea::vertical()
@@ -132,6 +132,139 @@ impl SessionView {
             });
     }
 
+    pub(super) fn browser_groove_tab(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("Carpeta de samples (Groove)")
+                    .size(11.0)
+                    .color(theme().text_dim),
+            );
+            let lib = lanzadera_engine::caja_drums::library_state::shared();
+            let (active_root, numbered, files_count, unclassified, loaded_total) = {
+                let g = lib.lock().unwrap_or_else(|e| e.into_inner());
+                (
+                    g.root.clone(),
+                    g.numbered,
+                    g.files.len(),
+                    g.unclassified().len(),
+                    g.loaded.iter().sum::<usize>(),
+                )
+            };
+            ui.label(
+                egui::RichText::new(format!("Activa: {}", if active_root.is_empty() { "(default)" } else { &active_root }))
+                    .size(10.0)
+                    .color(theme().text_dim),
+            );
+            ui.separator();
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} archivos · {} cargadas · {} sin clasificar{}",
+                    files_count,
+                    loaded_total,
+                    unclassified,
+                    if numbered { " · modo 00..24" } else { "" }
+                ))
+                .size(10.0)
+                .color(theme().text_dim),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("🏠").clicked() {
+                self.browser_path =
+                    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
+            }
+            if ui.button("⬆").clicked() {
+                if let Some(parent) = self.browser_path.parent() {
+                    self.browser_path = parent.to_path_buf();
+                }
+            }
+            let is_active = {
+                let lib = lanzadera_engine::caja_drums::library_state::shared();
+                let g = lib.lock().unwrap_or_else(|e| e.into_inner());
+                !g.root.is_empty() && std::path::PathBuf::from(&g.root) == self.browser_path
+            };
+            let btn = ui.add(egui::Button::new(if is_active {
+                "✅ Carpeta activa"
+            } else {
+                "Usar esta carpeta para Groove"
+            }));
+            if btn
+                .on_hover_text("Carga/recarga las muestras del Groove Machine desde esta carpeta")
+                .clicked()
+            {
+                let path = self.browser_path.to_string_lossy().to_string();
+                let lib = lanzadera_engine::caja_drums::library_state::shared();
+                let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+                g.set_root(&path);
+                g.request_rescan();
+                drop(g);
+                shared.edit(|st| st.groove_samples_root = path.clone());
+                self.dirty = true;
+                self.msg = format!("Groove: cargando muestras desde {}", path);
+            }
+            if ui
+                .button("🔄 Re-escanear")
+                .on_hover_text("Volver a escanear la carpeta activa")
+                .clicked()
+            {
+                let lib = lanzadera_engine::caja_drums::library_state::shared();
+                let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+                g.request_rescan();
+                self.msg = "Groove: re-escaneando muestras…".into();
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.browser_filter)
+                    .desired_width(180.0)
+                    .hint_text("filtrar"),
+            );
+        });
+
+        let cur = self.browser_path.to_string_lossy().to_string();
+        ui.label(egui::RichText::new(cur).color(theme().text_dim).size(10.0));
+        ui.separator();
+        ui.label(
+            egui::RichText::new("Navega a una carpeta y pulsa \"Usar esta carpeta para Groove\". Se aceptan WAV/FLAC/OGG/MP3/AIFF; se clasifican por nombre (kick, snare, etc.) o por subcarpetas 00..24.")
+                .size(10.0)
+                .color(theme().text_dim),
+        );
+        ui.add_space(4.0);
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let Ok(entries) = std::fs::read_dir(&self.browser_path) else {
+                    ui.label("No se pudo leer la carpeta.");
+                    return;
+                };
+
+                let mut items: Vec<_> = entries.flatten().collect();
+                items.sort_by_key(|e| (e.path().is_file(), e.file_name()));
+
+                for entry in items {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if !self.browser_filter.is_empty()
+                        && !name
+                            .to_lowercase()
+                            .contains(&self.browser_filter.to_lowercase())
+                    {
+                        continue;
+                    }
+                    if path.is_dir() {
+                        if ui.button(format!("📁 {}", name)).clicked() {
+                            self.browser_path = path;
+                        }
+                    } else if is_audio_file(&path) {
+                        ui.label(
+                            egui::RichText::new(format!("🎵 {}", name))
+                                .size(11.0)
+                                .color(theme().text_dim),
+                        );
+                    }
+                }
+            });
+    }
+
     pub(super) fn browser_rescan(&mut self) {
         if self.scan_rx.is_some() {
             return;
@@ -212,7 +345,7 @@ impl SessionView {
             _ => format!("Pista {}", t + 1),
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(format!("Destino: {}", destino)).color(T.text_dim));
+            ui.label(egui::RichText::new(format!("Destino: {}", destino)).color(theme().text_dim));
             if lanzadera_engine::CLAP_ENABLED
                 && ui
                     .selectable_label(self.browser_mode == BrowserMode::Clap, "CLAP")
@@ -262,7 +395,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new("escaneando...")
                         .size(10.0)
-                        .color(T.text_dim),
+                        .color(theme().text_dim),
                 );
             }
         });
@@ -284,7 +417,7 @@ impl SessionView {
             ui.label(
                 egui::RichText::new("Preset plugin:")
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
             let (fmt, plugin_id, kind, slot_index, target_track) = {
                 let st = shared.state.lock().unwrap();
@@ -539,13 +672,13 @@ impl SessionView {
                                 ui.label(
                                     egui::RichText::new(kind.label())
                                         .size(9.0)
-                                        .color(T.accent_gold),
+                                        .color(theme().accent_gold),
                                 );
                             });
                             ui.label(
                                 egui::RichText::new(trunc(path, 56))
                                     .size(9.0)
-                                    .color(T.text_dim),
+                                    .color(theme().text_dim),
                             );
                         });
                     });
@@ -553,7 +686,7 @@ impl SessionView {
                 if shown == 0 {
                     ui.label(
                         egui::RichText::new("Sin resultados para el filtro/tipo actual.")
-                            .color(T.text_dim),
+                            .color(theme().text_dim),
                     );
                 }
             });

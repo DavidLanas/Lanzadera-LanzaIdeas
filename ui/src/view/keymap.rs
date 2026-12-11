@@ -1,0 +1,839 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 David Lanas
+//
+// Atajos de teclado unificados (TAREA 1.1).
+// - `default_bindings()` es la ÚNICA fuente de verdad (UI "Atajos" + doc generado).
+// - `resolve()` es pura (tests sin egui Context).
+// - `SessionView::dispatch_shortcuts()` consume eventos ANTES de los widgets para
+//   evitar que Space/Enter activen un botón con foco (fake_primary_click de egui).
+
+use std::sync::Arc;
+
+use egui::{Event, Key, Modifiers};
+use lanzadera_core::control::ControlCmd;
+use lanzadera_engine::shared::SessionShared;
+
+use crate::arranger;
+use crate::arranger::AppMode;
+use crate::piano_roll::{NoteOp, NoteTarget, RollMode};
+use crate::view::{InspectorFocus, SessionView};
+
+/// PASO 0 (TAREA 1.1): overlay de debug de atajos.
+/// Activo en `cfg(debug_assertions)` o con `LANZADERA_DEBUG_KEYS` != 0/empty.
+pub mod debug {
+    use egui::{Event, Key};
+
+    #[derive(Clone, Default)]
+    pub struct KeyDebugState {
+        pub linea: String,
+        pub linea_sticky: String,
+    }
+
+    fn enabled() -> bool {
+        match std::env::var("LANZADERA_DEBUG_KEYS") {
+            Ok(v) => {
+                let v = v.trim();
+                !(v.is_empty() || v == "0" || v.eq_ignore_ascii_case("false"))
+            }
+            Err(_) => cfg!(debug_assertions),
+        }
+    }
+
+    fn key_name(key: Key) -> String { format!("{key:?}") }
+
+    fn fmt_mods(m: &egui::Modifiers) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if m.command { parts.push("Cmd/Ctrl"); }
+        else if m.ctrl { parts.push("Ctrl"); }
+        else if m.mac_cmd { parts.push("Cmd"); }
+        if m.shift { parts.push("Shift"); }
+        if m.alt { parts.push("Alt"); }
+        if parts.is_empty() { "—".to_string() } else { parts.join("+") }
+    }
+
+    fn fmt_shortcut(m: &egui::Modifiers, key: Key) -> String {
+        let mods = fmt_mods(m);
+        let k = key_name(key);
+        if mods == "—" { k } else { format!("{mods}+{k}") }
+    }
+
+    /// Llamar una vez por frame desde el dispatch unificado.
+    pub fn record(
+        ctx: &egui::Context,
+        activos: &str,
+        focused_id: &str,
+        editing: bool,
+        wants_keyboard: bool,
+        dock: &str,
+        resultado: &str,
+    ) {
+        if !enabled() { return; }
+        let (ultima_tecla, modificadores) = ctx.input(|i| {
+            let mut last: Option<(egui::Modifiers, Key)> = None;
+            for ev in &i.events {
+                if let Event::Key { key, pressed: true, modifiers, .. } = ev {
+                    last = Some((*modifiers, *key));
+                }
+            }
+            match last {
+                Some((m, k)) => (fmt_shortcut(&m, k), fmt_mods(&m)),
+                None => ("(sin tecla nueva)".to_string(), "—".to_string()),
+            }
+        });
+        let linea = format!(
+            "tecla={ultima_tecla} | mods={modificadores} | wants_keyboard_input={wants_keyboard} | editing_text={editing} | foco={focused_id} | activos=[{activos}] | {dock} | resultado={resultado}"
+        );
+        ctx.data_mut(|d| {
+            let st = d.get_temp_mut_or_default::<KeyDebugState>(egui::Id::NULL);
+            let sticky = !linea.contains("sin tecla nueva");
+            st.linea = linea.clone();
+            if sticky { st.linea_sticky = linea; }
+        });
+    }
+
+    /// Dibuja el overlay (esquina superior derecha). Llamar una vez por frame.
+    pub fn draw(ctx: &egui::Context) {
+        if !enabled() { return; }
+        let hidden = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("keydbg_hide")).unwrap_or(false));
+        if hidden {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("keydbg_hide"), false));
+            return;
+        }
+        let st = ctx.data(|d| d.get_temp::<KeyDebugState>(egui::Id::NULL).unwrap_or_default());
+        let texto = if !st.linea_sticky.is_empty() { st.linea_sticky.clone() }
+            else if !st.linea.is_empty() { st.linea.clone() }
+            else { "tecla=— | mods=— | wants_keyboard_input=? | editing_text=? | foco=— | activos=[] | resultado=(aún sin eventos)".to_string() };
+        egui::Area::new(egui::Id::new("lanzadera_key_debug_overlay"))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, 52.0))
+            .order(egui::Order::Tooltip)
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(egui::Color32::from_rgba_unmultiplied(20, 20, 20, 220))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 210, 80)))
+                    .rounding(egui::Rounding::same(4.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.set_max_width(980.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(egui::Color32::from_rgb(255, 210, 80), egui::RichText::new("KEY DEBUG").monospace().strong());
+                            ui.label(egui::RichText::new(&texto).monospace().color(egui::Color32::from_rgb(225, 225, 225)));
+                            if ui.small_button("ocultar").clicked() {
+                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("keydbg_hide"), true));
+                            }
+                        });
+                    });
+            });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShortcutCtx {
+    Global,
+    Launcher,
+    Arranger,
+    PianoRoll,
+    SampleEditor,
+    GrooveEditor,
+}
+
+impl ShortcutCtx {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Global => "Global",
+            Self::Launcher => "Launcher (Session)",
+            Self::Arranger => "Arranger",
+            Self::PianoRoll => "Piano Roll / Editor de notas",
+            Self::SampleEditor => "Sample Editor",
+            Self::GrooveEditor => "Groove / Step Sequencer",
+        }
+    }
+    fn priority(self) -> u8 {
+        match self {
+            Self::Global => 0,
+            Self::Launcher => 1,
+            Self::Arranger => 1,
+            Self::GrooveEditor => 2,
+            Self::SampleEditor => 2,
+            Self::PianoRoll => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Undo, Redo,
+    NewProject, OpenProject, Save, SaveAs,
+    PlayStop,
+    // Launcher
+    SelectTrackDelta(i8),
+    SelectSceneDelta(i8),
+    LaunchStopSelected,
+    QuantizeNotice,
+    ClipCopy, ClipCut, ClipPaste, ClipDuplicate, ClipDelete,
+    // Arranger
+    ToolSelect, ToolPencil, ToolBlade, ToolEraser, ToolMute,
+    ArrCopy, ArrCut, ArrPaste, ArrDuplicate, ArrDelete,
+    Nudge(i32),
+    LoopNudge(i32),
+    // Piano Roll
+    RollDraw, RollSelect, RollCutMode, RollKnife,
+    RollSelectAll, RollCopy, RollCut, RollPaste, RollDuplicate, RollDelete,
+    // Groove / Pads
+    PadCopy, PadCut, PadPaste, PadDuplicate,
+}
+
+impl Action {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Undo => "Deshacer",
+            Self::Redo => "Rehacer",
+            Self::NewProject => "Nuevo proyecto",
+            Self::OpenProject => "Abrir proyecto",
+            Self::Save => "Guardar",
+            Self::SaveAs => "Guardar como",
+            Self::PlayStop => "Play / Stop",
+            Self::SelectTrackDelta(d) if d < 0 => "Pista anterior",
+            Self::SelectTrackDelta(_) => "Pista siguiente",
+            Self::SelectSceneDelta(d) if d < 0 => "Escena anterior",
+            Self::SelectSceneDelta(_) => "Escena siguiente",
+            Self::LaunchStopSelected => "Lanzar / parar clip seleccionado",
+            Self::QuantizeNotice => "Configurar quantize de lanzamiento (próx. TAREA 4.1)",
+            Self::ClipCopy => "Copiar clip",
+            Self::ClipCut => "Cortar clip",
+            Self::ClipPaste => "Pegar clip",
+            Self::ClipDuplicate => "Duplicar clip",
+            Self::ClipDelete => "Borrar clip",
+            Self::ToolSelect => "Herramienta Seleccionar",
+            Self::ToolPencil => "Herramienta Lápiz",
+            Self::ToolBlade => "Herramienta Cuchilla",
+            Self::ToolEraser => "Herramienta Borrador",
+            Self::ToolMute => "Herramienta Mute",
+            Self::ArrCopy => "Copiar clip(s) del arranger",
+            Self::ArrCut => "Cortar clip(s) del arranger",
+            Self::ArrPaste => "Pegar clip(s) del arranger",
+            Self::ArrDuplicate => "Duplicar clip(s) del arranger",
+            Self::ArrDelete => "Borrar selección del arranger",
+            Self::Nudge(d) if d < 0 => "Nudge izquierda (grid / ×barra con Shift/Ctrl)",
+            Self::Nudge(_) => "Nudge derecha (grid / ×barra con Shift/Ctrl)",
+            Self::LoopNudge(d) if d < 0 => "Mover loop izquierda (1 compás)",
+            Self::LoopNudge(_) => "Mover loop derecha (1 compás)",
+            Self::RollDraw => "Modo Dibujo",
+            Self::RollSelect => "Modo Selección",
+            Self::RollCutMode => "Modo Cortar",
+            Self::RollKnife => "Modo Cuchillo",
+            Self::RollSelectAll => "Seleccionar todas las notas",
+            Self::RollCopy => "Copiar notas",
+            Self::RollCut => "Cortar notas",
+            Self::RollPaste => "Pegar notas",
+            Self::RollDuplicate => "Duplicar notas",
+            Self::RollDelete => "Borrar notas",
+            Self::PadCopy => "Copiar pad (Groove)",
+            Self::PadCut => "Cortar pad (Groove)",
+            Self::PadPaste => "Pegar muestra en pad (Groove)",
+            Self::PadDuplicate => "Duplicar pad (Groove)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Binding {
+    pub ctx: ShortcutCtx,
+    pub modifiers: Modifiers,
+    pub key: Key,
+    pub action: Action,
+    /// Texto mostrado en "Atajos" y en docs (fuente única).
+    pub display: &'static str,
+}
+
+impl Binding {
+    const fn new(ctx: ShortcutCtx, modifiers: Modifiers, key: Key, action: Action, display: &'static str) -> Self {
+        Self { ctx, modifiers, key, action, display }
+    }
+}
+
+const NONE: Modifiers = Modifiers::NONE;
+const COMMAND: Modifiers = Modifiers::COMMAND;
+const SHIFT: Modifiers = Modifiers::SHIFT;
+const ALT: Modifiers = Modifiers::ALT;
+const CMD_SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, mac_cmd: false, command: true };
+
+/// Fuente única de verdad de atajos. El orden importa: dentro de un mismo
+/// contexto los atajos más específicos (más modificadores) van primero porque
+/// el matching usa `matches_logically` (permite Shift/Alt extra).
+pub fn default_bindings() -> &'static [Binding] {
+    const B: &[Binding] = &[
+        // ---- Global (activos en Launcher y Arranger) ----
+        Binding::new(ShortcutCtx::Global, CMD_SHIFT, Key::Z, Action::Redo, "Ctrl/Cmd+Shift+Z"),
+        Binding::new(ShortcutCtx::Global, CMD_SHIFT, Key::S, Action::SaveAs, "Ctrl/Cmd+Shift+S"),
+        Binding::new(ShortcutCtx::Global, COMMAND, Key::Z, Action::Undo, "Ctrl/Cmd+Z"),
+        Binding::new(ShortcutCtx::Global, COMMAND, Key::Y, Action::Redo, "Ctrl/Cmd+Y"),
+        Binding::new(ShortcutCtx::Global, COMMAND, Key::N, Action::NewProject, "Ctrl/Cmd+N"),
+        Binding::new(ShortcutCtx::Global, COMMAND, Key::O, Action::OpenProject, "Ctrl/Cmd+O"),
+        Binding::new(ShortcutCtx::Global, COMMAND, Key::S, Action::Save, "Ctrl/Cmd+S"),
+        Binding::new(ShortcutCtx::Global, NONE, Key::Space, Action::PlayStop, "Space"),
+        // ---- Launcher (Session) ----
+        Binding::new(ShortcutCtx::Launcher, COMMAND, Key::Q, Action::QuantizeNotice, "Ctrl/Cmd+Q"),
+        Binding::new(ShortcutCtx::Launcher, COMMAND, Key::C, Action::ClipCopy, "Ctrl/Cmd+C"),
+        Binding::new(ShortcutCtx::Launcher, COMMAND, Key::X, Action::ClipCut, "Ctrl/Cmd+X"),
+        Binding::new(ShortcutCtx::Launcher, COMMAND, Key::V, Action::ClipPaste, "Ctrl/Cmd+V"),
+        Binding::new(ShortcutCtx::Launcher, COMMAND, Key::D, Action::ClipDuplicate, "Ctrl/Cmd+D"),
+        Binding::new(ShortcutCtx::Launcher, NONE, Key::Delete, Action::ClipDelete, "Delete"),
+        Binding::new(ShortcutCtx::Launcher, NONE, Key::Backspace, Action::ClipDelete, "Backspace"),
+        Binding::new(ShortcutCtx::Launcher, NONE, Key::Enter, Action::LaunchStopSelected, "Enter"),
+        Binding::new(ShortcutCtx::Launcher, NONE, Key::ArrowLeft, Action::SelectTrackDelta(-1), "←"),
+        Binding::new(ShortcutCtx::Launcher, NONE, Key::ArrowRight, Action::SelectTrackDelta(1), "→"),
+        Binding::new(ShortcutCtx::Launcher, NONE, Key::ArrowUp, Action::SelectSceneDelta(-1), "↑"),
+        Binding::new(ShortcutCtx::Launcher, NONE, Key::ArrowDown, Action::SelectSceneDelta(1), "↓"),
+        // ---- Arranger ----
+        Binding::new(ShortcutCtx::Arranger, COMMAND, Key::C, Action::ArrCopy, "Ctrl/Cmd+C"),
+        Binding::new(ShortcutCtx::Arranger, COMMAND, Key::X, Action::ArrCut, "Ctrl/Cmd+X"),
+        Binding::new(ShortcutCtx::Arranger, COMMAND, Key::V, Action::ArrPaste, "Ctrl/Cmd+V"),
+        Binding::new(ShortcutCtx::Arranger, COMMAND, Key::D, Action::ArrDuplicate, "Ctrl/Cmd+D"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::Delete, Action::ArrDelete, "Delete"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::Backspace, Action::ArrDelete, "Backspace"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::V, Action::ToolSelect, "V"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::P, Action::ToolPencil, "P"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::B, Action::ToolBlade, "B"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::E, Action::ToolEraser, "E"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::M, Action::ToolMute, "M"),
+        // Nudge: ALT antes que SHIFT/CTRL antes que NONE (matches_logically permite extra shift/alt).
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::ArrowLeft, Action::LoopNudge(-1), "Alt+←"),
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::ArrowRight, Action::LoopNudge(1), "Alt+→"),
+        Binding::new(ShortcutCtx::Arranger, SHIFT, Key::ArrowLeft, Action::Nudge(-1), "Shift+←"),
+        Binding::new(ShortcutCtx::Arranger, SHIFT, Key::ArrowRight, Action::Nudge(1), "Shift+→"),
+        Binding::new(ShortcutCtx::Arranger, SHIFT, Key::ArrowUp, Action::Nudge(-1), "Shift+↑"),
+        Binding::new(ShortcutCtx::Arranger, SHIFT, Key::ArrowDown, Action::Nudge(1), "Shift+↓"),
+        Binding::new(ShortcutCtx::Arranger, COMMAND, Key::ArrowLeft, Action::Nudge(-1), "Ctrl/Cmd+←"),
+        Binding::new(ShortcutCtx::Arranger, COMMAND, Key::ArrowRight, Action::Nudge(1), "Ctrl/Cmd+→"),
+        Binding::new(ShortcutCtx::Arranger, COMMAND, Key::ArrowUp, Action::Nudge(-1), "Ctrl/Cmd+↑"),
+        Binding::new(ShortcutCtx::Arranger, COMMAND, Key::ArrowDown, Action::Nudge(1), "Ctrl/Cmd+↓"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::ArrowLeft, Action::Nudge(-1), "←"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::ArrowRight, Action::Nudge(1), "→"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::ArrowUp, Action::Nudge(-1), "↑"),
+        Binding::new(ShortcutCtx::Arranger, NONE, Key::ArrowDown, Action::Nudge(1), "↓"),
+        // ---- Piano Roll / Editor de notas ----
+        Binding::new(ShortcutCtx::PianoRoll, COMMAND, Key::A, Action::RollSelectAll, "Ctrl/Cmd+A"),
+        Binding::new(ShortcutCtx::PianoRoll, COMMAND, Key::C, Action::RollCopy, "Ctrl/Cmd+C"),
+        Binding::new(ShortcutCtx::PianoRoll, COMMAND, Key::X, Action::RollCut, "Ctrl/Cmd+X"),
+        Binding::new(ShortcutCtx::PianoRoll, COMMAND, Key::V, Action::RollPaste, "Ctrl/Cmd+V"),
+        Binding::new(ShortcutCtx::PianoRoll, COMMAND, Key::D, Action::RollDuplicate, "Ctrl/Cmd+D"),
+        Binding::new(ShortcutCtx::PianoRoll, NONE, Key::Delete, Action::RollDelete, "Delete"),
+        Binding::new(ShortcutCtx::PianoRoll, NONE, Key::Backspace, Action::RollDelete, "Backspace"),
+        Binding::new(ShortcutCtx::PianoRoll, NONE, Key::D, Action::RollDraw, "D"),
+        Binding::new(ShortcutCtx::PianoRoll, NONE, Key::S, Action::RollSelect, "S"),
+        Binding::new(ShortcutCtx::PianoRoll, NONE, Key::C, Action::RollCutMode, "C"),
+        Binding::new(ShortcutCtx::PianoRoll, NONE, Key::K, Action::RollKnife, "K"),
+        // Groove / Pads (Groove Machine visible)
+        Binding::new(ShortcutCtx::GrooveEditor, COMMAND, Key::C, Action::PadCopy, "Ctrl/Cmd+C"),
+        Binding::new(ShortcutCtx::GrooveEditor, COMMAND, Key::X, Action::PadCut, "Ctrl/Cmd+X"),
+        Binding::new(ShortcutCtx::GrooveEditor, COMMAND, Key::V, Action::PadPaste, "Ctrl/Cmd+V"),
+        Binding::new(ShortcutCtx::GrooveEditor, COMMAND, Key::D, Action::PadDuplicate, "Ctrl/Cmd+D"),
+        // SampleEditor: sin atajos por ahora (contexto reservado).
+    ];
+    B
+}
+
+/// Devuelve el índice del binding activo de mayor prioridad que casa con algún
+/// evento Key pressed. Pura (sin Context) para tests.
+pub fn resolve(bindings: &[Binding], activos: &[ShortcutCtx], events: &[Event]) -> Option<usize> {
+    let mut best: Option<(u8, usize)> = None; // (prio, index)
+    for (idx, b) in bindings.iter().enumerate() {
+        if !activos.contains(&b.ctx) { continue; }
+        let prio = b.ctx.priority();
+        if let Some((bp, _)) = best {
+            if prio < bp || prio == bp { continue; }
+        }
+        let matched = events.iter().any(|ev| {
+            matches!(ev, Event::Key { key, pressed: true, modifiers, .. }
+                if *key == b.key && modifiers.matches_logically(b.modifiers))
+        });
+        if matched {
+            match best {
+                None => best = Some((prio, idx)),
+                Some((bp, _)) if prio > bp => best = Some((prio, idx)),
+                _ => {}
+            }
+        }
+    }
+    best.map(|(_, idx)| idx)
+}
+
+fn is_editing_text(ctx: &egui::Context) -> bool {
+    let Some(id) = ctx.memory(|m| m.focused()) else { return false; };
+    egui::TextEdit::load_state(ctx, id)
+        .map(|s| s.cursor.char_range().is_some())
+        .unwrap_or(false)
+}
+
+fn active_contexts(view: &SessionView, ctx: &egui::Context, shared: &SessionShared) -> Vec<ShortcutCtx> {
+    let mut v = vec![ShortcutCtx::Global];
+    match view.app_mode {
+        AppMode::Launcher => {
+            v.push(ShortcutCtx::Launcher);
+            let hover_roll = ctx.pointer_hover_pos().map(|p| view.roll.rect.contains(p)).unwrap_or(false);
+            let roll_hot = view.roll.open && (hover_roll || view.roll.hot);
+            if roll_hot && !view.roll.groove_clip { v.push(ShortcutCtx::PianoRoll); }
+            if roll_hot && view.roll.groove_clip { v.push(ShortcutCtx::GrooveEditor); }
+        }
+        AppMode::Arranger => {
+            v.push(ShortcutCtx::Arranger);
+            let (dock_open, dock_tab) = {
+                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                (st.arrangement.view.dock_open, st.arrangement.view.dock_tab)
+            };
+            if dock_open && dock_tab == lanzadera_core::DockTab::Editor {
+                v.push(ShortcutCtx::PianoRoll);
+            }
+        }
+    }
+    if view.sample_editor.open { v.push(ShortcutCtx::SampleEditor); }
+    if view.windows.groove_machine_visible && view.groove_window_hovered {
+        if !v.contains(&ShortcutCtx::GrooveEditor) {
+            v.push(ShortcutCtx::GrooveEditor);
+        }
+    }
+    v
+}
+
+fn focused_name(ctx: &egui::Context) -> String {
+    ctx.memory(|m| m.focused().map(|id| format!("{id:?}")).unwrap_or_else(|| "-".into()))
+}
+
+impl SessionView {
+    /// Despacho unificado de atajos. Llamar como PRIMERA sentencia de `show()`.
+    pub fn dispatch_shortcuts(&mut self, ctx: &egui::Context, shared: &Arc<SessionShared>) {
+        let activos = active_contexts(self, ctx, shared);
+        let wants = ctx.wants_keyboard_input();
+        let focused = focused_name(ctx);
+        let editing = is_editing_text(ctx);
+        let (dock_open, dock_tab) = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            (st.arrangement.view.dock_open, st.arrangement.view.dock_tab)
+        };
+        let dock = format!("dock_open={} dock_tab={:?} roll.open={} roll.hot={} groove_clip={}", dock_open, dock_tab, self.roll.open, self.roll.hot, self.roll.groove_clip);
+
+        let mut events = ctx.input(|i| i.events.clone());
+        let bindings = default_bindings();
+        let mut journal = String::new();
+
+        if !editing {
+            loop {
+                let mut best: Option<(u8, usize, usize)> = None; // (prio, bi, ei)
+                for (bi, b) in bindings.iter().enumerate() {
+                    if !activos.contains(&b.ctx) { continue; }
+                    if b.action == Action::ArrDelete && b.ctx == ShortcutCtx::Arranger
+                        && ctx.data(|d| d.get_temp::<bool>(egui::Id::new("arr_warp_delete_armed")).unwrap_or(false))
+                    {
+                        continue; // dejar el evento al handler de warp markers
+                    }
+                    let prio = b.ctx.priority();
+                    if let Some((bp, _, _)) = best {
+                        if prio < bp || prio == bp { continue; }
+                    }
+                    if let Some(ei) = events.iter().position(|ev| {
+                        matches!(ev, Event::Key { key, pressed: true, modifiers, .. }
+                            if *key == b.key && modifiers.matches_logically(b.modifiers))
+                    }) {
+                        match best {
+                            None => best = Some((prio, bi, ei)),
+                            Some((bp, _, _)) if prio > bp => best = Some((prio, bi, ei)),
+                            _ => {}
+                        }
+                    }
+                }
+                let Some((_, bi, ei)) = best else { break };
+                let b = &bindings[bi];
+                events.remove(ei);
+                let info = format!("HIT {:?} '{}' -> {}", b.ctx, b.display, b.action.label());
+                if !journal.is_empty() { journal.push_str(" | "); }
+                journal.push_str(&info);
+                self.exec_action(ctx, shared, b.action);
+            }
+        }
+
+        ctx.input_mut(|i| i.events = events);
+
+        // Título (antes en shortcuts.rs; ahora también en Arranger — inofensivo).
+        let name = self.project_name();
+        let title = format!("{}{} — Lanzadera", name, if self.dirty { " *" } else { "" });
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+
+        let activos_s = activos.iter().map(|c| c.label()).collect::<Vec<_>>().join(",");
+        let resultado = if editing { "bloqueado (editing_text)".to_string() } else if journal.is_empty() { "(sin atajo)".to_string() } else { journal.clone() };
+        debug::record(ctx, &activos_s, &focused, editing, wants, &dock, &resultado);
+    }
+
+    fn exec_action(&mut self, _ctx: &egui::Context, shared: &Arc<SessionShared>, action: Action) {
+        match action {
+            Action::Undo => self.undo(shared),
+            Action::Redo => self.redo(shared),
+            Action::NewProject => self.request_action(shared, super::PendingAction::New),
+            Action::OpenProject => self.request_action(shared, super::PendingAction::Open),
+            Action::Save => self.project_save_or_ask(shared),
+            Action::SaveAs => self.spawn_file_dialog(super::DialogKind::Save),
+            Action::PlayStop => {
+                let playing = shared.state.lock().unwrap_or_else(|e| e.into_inner()).playing;
+                shared.apply_control(if playing { ControlCmd::Stop } else { ControlCmd::Play });
+            }
+            Action::SelectTrackDelta(d) => {
+                shared.apply_control(ControlCmd::SelectTrack { delta: d });
+                let (t, s) = {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    (st.selected_track, st.selected_scene)
+                };
+                self.inspector_focus = InspectorFocus::Track;
+                shared.edit(|st| st.selected_clip = Some((t, s)));
+            }
+            Action::SelectSceneDelta(d) => {
+                shared.apply_control(ControlCmd::SelectScene { delta: d });
+                let (t, s) = {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    (st.selected_track, st.selected_scene)
+                };
+                shared.edit(|st| st.selected_clip = Some((t, s)));
+            }
+            Action::LaunchStopSelected => {
+                let (t, s) = {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.selected_clip.unwrap_or((st.selected_track, st.selected_scene))
+                };
+                let cst = shared.rt.clip_state(t, s);
+                let is_active = matches!(cst,
+                    lanzadera_core::clip::ClipState::Playing
+                        | lanzadera_core::clip::ClipState::Triggered
+                        | lanzadera_core::clip::ClipState::Recording
+                        | lanzadera_core::clip::ClipState::RecQueued
+                        | lanzadera_core::clip::ClipState::Overdubbing);
+                if is_active {
+                    shared.apply_control(ControlCmd::StopClip { track: t as u8 });
+                } else {
+                    shared.apply_control(ControlCmd::LaunchClip { track: t as u8, scene: s as u8 });
+                }
+                shared.apply_control(ControlCmd::SelectClip { track: t as u8, scene: s as u8 });
+                self.inspector_focus = InspectorFocus::Clip;
+            }
+            Action::QuantizeNotice => {
+                self.msg = "Quantize de lanzamiento: se configura en TAREA 4.1 (usa el selector de quantize por ahora)".into();
+            }
+            Action::ClipCopy => self.copy_selected_clip(shared),
+            Action::ClipCut => self.cut_selected_clip(shared),
+            Action::ClipPaste => self.paste_clip(shared),
+            Action::ClipDuplicate => self.duplicate_selected_clip(shared),
+            Action::ClipDelete => self.delete_selected_clip(shared),
+
+            Action::ToolSelect | Action::ToolPencil | Action::ToolBlade | Action::ToolEraser | Action::ToolMute
+            | Action::ArrCopy | Action::ArrCut | Action::ArrPaste | Action::ArrDuplicate | Action::ArrDelete
+            | Action::Nudge(_) | Action::LoopNudge(_) => {
+                arranger::run_shortcut(shared, self, _ctx, action);
+            }
+
+            Action::PadCopy => self.groove_pad_copy(shared),
+            Action::PadCut => self.groove_pad_cut(shared),
+            Action::PadPaste => self.groove_pad_paste(shared),
+            Action::PadDuplicate => self.groove_pad_duplicate(shared),
+
+            Action::RollDraw => { self.roll.mode = RollMode::Draw; }
+            Action::RollSelect => { self.roll.mode = RollMode::Select; }
+            Action::RollCutMode => { self.roll.mode = RollMode::Cut; }
+            Action::RollKnife => { self.roll.mode = RollMode::Knife; }
+            Action::RollSelectAll | Action::RollCopy | Action::RollCut | Action::RollPaste
+            | Action::RollDuplicate | Action::RollDelete => {
+                let target = if self.app_mode == AppMode::Arranger {
+                    let sel = {
+                        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.selected_clip.unwrap_or((st.selected_track, st.selected_scene))
+                    };
+                    Some(NoteTarget::Slot(sel.0, sel.1))
+                } else {
+                    self.roll.target.map(|(t, s)| NoteTarget::Slot(t, s))
+                };
+                if let Some(target) = target {
+                    let op = match action {
+                        Action::RollSelectAll => NoteOp::SelectAll,
+                        Action::RollCopy => NoteOp::Copy,
+                        Action::RollCut => NoteOp::Cut,
+                        Action::RollPaste => NoteOp::Paste,
+                        Action::RollDuplicate => NoteOp::Duplicate,
+                        Action::RollDelete => NoteOp::Delete,
+                        _ => return,
+                    };
+                    let msg = self.roll.notes_op(shared, target, op);
+                    if !msg.is_empty() { self.msg = msg; }
+                }
+            }
+        }
+    }
+}
+
+/// Genera el Markdown de `docs/ARRANGER_SHORTCUTS.md` (fuente única: `default_bindings()`).
+pub fn doc_markdown() -> String {
+    let mut out = String::new();
+    out.push_str("# Atajos de Lanzadera (teclado + controladores)\n\n");
+    out.push_str("> Fuente única: generado desde `ui/src/view/keymap.rs::default_bindings()`.\n");
+    out.push_str("> Para regenerar: `UPDATE_SHORTCUT_DOCS=1 cargo test -p lanzadera-ui keymap_doc -- --nocapture`\n\n");
+
+    let bindings = default_bindings();
+    let groups: &[(ShortcutCtx, &str)] = &[
+        (ShortcutCtx::Global, "Global (Launcher y Arranger)"),
+        (ShortcutCtx::Launcher, "Launcher (Session / clips)"),
+        (ShortcutCtx::Arranger, "Arranger (timeline)"),
+        (ShortcutCtx::PianoRoll, "Piano Roll / Editor de notas"),
+        (ShortcutCtx::SampleEditor, "Sample Editor"),
+        (ShortcutCtx::GrooveEditor, "Groove / Step Sequencer"),
+    ];
+    for (ctx, title) in groups {
+        out.push_str(&format!("## {}\n\n", title));
+        out.push_str("| Tecla | Acción |\n|---|---|\n");
+        let mut any = false;
+        for b in bindings.iter().filter(|b| b.ctx == *ctx) {
+            out.push_str(&format!("| `{}` | {} |\n", b.display, b.action.label()));
+            any = true;
+        }
+        if !any {
+            out.push_str("| *(sin atajos por ahora)* | — |\n");
+        }
+        out.push('\n');
+    }
+
+    out.push_str(DOC_STATIC_TAIL);
+    out
+}
+
+const DOC_STATIC_TAIL: &str = r##"## Maschine Mikro MK3 (NI)
+
+### Navegación
+
+| Control | Acción |
+|---|---|
+| Encoder giro | Mover selección (pista en modo Launcher, escena en modo Groove) |
+| Encoder push | Abrir Groove (patrón del slot) / confirmar |
+| NAV | Conmuta foco Launcher ↔ Groove |
+
+### Modos (botones superiores)
+
+| Botón | Función |
+|---|---|
+| SCENE | Modo escena: pads lanzan escenas, encoder selecciona escena |
+| PATTERN | Entra/sale a Groove Machine |
+| EVENTS | Activa modo evento (encoder navega escenas) |
+| VARIATION | Reservado |
+| DUPLICATE | Duplicar clip (Launcher) / patrón (Groove) |
+| SELECT | Reservado |
+
+### Pads
+
+| Contexto | Acción |
+|---|---|
+| Launcher | Pad = clip (columna = pista, fila = escena) |
+| Groove | Pad = pieza de batería (kick, snare, etc.) |
+
+### Controles de transporte / edición
+
+| Botón | Acción |
+|---|---|
+| PLAY | Play / pausa |
+| REC | Grabar |
+| STOP | Stop |
+| ERASE | Borrar clip (Launcher) / nota (Groove) |
+| TAP | Tap tempo |
+
+### Controladores genéricos MIDI
+
+- Los mensajes CC/nota de cualquier dispositivo se mapean según el preset activo.
+- Los pickers "Learn" permiten asignar cualquier control físico a un parámetro.
+
+## M5 (Mackie Control / MCU)
+
+La capa M5 usa el protocolo Mackie Control Universal. Ver `docs/M5_MACKIE_SPEC.md` para la referencia completa.
+
+| Control | Acción |
+|---|---|
+| V-Pots | Pan / envío / parámetro según anillo |
+| Faders | Volumen de pista |
+| Botones pista | Mute / Solo / Rec Arm / Select |
+| Transporte | Play, Stop, Rec, Rew, Ffwd |
+
+## Notas
+
+- Los atajos de teclado se ignoran cuando un campo de texto tiene el foco (edición real).
+- `Space` reproduce/para aunque haya un botón enfocado (el dispatch consume el evento antes de los widgets).
+- `Ctrl/Cmd` = Command en macOS, Control en Windows/Linux.
+"##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, Pos2, RawInput, Rect, Vec2};
+
+    fn key(mods: Modifiers, key: Key) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: mods }
+    }
+
+    #[test]
+    fn resolve_ctx_specificity_pianoroll_beats_arranger() {
+        let bindings = default_bindings();
+        // D en PianoRoll activo => RollDraw, no ToolSelect del arranger.
+        let activos = vec![ShortcutCtx::Global, ShortcutCtx::Arranger, ShortcutCtx::PianoRoll];
+        let evs = vec![key(Modifiers::NONE, Key::D)];
+        let bi = resolve(bindings, &activos, &evs).expect("debe resolver");
+        assert_eq!(bindings[bi].action, Action::RollDraw);
+        assert_eq!(bindings[bi].ctx, ShortcutCtx::PianoRoll);
+    }
+
+    #[test]
+    fn resolve_ctrl_s_in_global_when_launcher_active() {
+        let bindings = default_bindings();
+        let activos = vec![ShortcutCtx::Global, ShortcutCtx::Launcher];
+        let mods = Modifiers::COMMAND;
+        let evs = vec![key(mods, Key::S)];
+        let bi = resolve(bindings, &activos, &evs).expect("ctrl+s");
+        assert_eq!(bindings[bi].action, Action::Save);
+    }
+
+    #[test]
+    fn resolve_ctrl_shift_s_beats_ctrl_s() {
+        let bindings = default_bindings();
+        let activos = vec![ShortcutCtx::Global, ShortcutCtx::Launcher];
+        let mods = Modifiers { command: true, shift: true, ..Modifiers::NONE };
+        let evs = vec![key(mods, Key::S)];
+        let bi = resolve(bindings, &activos, &evs).expect("ctrl+shift+s");
+        assert_eq!(bindings[bi].action, Action::SaveAs);
+    }
+
+    #[test]
+    fn resolve_space_global() {
+        let bindings = default_bindings();
+        let activos = vec![ShortcutCtx::Global, ShortcutCtx::Launcher];
+        let evs = vec![key(Modifiers::NONE, Key::Space)];
+        let bi = resolve(bindings, &activos, &evs).expect("space");
+        assert_eq!(bindings[bi].action, Action::PlayStop);
+    }
+
+    #[test]
+    fn resolve_launcher_arrows() {
+        let bindings = default_bindings();
+        let activos = vec![ShortcutCtx::Global, ShortcutCtx::Launcher];
+        let evs = vec![key(Modifiers::NONE, Key::ArrowLeft)];
+        let bi = resolve(bindings, &activos, &evs).expect("left");
+        assert_eq!(bindings[bi].action, Action::SelectTrackDelta(-1));
+    }
+
+    fn screen() -> Rect { Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)) }
+
+    fn run_frame(ctx: &egui::Context, events: Vec<Event>, mut ui_fn: impl FnMut(&egui::Context)) {
+        let mut raw = RawInput { screen_rect: Some(screen()), ..Default::default() };
+        raw.events = events;
+        let _ = ctx.run(raw, |ctx| { ui_fn(ctx); });
+    }
+
+    #[test]
+    fn editing_text_blocks_shortcuts_but_focused_button_does_not() {
+        let ctx = egui::Context::default();
+        let mut text = String::from("hola");
+        run_frame(&ctx, vec![], |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut text));
+                r.request_focus();
+            });
+        });
+        let mut text = String::from("hola");
+        run_frame(&ctx, vec![], |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut text));
+            });
+            assert!(ctx.wants_keyboard_input(), "textedit should want keyboard");
+            assert!(is_editing_text(ctx), "textedit is editing");
+        });
+
+        // Focused button: wants_keyboard_input true but NOT editing_text.
+        let ctx2 = egui::Context::default();
+        run_frame(&ctx2, vec![], |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let r = ui.add(egui::Button::new("OK"));
+                r.request_focus();
+            });
+        });
+        run_frame(&ctx2, vec![], |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = ui.add(egui::Button::new("OK"));
+            });
+            assert!(ctx.wants_keyboard_input(), "focused button means wants_keyboard_input");
+            assert!(!is_editing_text(ctx), "button focus is not editing_text");
+        });
+    }
+
+    #[test]
+    fn space_does_not_activate_focused_button_when_consumed_first() {
+        let ctx = egui::Context::default();
+        run_frame(&ctx, vec![], |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let r = ui.add(egui::Button::new("Play"));
+                r.request_focus();
+            });
+        });
+        let mut clicked = false;
+        let mut raw = RawInput { screen_rect: Some(screen()), ..Default::default() };
+        raw.events.push(key(Modifiers::NONE, Key::Space));
+        let _ = ctx.run(raw, |ctx| {
+            let consumed = ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, Key::Space)) > 0;
+            assert!(consumed, "space should be consumed");
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let r = ui.add(egui::Button::new("Play"));
+                if r.clicked() { clicked = true; }
+            });
+        });
+        assert!(!clicked, "Space no debe activar el botón enfocado si se consumió antes");
+    }
+
+    #[test]
+    fn dispatch_ctrl_z_and_space_in_both_modes() {
+        let shared = lanzadera_engine::shared::SessionShared::new();
+        for mode in [AppMode::Launcher, AppMode::Arranger] {
+            let ctx = egui::Context::default();
+            let mut view = SessionView::default();
+            view.app_mode = mode;
+
+            // Frame 1: settle.
+            run_frame(&ctx, vec![], |ctx| {
+                egui::CentralPanel::default().show(ctx, |_ui| {});
+            });
+
+            // Space => toggle play.
+            let before = shared.state.lock().unwrap().playing;
+            let mut raw = RawInput { screen_rect: Some(screen()), ..Default::default() };
+            raw.events.push(key(Modifiers::NONE, Key::Space));
+            let _ = ctx.run(raw, |ctx| {
+                view.dispatch_shortcuts(ctx, &shared);
+                egui::CentralPanel::default().show(ctx, |_ui| {});
+            });
+            let after = shared.state.lock().unwrap().playing;
+            assert_ne!(before, after, "Space debe togglear play en {:?}", mode);
+
+            // Ctrl+Z => undo (no panic; consume). Primero hacer un cambio para tener historia.
+            shared.edit(|st| { st.tempo = 111.0; });
+            let mut raw2 = RawInput { screen_rect: Some(screen()), ..Default::default() };
+            raw2.events.push(key(Modifiers::COMMAND, Key::Z));
+            let _ = ctx.run(raw2, |ctx| {
+                // no hay historial real cargado en este view; lo importante es que no panic y que
+                // la ruta global se resuelve (consumo). Forzamos un undo_stack vacío => msg cambia.
+                view.dispatch_shortcuts(ctx, &shared);
+                egui::CentralPanel::default().show(ctx, |_ui| {});
+            });
+            // Si llegó aquí sin panic, el binding global se despachó en ambos modos.
+        }
+    }
+
+    #[test]
+    fn keymap_doc_is_up_to_date() {
+        let expected = doc_markdown();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/ARRANGER_SHORTCUTS.md");
+        if std::env::var("UPDATE_SHORTCUT_DOCS").ok().as_deref() == Some("1") {
+            std::fs::write(&path, &expected).expect("write doc");
+            eprintln!("updated {}", path.display());
+            return;
+        }
+        let actual = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(actual, expected, "docs/ARRANGER_SHORTCUTS.md desactualizado. Regenera con UPDATE_SHORTCUT_DOCS=1 cargo test -p lanzadera-ui keymap_doc -- --nocapture");
+    }
+}

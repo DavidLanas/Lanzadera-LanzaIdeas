@@ -27,6 +27,14 @@ pub enum Icon {
     FadeOut,
     Reverse,
     Normalize,
+    Knife,
+    Copy,
+    Paste,
+    Duplicate,
+    Quantize,
+    Eye,
+    Speaker,
+    Humanize,
 }
 
 pub fn icon_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Response {
@@ -71,23 +79,23 @@ fn icon_button_full(
     let resp = resp.on_hover_text(tip);
     let p = ui.painter();
     let bg = if !enabled {
-        crate::theme::T.panel
+        crate::theme::theme().panel
     } else if selected {
-        crate::theme::T.accent.gamma_multiply(0.35)
+        crate::theme::theme().accent.gamma_multiply(0.35)
     } else if resp.hovered() {
-        crate::theme::T.surface_3
+        crate::theme::theme().surface_3
     } else {
-        crate::theme::T.panel_raised
+        crate::theme::theme().panel_raised
     };
     p.rect_filled(rect, 4.0, bg);
-    p.rect_stroke(rect, 4.0, Stroke::new(1.0, crate::theme::T.border));
+    p.rect_stroke(rect, 4.0, Stroke::new(1.0, crate::theme::theme().border));
     let c = rect.center();
     let col = if !enabled {
-        crate::theme::T.text_disabled
+        crate::theme::theme().text_disabled
     } else if selected {
-        crate::theme::T.text_primary
+        crate::theme::theme().text_primary
     } else {
-        crate::theme::T.text_secondary
+        crate::theme::theme().text_secondary
     };
     let s = Stroke::new(1.2, col);
     match icon {
@@ -229,6 +237,73 @@ fn icon_button_full(
                 ],
                 s,
             );
+        }
+        Icon::Knife => {
+            // hoja de cuchillo en diagonal con el filo hacia abajo-izquierda
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(c.x + 5.5, c.y - 6.0),
+                    pos2(c.x + 1.5, c.y - 6.0),
+                    pos2(c.x - 5.5, c.y + 2.0),
+                    pos2(c.x - 3.0, c.y + 4.5),
+                ],
+                col.gamma_multiply(0.28),
+                s,
+            ));
+            p.line_segment([pos2(c.x - 1.0, c.y + 1.5), pos2(c.x + 4.0, c.y + 6.0)], Stroke::new(2.0, col));
+        }
+        Icon::Copy => {
+            let a = Rect::from_min_size(pos2(c.x - 6.0, c.y - 3.0), vec2(8.0, 9.0));
+            let b = Rect::from_min_size(pos2(c.x - 2.0, c.y - 6.5), vec2(8.0, 9.0));
+            p.rect_stroke(a, 1.0, s);
+            p.rect_filled(b, 1.0, crate::theme::T.panel_raised);
+            p.rect_stroke(b, 1.0, s);
+        }
+        Icon::Paste => {
+            let board = Rect::from_center_size(pos2(c.x, c.y + 1.0), vec2(11.0, 12.0));
+            p.rect_stroke(board, 1.5, s);
+            let clip = Rect::from_center_size(pos2(c.x, board.top()), vec2(5.0, 3.0));
+            p.rect_filled(clip, 1.0, col);
+            p.line_segment([pos2(c.x - 3.0, c.y + 1.0), pos2(c.x + 3.0, c.y + 1.0)], s);
+            p.line_segment([pos2(c.x - 3.0, c.y + 4.0), pos2(c.x + 1.0, c.y + 4.0)], s);
+        }
+        Icon::Duplicate => {
+            // dos bloques de nota, el segundo desplazado
+            p.rect_filled(Rect::from_min_size(pos2(c.x - 6.5, c.y - 5.0), vec2(8.0, 3.5)), 1.0, col.gamma_multiply(0.45));
+            p.rect_stroke(Rect::from_min_size(pos2(c.x - 6.5, c.y - 5.0), vec2(8.0, 3.5)), 1.0, s);
+            p.rect_filled(Rect::from_min_size(pos2(c.x - 1.5, c.y + 1.5), vec2(8.0, 3.5)), 1.0, col.gamma_multiply(0.45));
+            p.rect_stroke(Rect::from_min_size(pos2(c.x - 1.5, c.y + 1.5), vec2(8.0, 3.5)), 1.0, s);
+            p.line_segment([pos2(c.x + 3.5, c.y - 3.0), pos2(c.x + 3.5, c.y - 0.5)], s);
+        }
+        Icon::Quantize => {
+            // notas fuera de rejilla que caen sobre la línea
+            p.line_segment([pos2(c.x, c.y - 6.5), pos2(c.x, c.y + 6.5)], Stroke::new(1.0, col.gamma_multiply(0.6)));
+            p.rect_filled(Rect::from_min_size(pos2(c.x - 6.0, c.y - 4.5), vec2(5.0, 3.0)), 1.0, col);
+            p.rect_filled(Rect::from_min_size(pos2(c.x + 1.0, c.y + 1.5), vec2(5.0, 3.0)), 1.0, col);
+            p.line_segment([pos2(c.x - 6.5, c.y + 5.5), pos2(c.x + 6.5, c.y + 5.5)], Stroke::new(1.0, col.gamma_multiply(0.6)));
+        }
+        Icon::Eye => {
+            p.add(egui::Shape::closed_line(
+                vec![pos2(c.x - 7.0, c.y), pos2(c.x - 3.5, c.y - 3.5), pos2(c.x + 3.5, c.y - 3.5), pos2(c.x + 7.0, c.y), pos2(c.x + 3.5, c.y + 3.5), pos2(c.x - 3.5, c.y + 3.5)],
+                s,
+            ));
+            p.circle_filled(c, 2.0, col);
+        }
+        Icon::Speaker => {
+            p.add(egui::Shape::convex_polygon(
+                vec![pos2(c.x - 6.0, c.y - 2.5), pos2(c.x - 2.5, c.y - 2.5), pos2(c.x + 1.0, c.y - 5.5), pos2(c.x + 1.0, c.y + 5.5), pos2(c.x - 2.5, c.y + 2.5), pos2(c.x - 6.0, c.y + 2.5)],
+                col.gamma_multiply(0.3),
+                s,
+            ));
+            p.line_segment([pos2(c.x + 3.5, c.y - 2.5), pos2(c.x + 5.0, c.y - 4.0)], s);
+            p.line_segment([pos2(c.x + 4.0, c.y), pos2(c.x + 6.5, c.y)], s);
+            p.line_segment([pos2(c.x + 3.5, c.y + 2.5), pos2(c.x + 5.0, c.y + 4.0)], s);
+        }
+        Icon::Humanize => {
+            // cuatro notas ligeramente desalineadas
+            for (dx, dy, w) in [(-6.5f32, -4.5f32, 5.0f32), (-1.0, -1.5, 5.5), (-5.0, 1.5, 4.0), (1.5, 4.0, 5.0)] {
+                p.rect_filled(Rect::from_min_size(pos2(c.x + dx, c.y + dy), vec2(w, 2.5)), 1.0, col);
+            }
         }
         Icon::SetLoop => {
             // corchetes [ ] con una flecha de loop entre ellos

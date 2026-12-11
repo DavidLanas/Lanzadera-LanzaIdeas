@@ -3,8 +3,8 @@ use super::*;
 impl SessionView {
     pub(super) fn window_frame() -> egui::Frame {
         egui::Frame::none()
-            .fill(T.surface_0)
-            .stroke(Stroke::new(1.0, T.border))
+            .fill(theme().surface_0)
+            .stroke(Stroke::new(1.0, theme().border))
             .rounding(crate::theme::RADIUS.md)
     }
 
@@ -77,7 +77,7 @@ impl SessionView {
                     egui::RichText::new("SESSION")
                         .size(11.0)
                         .strong()
-                        .color(T.accent_gold),
+                        .color(theme().accent_gold),
                 );
                 ui.separator();
                 let (nt, ns) = {
@@ -88,7 +88,7 @@ impl SessionView {
                     ui.label(
                         egui::RichText::new(format!("{nt} pistas · {ns} escenas"))
                             .size(10.0)
-                            .color(T.text_dim),
+                            .color(theme().text_dim),
                     );
                 });
             });
@@ -367,6 +367,7 @@ impl SessionView {
                 );
                 ui.selectable_value(&mut self.browser_tab, BrowserTab::NoteFx, "🎼 Note FX");
                 ui.selectable_value(&mut self.browser_tab, BrowserTab::Fx, "FX");
+                ui.selectable_value(&mut self.browser_tab, BrowserTab::Groove, "🥁 Groove");
             });
             ui.separator();
 
@@ -377,6 +378,7 @@ impl SessionView {
                 }
                 BrowserTab::NoteFx => self.browser_plugins_tab(ui, shared, BrowserTarget::NoteFx),
                 BrowserTab::Fx => self.browser_plugins_tab(ui, shared, BrowserTarget::Fx),
+                BrowserTab::Groove => self.browser_groove_tab(ui, shared),
             }
         });
 
@@ -497,6 +499,9 @@ impl SessionView {
             }
         }
         self.windows.inspector_visible = open;
+
+        // Ventana desacoplada del analizador de espectro (Master).
+        self.master_spectrum.draw_window(ctx, shared, "master", "Espectro Master");
     }
 
     pub(super) fn mixer_window(

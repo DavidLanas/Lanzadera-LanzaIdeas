@@ -55,14 +55,14 @@ impl SessionView {
                     let enabled = shared.caja_sched.enabled.load(std::sync::atomic::Ordering::Relaxed);
                     if ui.add(
                         egui::Button::new(if enabled { "Motor ON" } else { "Motor OFF" })
-                            .fill(if enabled { T.clip_playing.gamma_multiply(0.55) } else { T.panel })
+                            .fill(if enabled { theme().clip_playing.gamma_multiply(0.55) } else { theme().panel })
                     ).clicked() {
                         shared.caja_sched.toggle();
                     }
 
                     let step = groove_head(shared);
                     if enabled && step != 255 {
-                        ui.label(egui::RichText::new(format!("Step {}/16", step + 1)).color(T.accent).size(11.0));
+                        ui.label(egui::RichText::new(format!("Step {}/16", step + 1)).color(theme().accent).size(11.0));
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -74,8 +74,63 @@ impl SessionView {
                         ui.add_space(4.0);
                         let r = ui.add(egui::Slider::new(&mut gm, 0.0..=1.5).text("GM Master").show_value(false));
                         if r.changed() { shared.apply_control(ControlCmd::SetGrooveMasterVol { value: gm }); }
-                        ui.label(egui::RichText::new(format!("OUT {:>4.1} dB", 20.0 * (gpeak.max(1e-5)).log10())).size(10.0).color(T.text_dim));
+                        ui.label(egui::RichText::new(format!("OUT {:>4.1} dB", 20.0 * (gpeak.max(1e-5)).log10())).size(10.0).color(theme().text_dim));
                     });
+                });
+
+                ui.separator();
+
+                // ── Contexto de edición: Global o Clip Groove ──
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Editando:").color(theme().text_dim).size(11.0));
+                    let mut bind = self.groove_edit_bind_clip;
+                    if ui.checkbox(&mut bind, "Clip seleccionado").on_hover_text("Cuando hay un clip Groove seleccionado, Rack/Step editan ese clip (patrones/variaciones/compases). Si no, editan el Groove global.").changed() {
+                        self.groove_edit_bind_clip = bind;
+                    }
+                    // Resolver clip objetivo
+                    let selected = shared.state.lock().unwrap_or_else(|e| e.into_inner()).selected_clip;
+                    let groove_track = shared.state.lock().unwrap_or_else(|e| e.into_inner()).tracks.iter().position(|t| t.name.eq_ignore_ascii_case("Groove"));
+                    let mut target: Option<(usize, usize)> = None;
+                    if self.groove_edit_bind_clip {
+                        if let Some((t,s)) = self.groove_edit_clip {
+                            // mantener si existe y es groove
+                            let ok = shared.state.lock().unwrap_or_else(|e| e.into_inner()).tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref()).map(|c| c.groove_sequence.is_some()).unwrap_or(false);
+                            if ok { target = Some((t,s)); }
+                        }
+                        if target.is_none() {
+                            if let (Some((t,s)), Some(gt)) = (selected, groove_track) {
+                                if t == gt {
+                                    let ok = shared.state.lock().unwrap_or_else(|e| e.into_inner()).tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref()).map(|c| c.groove_sequence.is_some()).unwrap_or(false);
+                                    if ok { target = Some((t,s)); }
+                                }
+                            }
+                        }
+                        self.groove_edit_clip = target;
+                    } else {
+                        // modo global explícito
+                        // no pisar groove_edit_clip, solo no usarlo
+                    }
+
+                    if self.groove_edit_bind_clip {
+                        if let Some((t,s)) = self.groove_edit_clip {
+                            let (name, bars, blocks) = {
+                                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                                let c = st.tracks.get(t).and_then(|tr| tr.clips.get(s)).and_then(|c| c.as_ref());
+                                let name = c.map(|c| c.name.clone()).unwrap_or_else(|| "Clip".into());
+                                let bars = c.map(|c| (c.effective_loop_ticks() as f32 / lanzadera_core::TICKS_PER_BAR as f32).ceil().max(1.0) as u32).unwrap_or(1);
+                                let blocks = c.and_then(|c| c.groove_sequence.as_ref()).map(|g| g.blocks.len()).unwrap_or(0);
+                                (name, bars, blocks)
+                            };
+                            ui.label(egui::RichText::new(format!("Clip: {} · {} comp · {} variaciones", name, bars, blocks)).color(theme().accent).size(11.0));
+                            if ui.button("Hacer único").on_hover_text("Clona los patrones usados por este clip para que editarlo no afecte a otros clips/global").clicked() {
+                                self.groove_make_clip_unique(shared, t, s);
+                            }
+                        } else {
+                            ui.label(egui::RichText::new("Groove global (sin clip Groove seleccionado)").color(theme().text_dim).size(11.0));
+                        }
+                    } else {
+                        ui.label(egui::RichText::new("Groove global").color(theme().text_dim).size(11.0));
+                    }
                 });
 
                 ui.separator();
@@ -83,7 +138,7 @@ impl SessionView {
                 // ── Presets del Groove (viven dentro del proyecto .lanzadera) ──
                 ui.horizontal_wrapped(|ui| {
                     let presets = shared.list_groove_presets();
-                    ui.label(egui::RichText::new("Preset").color(T.text_dim).size(11.0));
+                    ui.label(egui::RichText::new("Preset").color(theme().text_dim).size(11.0));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.groove_preset_name)
                             .desired_width(130.0)
@@ -251,7 +306,7 @@ impl SessionView {
                     let favorites = shared.list_groove_bank_favorites();
                     if !favorites.is_empty() {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new("Favoritos").color(T.text_dim).size(10.0));
+                            ui.label(egui::RichText::new("Favoritos").color(theme().text_dim).size(10.0));
                             for favorite in &favorites {
                                 let path = std::path::PathBuf::from(favorite);
                                 let label = path.file_name()
@@ -267,7 +322,7 @@ impl SessionView {
                     let recents = shared.list_recent_groove_banks();
                     if !recents.is_empty() {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new("Recientes").color(T.text_dim).size(10.0));
+                            ui.label(egui::RichText::new("Recientes").color(theme().text_dim).size(10.0));
                             for recent in &recents {
                                 let path = std::path::PathBuf::from(recent);
                                 let label = path.file_name()
@@ -326,7 +381,7 @@ impl SessionView {
                     if let Some(path) = self.groove_bank_selected.clone() {
                         ui.label(
                             egui::RichText::new(path.display().to_string())
-                                .color(T.text_dim)
+                                .color(theme().text_dim)
                                 .size(10.0),
                         );
                         if ui.button("Preparar importación…").clicked() {
@@ -387,7 +442,7 @@ impl SessionView {
                 let mut selected_slot = active_slot;
 
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("Slots rápidos").color(T.text_dim).size(11.0));
+                    ui.label(egui::RichText::new("Slots rápidos").color(theme().text_dim).size(11.0));
 
                     for slot in 0..8 {
                         let label = match &slot_names[slot] {
@@ -419,7 +474,7 @@ impl SessionView {
                             selected_slot + 1,
                             active_name
                         ))
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .size(11.0),
                     );
 
@@ -491,19 +546,80 @@ impl SessionView {
                 }
             });
 
-        if resp.is_some() {
+        if let Some(r) = &resp {
+            let rect = r.response.rect;
+            self.groove_window_rect = rect;
+            self.groove_window_hovered =
+                r.response.hovered() || ctx.pointer_hover_pos().map(|p| rect.contains(p)).unwrap_or(false);
             let area_id = egui::Id::new("Groove Machine");
-            let rect = ctx.memory(|mem| mem.area_rect(area_id));
-            if let Some(r) = rect {
-                self.windows.groove_pos = Some(r.min);
+            let mem_rect = ctx.memory(|mem| mem.area_rect(area_id));
+            if let Some(mr) = mem_rect {
+                self.windows.groove_pos = Some(mr.min);
                 // Persistir tamaño real siempre que no estemos en frames de fixed_size de apply.
                 if !apply_layout || self.window_layout_apply_frames == 1 {
-                    self.windows.groove_size = Some(r.size());
+                    self.windows.groove_size = Some(mr.size());
                 }
             }
+        } else {
+            self.groove_window_hovered = false;
+            self.groove_window_rect = egui::Rect::NOTHING;
         }
         // Window visibility is independent of `CajaSchedulerShared::enabled`, `view_mode`, and `app_mode`.
         self.windows.groove_machine_visible = open;
+    }
+
+    /// Clona los patrones usados por el clip Groove para que su edición no afecte a otros.
+    /// Solo clona patrones que estén compartidos (referenciados fuera de este clip).
+    pub(in crate::view) fn groove_make_clip_unique(&mut self, shared: &SessionShared, track: usize, scene: usize) {
+        // detectar si hay patrones compartidos
+        let shared_ids = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(clip) = st.tracks.get(track).and_then(|tr| tr.clips.get(scene)).and_then(|c| c.as_ref()) else { return; };
+            let Some(seq) = clip.groove_sequence.as_ref() else { return; };
+            let mut needed: Vec<u64> = Vec::new();
+            for b in &seq.blocks {
+                let pid = b.pattern_id;
+                let mut uses_outside: usize = 0;
+                for (ti,tr) in st.tracks.iter().enumerate() {
+                    for (si, slot) in tr.clips.iter().enumerate() {
+                        let Some(c) = slot.as_ref() else { continue; };
+                        let Some(gs) = c.groove_sequence.as_ref() else { continue; };
+                        for bb in &gs.blocks {
+                            if bb.pattern_id == pid {
+                                if !(ti == track && si == scene) { uses_outside += 1; }
+                            }
+                        }
+                    }
+                }
+                // también considerar si el mismo pattern aparece como "global" (bank) sin otra ref: conservador, clonar si hay cualquier uso fuera
+                if uses_outside > 0 { needed.push(pid); }
+            }
+            needed.sort(); needed.dedup();
+            needed
+        };
+        if shared_ids.is_empty() {
+            self.msg = "Clip Groove: patrones ya son únicos".into();
+            return;
+        }
+        self.history_push_now(shared);
+        let mut changed = false;
+        shared.edit(|st| {
+            let Some(slot) = st.tracks.get_mut(track).and_then(|tr| tr.clips.get_mut(scene)) else { return; };
+            let Some(clip) = slot.as_mut() else { return; };
+            let Some(seq) = clip.groove_sequence.as_mut() else { return; };
+            for block in seq.blocks.iter_mut() {
+                if shared_ids.contains(&block.pattern_id) {
+                    if let Some(new_id) = st.groove_pattern_bank.duplicate(block.pattern_id) {
+                        block.pattern_id = new_id;
+                        changed = true;
+                    }
+                }
+            }
+        });
+        if changed {
+            self.dirty = true;
+            self.msg = "Clip Groove: patrones compartidos hechos únicos".into();
+        }
     }
 
     pub(in crate::view) fn groove_track_color_picker(
@@ -600,7 +716,7 @@ impl SessionView {
             ui.label(
                 egui::RichText::new("Color pista")
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
             egui::ComboBox::from_id_source("groove_track_color_palette_combo")
                 .width(90.0)
@@ -647,9 +763,9 @@ impl SessionView {
                         egui::Stroke::new(
                             if selected { 2.0 } else { 1.0 },
                             if selected {
-                                T.accent_gold
+                                theme().accent_gold
                             } else {
-                                T.strip_border
+                                theme().strip_border
                             },
                         ),
                     );

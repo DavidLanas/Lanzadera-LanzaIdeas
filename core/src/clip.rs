@@ -111,6 +111,9 @@ pub struct Clip {
     /// Warp markers básicos (source_tick, local_tick).
     #[serde(default)]
     pub warp_markers: Vec<crate::arrangement::WarpMarker>,
+    /// Patrón de repetición por pasadas de loop (1..=8). Default = loop constante.
+    #[serde(default)]
+    pub loop_steps: crate::loop_steps::LoopSteps,
 }
 
 impl Clip {
@@ -158,6 +161,20 @@ impl Clip {
             self.loop_bars.max(1) as u64 * TICKS_PER_BAR
         }
     }
+
+    /// Cuantiza el inicio del clip de audio al grid (snap de loop_start_sec).
+    pub fn quantize_audio_start_to_grid(&mut self, tempo_bpm: f64, grid: crate::clip::Quantize) {
+        let grid_ticks = grid.ticks();
+        if grid_ticks == 0 {
+            self.loop_start_sec = 0.0;
+            return;
+        }
+        let ticks_per_sec = (tempo_bpm.max(20.0) / 60.0) * (crate::PPQ as f64);
+        if ticks_per_sec <= 0.0 { return; }
+        let start_ticks = (self.loop_start_sec as f64 * ticks_per_sec).max(0.0);
+        let snapped = ((start_ticks / grid_ticks as f64).round() * grid_ticks as f64).max(0.0);
+        self.loop_start_sec = (snapped / ticks_per_sec) as f32;
+    }
 }
 
 fn default_probability() -> f32 {
@@ -199,6 +216,7 @@ impl Default for Clip {
             playback_rate: 1.0,
             preserve_pitch: true,
             warp_markers: Vec::new(),
+            loop_steps: crate::loop_steps::LoopSteps::default(),
         }
     }
 }

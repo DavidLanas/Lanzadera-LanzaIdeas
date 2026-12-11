@@ -647,6 +647,8 @@ struct Renderer {
     sc_error: [bool; MAX_TRACKS],
     sc_supported: [bool; MAX_TRACKS],
     wsola: [crate::time_stretch::Wsola; MAX_TRACKS],
+    loop_gate_gain: [f32; MAX_TRACKS],
+    loop_gate_step: f32,
     was_playing: bool,
     /// Notas en vivo pendientes de cerrar (grabación).
     rec_pending: [Option<RecPendingNote>; 32],
@@ -1784,10 +1786,10 @@ impl Renderer {
                             self.voices[t].midi =
                                 shared.notes.load(t, scene as usize).map(|data| {
                                     let a = self.engine.active(t);
-                                    let (lt, ph) =
-                                        a.map(|a| (a.loop_ticks, a.playhead)).unwrap_or((1920, 0));
-                                    let seed = audio.clip_meta(t, scene as usize).seed;
-                                    MidiVoice::new_with_seed(data, lt, ph, seed)
+                                    let (lt, ph, pass) =
+                                        a.map(|a| (a.loop_ticks, a.playhead, a.pass)).unwrap_or((1920, 0, 0));
+                                    let meta = audio.clip_meta(t, scene as usize);
+                                    MidiVoice::new_with_pass(data, lt, ph, meta.seed, pass, meta.steps_len, meta.steps_mask)
                                 });
                         }
                         ClipState::Empty => {
@@ -1825,6 +1827,8 @@ impl Renderer {
                 let Some(mv) = &mut self.voices[t].midi else {
                     continue;
                 };
+                let meta = audio.clip_meta(t, a.scene as usize);
+                mv.set_loop_steps(meta.steps_len, meta.steps_mask);
                 self.midi_out.clear();
                 mv.advance(a.playhead, a.loop_ticks, &mut self.midi_out);
                 for i in 0..self.midi_out.len {
@@ -2156,6 +2160,21 @@ impl Renderer {
                         }
                     }
                 }
+                // Loop-steps gate (launcher audio): rampa 3ms, no reinicia lectura.
+                if audio.tracks[t].source_mode != 1 {
+                    let target = if let Some(a) = self.engine.active(t) {
+                        let meta = audio.clip_meta(t, a.scene as usize);
+                        if meta.loop_step_plays(a.pass) { 1.0f32 } else { 0.0f32 }
+                    } else {
+                        1.0f32
+                    };
+                    let g = self.loop_gate_gain[t];
+                    let step = self.loop_gate_step;
+                    let ng = if g < target { (g + step).min(target) } else if g > target { (g - step).max(target) } else { g };
+                    self.loop_gate_gain[t] = ng;
+                    l *= ng;
+                    r *= ng;
+                }
                 let buf = &mut self.bufs[t];
                 buf[0][f] += l;
                 buf[1][f] += r;
@@ -2377,10 +2396,19 @@ impl Renderer {
                 groove_slot,
             );
 
+            // Loop-steps gate para Groove: si la pasada está en silencio, no disparar golpes nuevos.
+            let groove_gate_open = groove_slot
+                .map(|(t, s)| {
+                    let meta = audio.clip_meta(t, s);
+                    let pass = self.engine.pass(t).unwrap_or(0);
+                    meta.loop_step_plays(pass)
+                })
+                .unwrap_or(true);
+
             // Fusionar triggers manuales (pads físicos) + automáticos (scheduler)
             for i in 0..64 {
                 let (at, pad, vel) = sched_trigs[i];
-                if vel > 0.0 && self.caja_trig_count < 64 {
+                if groove_gate_open && vel > 0.0 && self.caja_trig_count < 64 {
                     self.caja_trigs[self.caja_trig_count] = (at, pad, vel);
                     self.caja_trig_count += 1;
                 }
@@ -2790,6 +2818,7 @@ impl Renderer {
                 out[base] = l;
                 out[base + 1] = r;
             }
+            shared.rt.push_spectrum_sample((l + r) * 0.5);
         }
 
         for t in 0..n {
@@ -2797,8 +2826,10 @@ impl Renderer {
             self.peaks[t] = 0.0;
             if let Some(a) = self.engine.active(t) {
                 shared.rt.set_playhead(t, a.playhead);
+                shared.rt.set_loop_pass(t, a.pass);
                 shared.rt.set_active_scene(t, a.scene);
             } else {
+                shared.rt.set_loop_pass(t, 0);
                 shared.rt.set_active_scene(t, 0xFF);
             }
         }
@@ -3586,6 +3617,8 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         sc_error: [false; MAX_TRACKS],
         sc_supported,
         wsola: core::array::from_fn(|_| crate::time_stretch::Wsola::new()),
+        loop_gate_gain: [1.0; MAX_TRACKS],
+        loop_gate_step: 1.0 / (0.003 * (sample_rate as f32).max(1.0)),
         was_playing: false,
         rec_pending: [None; 32],
         sustain_down: [false; MAX_TRACKS],

@@ -65,6 +65,8 @@ pub struct MidiVoice {
     started: bool,
     held: [(u8, u8, u32, u8); 32],
     rng: u64,
+    steps_len: u8,
+    steps_mask: u8,
 }
 
 impl MidiVoice {
@@ -79,19 +81,51 @@ impl MidiVoice {
         start_tick: u32,
         seed: u64,
     ) -> Self {
+        Self::new_with_seed_pass(data, loop_ticks, start_tick, seed, 0, 1, 0b1)
+    }
+
+    pub fn new_with_seed_pass(
+        data: Arc<MidiNoteData>,
+        loop_ticks: u32,
+        start_tick: u32,
+        seed: u64,
+        loops_done: u32,
+        steps_len: u8,
+        steps_mask: u8,
+    ) -> Self {
         let lt = loop_ticks.max(1);
-        let mut rng = seed ^ ((loop_ticks as u64) << 32) ^ start_tick as u64;
+        let mut rng = seed ^ ((loop_ticks as u64) << 32) ^ start_tick as u64 ^ (loops_done as u64 * 131);
         if rng == 0 {
             rng = 0x2545_F491_4F6C_DD1D;
         }
         MidiVoice {
             data,
             last_tick: (start_tick + lt - 1) % lt,
-            loops_done: 0,
+            loops_done,
             started: false,
             held: [(255, 0, 0, 64); 32],
             rng,
+            steps_len: steps_len.clamp(1, 8),
+            steps_mask: if steps_mask == 0 { 0b1 } else { steps_mask },
         }
+    }
+
+    /// Para Legato: hereda la pasada de loop del clip anterior.
+    pub fn new_with_pass(
+        data: Arc<MidiNoteData>,
+        loop_ticks: u32,
+        start_tick: u32,
+        seed: u64,
+        pass: u32,
+        steps_len: u8,
+        steps_mask: u8,
+    ) -> Self {
+        Self::new_with_seed_pass(data, loop_ticks, start_tick, seed, pass, steps_len, steps_mask)
+    }
+
+    pub fn set_loop_steps(&mut self, len: u8, mask: u8) {
+        self.steps_len = len.clamp(1, 8);
+        self.steps_mask = if mask == 0 { 0b1 } else { mask };
     }
 
     /// Avanza hasta `tick` emitiendo on/off. Normalmente 1 tick por frame.
@@ -127,6 +161,15 @@ impl MidiVoice {
         self.last_tick = tick;
     }
 
+    fn loop_step_plays(&self) -> bool {
+        let len = self.steps_len.clamp(1, 8) as u32;
+        let step = (self.loops_done % len) as u8;
+        let used = if len == 8 { 0xFFu8 } else { ((1u16 << len) - 1) as u8 };
+        let mask = self.steps_mask & used;
+        let mask = if mask == 0 { 0b1 } else { mask };
+        (mask >> step) & 1 == 1
+    }
+
     fn tick_once(&mut self, t: u32, out: &mut MidiOut) {
         // 1) Note-offs de las notas sostenidas.
         for h in self.held.iter_mut() {
@@ -143,6 +186,8 @@ impl MidiVoice {
                 }
             }
         }
+        // Pasada silenciada por loop-steps: avanza estado/offs pero no dispara Note-Ons.
+        let pass_gate = self.loop_step_plays();
         // 2) Note-ons de este tick.
         // Clonamos el Arc (solo refcount atómico, SIN alloc) para iterar las
         // notas sin prestar `self`: así podemos mutar self.held y self.rng
@@ -157,6 +202,10 @@ impl MidiVoice {
             }
             // Occurrence (0 = siempre; N = suena en la repetición N del ciclo de 4).
             if n.occurrence > 0 && (self.loops_done % 4) + 1 != n.occurrence as u32 {
+                continue;
+            }
+            // Loop-step gate (AND con occurrence).
+            if !pass_gate {
                 continue;
             }
             if n.probability < 1.0 && self.rand() > n.probability {

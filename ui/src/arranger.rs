@@ -20,7 +20,7 @@ use lanzadera_core::{
 };
 use lanzadera_engine::shared::SessionShared;
 
-use crate::theme::T;
+use crate::theme::theme;
 use crate::view::SessionView;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -374,7 +374,7 @@ pub fn render(ctx: &egui::Context, shared: &SessionShared, view: &mut SessionVie
     egui::TopBottomPanel::top("arranger_toolbar")
         .frame(
             egui::Frame::none()
-                .fill(T.transport_bg)
+                .fill(theme().transport_bg)
                 .inner_margin(Margin::symmetric(6.0, 2.0)),
         )
         .show(ctx, |ui| render_toolbar(ui, shared, view, &snap));
@@ -400,9 +400,6 @@ pub fn render(ctx: &egui::Context, shared: &SessionShared, view: &mut SessionVie
     render_tracks(ctx, shared, view, &snap);
     render_timeline(ctx, shared, view, &snap, play_tick);
 
-    if view.show_shortcuts {
-        render_shortcuts_window(ctx, view);
-    }
 }
 
 // ── Toolbar ─────────────────────────────────────────────────────────────────
@@ -496,7 +493,7 @@ fn render_toolbar(
                 }
             });
         }
-        ui.label(RichText::new(format!("{} BPM", snap.tempo.round() as i64)).size(11.0).color(T.text_dim));
+        ui.label(RichText::new(format!("{} BPM", snap.tempo.round() as i64)).size(11.0).color(theme().text_dim));
         let sh = ui.button("Atajos"); if sh.clicked() { view.show_shortcuts = true; } if sh.hovered() { view.hover_hint = crate::view::HoverHint::simple("Mostrar atajos de teclado del arranger"); }
     });
 }
@@ -554,7 +551,7 @@ fn render_status(
         ));
         let clip_sel = format!("clip {}", view.arranger_selected.len());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |_ui| {
-            _ui.label(RichText::new(&clip_sel).size(10.0).color(T.text_dim));
+            _ui.label(RichText::new(&clip_sel).size(10.0).color(theme().text_dim));
         });
     });
 }
@@ -571,11 +568,13 @@ fn publish_hint(
     let id = resp.id.with("qt400");
     let now = ui.input(|i| i.time);
     if resp.hovered() || resp.dragged() || resp.has_focus() {
-        view.hover_hint = crate::view::HoverHint {
+        let hint = crate::view::HoverHint {
             text: text.to_string(),
             value: value.clone(),
             active: resp.dragged(),
         };
+        view.hover_hint = hint.clone();
+        crate::view::set_hover_hint(ui.ctx(), hint);
         let start = ui.ctx().data(|d| d.get_temp::<f64>(id));
         let start = start.unwrap_or_else(|| {
             ui.ctx().data_mut(|d| d.insert_temp(id, now));
@@ -598,6 +597,81 @@ fn publish_hint(
         ui.ctx().data_mut(|d| d.remove::<f64>(id));
     }
 }
+
+/// Caja de ayuda de altura fija. El texto puede envolver y recortarse, pero el
+/// layout no cambia de tamaño al pasar el ratón por los controles: así el dock
+/// deja de redimensionarse solo mientras se exploran los parámetros.
+fn hint_box(ui: &mut egui::Ui, height: f32, hint: &crate::view::HoverHint) {
+    let w = ui.available_width().max(80.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
+    let clip = rect.intersect(ui.clip_rect());
+    let mut cui = ui.child_ui(rect, egui::Layout::top_down(egui::Align::Min), None);
+    cui.set_clip_rect(clip);
+    cui.spacing_mut().item_spacing.y = 1.0;
+    cui.add(
+        egui::Label::new(
+            egui::RichText::new(&hint.text)
+                .size(10.0)
+                .color(if hint.active {
+                    Color32::from_rgb(235, 210, 140)
+                } else {
+                    Color32::from_rgb(190, 195, 205)
+                }),
+        )
+        .wrap(),
+    );
+    if let Some(v) = &hint.value {
+        cui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("Valor: {v}"))
+                    .size(10.0)
+                    .color(Color32::from_rgb(140, 210, 255)),
+            )
+            .wrap(),
+        );
+    }
+}
+
+/// Celda de parámetro: knob analógico compacto + lectura numérica debajo.
+/// Ancho fijo para que las columnas nunca se solapen.
+#[allow(clippy::too_many_arguments)]
+fn knob_cell(
+    ui: &mut egui::Ui,
+    view: &mut SessionView,
+    label: &str,
+    help: &str,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    unit: &str,
+    decimals: usize,
+) -> bool {
+    let w = 50.0;
+    let inner = ui.allocate_ui_with_layout(
+        vec2(w, 50.0),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let changed = crate::widgets::knob_compact(ui, value, min, max, default, label);
+            let txt = format!("{:.*}{}", decimals, *value, unit);
+            ui.label(
+                egui::RichText::new(txt.clone())
+                    .size(8.5)
+                    .monospace()
+                    .color(theme().text_dim),
+            );
+            (changed, txt)
+        },
+    );
+    if inner.response.hovered() {
+        view.hover_hint =
+            crate::view::HoverHint::with_value(help.to_string(), inner.inner.1, false);
+    }
+    inner.inner.0
+}
+
 fn render_dock(
     _ctx: &egui::Context,
     ui: &mut egui::Ui,
@@ -638,6 +712,21 @@ fn render_dock(
             });
     if open {
         ui.separator();
+        // El contenido del dock se dibuja dentro de un área exacta del tamaño
+        // disponible y con scroll propio. Así el alto del panel depende solo
+        // del arrastre del usuario y no de cuántas líneas ocupe la ayuda o un
+        // control: se acabó el "respirar" del dock al pasar el ratón.
+        let avail = ui.available_size();
+        let (content_rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
+        let mut content_ui =
+            ui.child_ui(content_rect, egui::Layout::top_down(egui::Align::Min), None);
+        content_ui.set_clip_rect(content_rect.intersect(ui.clip_rect()));
+        content_ui.set_width(content_rect.width());
+        let ui = &mut content_ui;
+        egui::ScrollArea::vertical()
+            .id_source("arranger_dock_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
         match snap.arrangement.view.dock_tab {
             DockTab::Editor => {
                 let sel_id = snap.arrangement.view.selected_clip;
@@ -706,42 +795,64 @@ fn render_dock(
                             });
                         }
                     });
-                    ui.label("Piano roll / editor: usa Ctrl+Q, Ctrl+↑/↓, Ctrl+L, cuchilla; doble clic no relanza.");
+                    ui.label(egui::RichText::new("Con el clip seleccionado en la línea de tiempo: Ctrl+Q cuantiza, Ctrl+↑/↓ transpone, Ctrl+L legato (actúan sobre el clip). Las notas se editan en el piano roll: atajos en el panel Info.").size(10.0).color(theme().text_dim));
                     let is_midi = source
                         .map(|s| matches!(s.kind, lanzadera_core::ClipSourceKind::Midi { .. }))
                         .unwrap_or(false);
                     if is_midi {
                         ui.separator();
+                        let mut roll_hint: Option<crate::view::HoverHint> = None;
+                        view.roll.show_info_strip = false;
+                        let n_notes = source
+                            .map(|s| match &s.kind {
+                                lanzadera_core::ClipSourceKind::Midi { notes, .. } => notes.len(),
+                                _ => 0,
+                            })
+                            .unwrap_or(0);
                         ui.horizontal_top(|ui| {
-                            egui::Frame::none().fill(egui::Color32::from_rgb(30,32,38)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58,62,72))).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
-                                ui.set_min_width(220.0);
-                                ui.set_max_width(260.0);
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            // Columna 1: Info / ayuda del piano roll (ficha, ayuda del control bajo el ratón, atajos reales)
+                            let (tool, grid, scale) = view.roll.status_labels();
+                            crate::roll_ui::info_panel(
+                                ui,
+                                &crate::roll_ui::RollInfo {
+                                    name: &clip.name,
+                                    notes: n_notes,
+                                    selected: view.roll.selected_count(),
+                                    bars: clip.length_tick as f32 / lanzadera_core::TICKS_PER_BAR as f32,
+                                    tool,
+                                    grid,
+                                    scale: &scale,
+                                },
+                                &view.hover_hint,
+                            );
+                            // Columna 2: piano roll
+                            crate::sample_side::panel_frame().show(ui, |ui| {
                                 ui.vertical(|ui| {
-                                    ui.label(egui::RichText::new("CLIP MIDI").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
-                                    ui.add(egui::Label::new(egui::RichText::new(&clip.name).strong()).wrap());
-                                    ui.separator();
-                                    ui.label(egui::RichText::new("INFO / AYUDA").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
-                                    let hint = if !view.hover_hint.is_empty() { view.hover_hint.clone() } else { crate::view::HoverHint { text: "Edita notas en el piano roll. Pasa el mouse por un control para ver ayuda.".into(), value: None, active: false } };
-                                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 44.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                                        ui.add(egui::Label::new(egui::RichText::new(&hint.text).size(10.0).color(if hint.active { egui::Color32::from_rgb(235,210,140) } else { egui::Color32::from_rgb(190,195,205) })).wrap());
-                                        if let Some(v)=&hint.value { ui.add(egui::Label::new(egui::RichText::new(format!("Valor: {v}")).size(10.0).color(egui::Color32::from_rgb(140,210,255))).wrap()); }
-                                    });
-                                    ui.separator();
-                                    ui.label(egui::RichText::new("ATAJOS").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
-                                    ui.label(egui::RichText::new("Ctrl+Q: cuantizar").size(9.5).color(T.text_dim));
-                                    ui.label(egui::RichText::new("Ctrl+↑/↓: transponer").size(9.5).color(T.text_dim));
-                                    ui.label(egui::RichText::new("Ctrl+L: legato").size(9.5).color(T.text_dim));
-                                    ui.label(egui::RichText::new("Doble clic: crear/borrar nota").size(9.5).color(T.text_dim));
-                                });
-                            });
-                            ui.vertical(|ui| {
-                                egui::Frame::none().fill(egui::Color32::from_rgb(18,20,24)).inner_margin(egui::Margin::same(6.0)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(55,60,72))).show(ui, |ui| {
-                                    ui.set_min_height(260.0);
-                                    ui.label(egui::RichText::new("PIANO ROLL").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
                                     view.roll.show_embedded(ui, shared, clip.source_id);
+                                    if let Some((text, value)) = view.roll.take_hover_hint() {
+                                        roll_hint = Some(crate::view::HoverHint { text, value, active: false });
+                                    }
                                 });
                             });
                         });
+                        // El inspector solo conserva el hint si el piano roll lo publicó en este frame.
+                        {
+                            let owner_id = egui::Id::new("roll_hint_owner");
+                            let last = ui.ctx().data(|d| d.get_temp::<crate::view::HoverHint>(owner_id));
+                            match roll_hint {
+                                Some(h) => {
+                                    view.hover_hint = h.clone();
+                                    ui.ctx().data_mut(|d| d.insert_temp(owner_id, h));
+                                }
+                                None => {
+                                    if let Some(prev) = last {
+                                        if view.hover_hint == prev { view.hover_hint.clear(); }
+                                        ui.ctx().data_mut(|d| d.remove::<crate::view::HoverHint>(owner_id));
+                                    }
+                                }
+                            }
+                        }
                     }
                     let is_groove = source
                         .map(|s| {
@@ -753,6 +864,7 @@ fn render_dock(
                         .unwrap_or(false);
                     if is_groove {
                         ui.separator();
+                        view.roll.show_info_strip = true;
                         view.roll
                             .show_groove_source_embedded(ui, shared, clip.source_id);
                     }
@@ -822,384 +934,315 @@ fn render_dock(
                                         ),
                                         gain_db: clip.gain_db,
                                     });
+                                let mut side_hint: Option<crate::view::HoverHint> = None;
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
-                                    // Columna 1: Info / ayuda
-                                    egui::Frame::none().fill(egui::Color32::from_rgb(30,32,38)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58,62,72))).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
-                                        ui.set_min_width(220.0);
-                                        ui.set_max_width(260.0);
-                                        ui.vertical(|ui| {
-                                            ui.label(egui::RichText::new("CLIP DE AUDIO").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
-                                            ui.add(egui::Label::new(egui::RichText::new(&clip.name).strong()).wrap());
-                                            ui.add_space(4.0);
-                                            let secs_total = (*frames as f64 / sr).max(0.0);
-                                            ui.label(egui::RichText::new(format!("{:.2}s · {}ch · {}Hz", secs_total, channels, sample_rate)).size(10.0).color(T.text_dim));
-                                            ui.label(egui::RichText::new(format!("Tempo {:.1} BPM", bpm)).size(10.0).color(T.text_dim));
-                                            ui.separator();
-                                            ui.label(egui::RichText::new("INFO / AYUDA").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
-                                            let hint = if !view.hover_hint.is_empty() { view.hover_hint.clone() } else { crate::view::HoverHint { text: "Pasa el mouse por un control para ver qué hace.".into(), value: None, active: false } };
-                                            // Altura reservada para evitar que el panel se redimensione al cambiar el hint.
-                                            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 44.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                                                ui.add(egui::Label::new(egui::RichText::new(&hint.text).size(10.0).color(if hint.active { egui::Color32::from_rgb(235,210,140) } else { egui::Color32::from_rgb(190,195,205) })).wrap());
-                                                if let Some(v)=&hint.value {
-                                                    ui.add(egui::Label::new(egui::RichText::new(format!("Valor: {v}")).size(10.0).color(egui::Color32::from_rgb(140,210,255))).wrap());
-                                                }
-                                            });
-                                            ui.add_space(4.0);
-                                            ui.separator();
-                                            ui.label(egui::RichText::new("ATAJOS").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
-                                            ui.label(egui::RichText::new("Ctrl+rueda: zoom").size(9.5).color(T.text_dim));
-                                            ui.label(egui::RichText::new("Rueda: mover vista").size(9.5).color(T.text_dim));
-                                            ui.label(egui::RichText::new("Arrastrar marca: Inicio/Loop/Fade").size(9.5).color(T.text_dim));
-                                            ui.label(egui::RichText::new("Doble clic: limpiar selección").size(9.5).color(T.text_dim));
-                                        });
-                                    });
+                                    // Columna 1: Info / ayuda (inspector de información)
+                                    crate::sample_side::info_panel(
+                                        ui,
+                                        &crate::sample_side::InfoIn {
+                                            name: &clip.name,
+                                            secs: (*frames as f64 / sr).max(0.0),
+                                            channels: *channels as u32,
+                                            sample_rate: *sample_rate as u32,
+                                            bpm,
+                                            length_bars: clip.length_tick as f64 / lanzadera_core::TICKS_PER_BAR as f64,
+                                            rate_pct: clip.playback_rate * 100.0,
+                                        },
+                                        &view.hover_hint,
+                                    );
 
-                                    // Columna 2: Parámetros (compacto, en columna)
-                                    egui::Frame::none().fill(egui::Color32::from_rgb(28,30,36)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58,62,72))).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
-                                        ui.set_min_width(240.0);
-                                        ui.set_max_width(290.0);
-                                        ui.vertical(|ui| {
-                                            ui.label(egui::RichText::new("PARÁMETROS").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
+                                    // Columna 2: Parámetros (knobs agrupados por secciones)
+                                    crate::sample_side::column(ui, Some(crate::sample_side::PARAMS_W), |ui| {
+                                        crate::sample_side::column_header(ui, "PARÁMETROS", None);
+                                        ui.add_space(4.0);
+                                        egui::ScrollArea::vertical().id_source("sample_params_scroll").auto_shrink([false, false]).show(ui, |ui| {
                                             let tpb = lanzadera_core::TICKS_PER_BAR as f64;
                                             let ppq = lanzadera_core::PPQ as f64;
-                                            let ticks_to_bars = |t: u64| t as f64 / tpb;
-                                            let bars_to_ticks = |b: f64| (b * tpb).round().max(0.0) as u64;
-                                            let ticks_to_secs = |t: u64| (t as f64 / ppq) * (60.0 / bpm);
-                                            let mut length = clip.length_tick;
-                                            let mut content_offset = clip.content_offset_tick;
-                                            let mut loop_start = clip.loop_start_tick;
-                                            let mut loop_len = clip.loop_length_tick;
-                                            let mut loop_count = clip.loop_count;
-                                            let mut gain = clip.gain_db;
-                                            let mut rate_val = clip.playback_rate;
-                                            let mut reverse = clip.reverse;
-                                            let mut fade_in = clip.fade_in.length_tick;
-                                            let mut fade_out = clip.fade_out.length_tick;
-                                            let mut clip_changed = false;
-
-                                            ui.label(egui::RichText::new("Qué suena").size(9.5).color(T.text_dim));
-                                            let mut bars = ticks_to_bars(length).max(0.01);
-                                            let r = ui.add(egui::DragValue::new(&mut bars).speed(0.25).range(0.01..=10000.0).suffix(" comp").prefix("Duración "));
-                                            publish_hint(ui, view, &r, "Duración del clip en la línea de tiempo", Some(format!("{:.2} comp", bars)));
-                                            if r.changed() {
-                                                length = bars_to_ticks(bars).max(1);
-                                                let start = clip.start_tick; let cid=clip.id;
+                                            let ticks_to_bars = |t: u64| (t as f64 / tpb) as f32;
+                                            let bars_to_ticks = |b: f32| ((b as f64) * tpb).round().max(0.0) as u64;
+                                            let ticks_to_ms = |t: u64| ((t as f64 / ppq) * (60.0 / bpm) * 1000.0) as f32;
+                                            let ms_to_ticks = |ms: f32| ((ms as f64 / 1000.0) * (bpm / 60.0) * ppq).round().max(0.0) as u64;
+                                            let pin = crate::sample_side::ParamsIn {
+                                                length_bars: ticks_to_bars(clip.length_tick),
+                                                offset_bars: ticks_to_bars(clip.content_offset_tick),
+                                                loop_start_bars: ticks_to_bars(clip.loop_start_tick),
+                                                loop_len_bars: ticks_to_bars(clip.loop_length_tick).max(0.01),
+                                                loop_count: clip.loop_count as u32,
+                                                rate_pct: clip.playback_rate * 100.0,
+                                                gain_db: clip.gain_db,
+                                                fade_in_ms: ticks_to_ms(clip.fade_in.length_tick),
+                                                fade_out_ms: ticks_to_ms(clip.fade_out.length_tick),
+                                                preserve_pitch: clip.preserve_pitch,
+                                                reverse: clip.reverse,
+                                            };
+                                            let pe = crate::sample_side::params_panel(ui, &pin, &mut side_hint);
+                                            let cid = clip.id;
+                                            if let Some(b) = pe.length_bars {
+                                                let length = bars_to_ticks(b).max(1);
+                                                let start = clip.start_tick;
                                                 shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::ResizeClip { id: cid, start_tick: start, length_tick: length }); });
                                             }
-                                            let mut off_bars = ticks_to_bars(content_offset);
-                                            let r = ui.add(egui::DragValue::new(&mut off_bars).speed(0.25).range(0.0..=10000.0).suffix(" comp").prefix("Inicio audio "));
-                                            publish_hint(ui, view, &r, "Inicio dentro del audio (offset)", Some(format!("{:.2} comp", off_bars)));
-                                            if r.changed() {
-                                                content_offset = bars_to_ticks(off_bars); let cid=clip.id;
-                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipContentOffset { id: cid, content_offset_tick: content_offset }); });
+                                            if let Some(b) = pe.offset_bars {
+                                                let off = bars_to_ticks(b);
+                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipContentOffset { id: cid, content_offset_tick: off }); });
                                             }
-                                            let mut ls_bars = ticks_to_bars(loop_start);
-                                            let mut ll_bars = ticks_to_bars(loop_len).max(0.01);
-                                            let r = ui.add(egui::DragValue::new(&mut ls_bars).speed(0.25).range(0.0..=10000.0).suffix(" comp").prefix("Loop inicio "));
-                                            publish_hint(ui, view, &r, "Inicio del loop dentro del clip", Some(format!("{:.2} comp", ls_bars)));
-                                            let mut loop_changed = r.changed();
-                                            let r = ui.add(egui::DragValue::new(&mut ll_bars).speed(0.25).range(0.01..=10000.0).suffix(" comp").prefix("Loop largo "));
-                                            publish_hint(ui, view, &r, "Longitud del loop", Some(format!("{:.2} comp", ll_bars)));
-                                            loop_changed |= r.changed();
-                                            let r = ui.add(egui::DragValue::new(&mut loop_count).speed(1.0).range(0..=64).prefix("Repeticiones "));
-                                            publish_hint(ui, view, &r, "Repeticiones del loop (0 = sin repetir)", Some(format!("{}", loop_count)));
-                                            loop_changed |= r.changed();
-                                            if loop_changed {
-                                                loop_start = bars_to_ticks(ls_bars); loop_len = bars_to_ticks(ll_bars).max(1); let cid=clip.id;
-                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipLoop { id: cid, loop_start_tick: loop_start, loop_length_tick: loop_len, loop_count }); });
+                                            if pe.loop_start_bars.is_some() || pe.loop_len_bars.is_some() || pe.loop_count.is_some() {
+                                                let ls = bars_to_ticks(pe.loop_start_bars.unwrap_or(pin.loop_start_bars));
+                                                let ll = bars_to_ticks(pe.loop_len_bars.unwrap_or(pin.loop_len_bars).max(0.01)).max(1);
+                                                let lc = pe.loop_count.unwrap_or(pin.loop_count);
+                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipLoop { id: cid, loop_start_tick: ls, loop_length_tick: ll, loop_count: lc as _ }); });
                                             }
-                                            ui.separator();
-                                            ui.label(egui::RichText::new("Velocidad y tono").size(9.5).color(T.text_dim));
-                                            let mut pct = rate_val * 100.0;
-                                            let r = ui.add(egui::DragValue::new(&mut pct).speed(1.0).range(25.0..=400.0).suffix("%").prefix("Velocidad "));
-                                            publish_hint(ui, view, &r, "Velocidad de reproducción", Some(format!("{:.0}%", pct)));
-                                            if r.changed() { rate_val = (pct/100.0).clamp(0.25,4.0); let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate = rate_val; } }); }
-                                            ui.horizontal(|ui| {
-                                                let r=ui.small_button("½×"); publish_hint(ui,view,&r,"Velocidad 50%",None); if r.clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=0.5; } }); }
-                                                let r=ui.small_button("1×"); publish_hint(ui,view,&r,"Velocidad 100% (normal)",None); if r.clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=1.0; } }); }
-                                                let r=ui.small_button("2×"); publish_hint(ui,view,&r,"Velocidad 200%",None); if r.clicked() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.playback_rate=2.0; } }); }
-                                            });
-                                            let mut pp = clip.preserve_pitch;
-                                            let r = ui.checkbox(&mut pp, "Mantener tono"); publish_hint(ui,view,&r,"Mantener tono al cambiar velocidad",Some(if pp{"activado".into()}else{"desactivado".into()})); if r.changed() { let cid=clip.id; shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed); shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==cid){ c.preserve_pitch = pp; } }); }
-                                            let r = ui.checkbox(&mut reverse, "Reversa"); publish_hint(ui,view,&r,"Reproducir audio al revés",Some(if reverse{"activado".into()}else{"desactivado".into()})); if r.changed() { let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipReverse { id: cid, reverse }); }); }
-                                            ui.separator();
-                                            ui.label(egui::RichText::new("Sonido").size(9.5).color(T.text_dim));
-                                            let r = ui.add(egui::DragValue::new(&mut gain).speed(0.1).range(-60.0..=12.0).suffix(" dB").prefix("Ganancia ")); publish_hint(ui,view,&r,"Ganancia del clip (no destructivo)",Some(format!("{:.1} dB", gain))); if r.changed() { let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipGain { id: cid, gain_db: gain }); }); }
-                                            let mut fi_ms = (ticks_to_secs(fade_in) * 1000.0) as f32;
-                                            let r = ui.add(egui::DragValue::new(&mut fi_ms).speed(5.0).range(0.0..=60000.0).suffix(" ms").prefix("Fade in ")); publish_hint(ui,view,&r,"Fundido de entrada",Some(format!("{:.0} ms", fi_ms))); if r.changed() { let t=(fi_ms as f64/1000.0)*(bpm/60.0)*ppq; let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeIn { id: cid, length_tick: t.round().max(0.0) as u64 }); }); }
-                                            let mut fo_ms = (ticks_to_secs(fade_out) * 1000.0) as f32;
-                                            let r = ui.add(egui::DragValue::new(&mut fo_ms).speed(5.0).range(0.0..=60000.0).suffix(" ms").prefix("Fade out ")); publish_hint(ui,view,&r,"Fundido de salida",Some(format!("{:.0} ms", fo_ms))); if r.changed() { let t=(fo_ms as f64/1000.0)*(bpm/60.0)*ppq; let cid=clip.id; shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeOut { id: cid, length_tick: t.round().max(0.0) as u64 }); }); }
-                                        });
-                                            ui.add_space(4.0);
-                                            ui.separator();
-                                            ui.label(egui::RichText::new("EDICIÓN AVANZADA / WARP").size(10.0).strong().color(egui::Color32::from_rgb(170,190,220)));
-                                            ui.vertical(|ui| {
-                                                let r = ui.small_button("Normalizar ganancia");
-                                                publish_hint(ui, view, &r, "Normalizar ganancia (no destructivo)", Some("pico objetivo ~ -1 dBFS".into()));
-                                                if r.clicked() {
-                                                    if let Some(src) = snap.arrangement.source(clip.source_id) {
-                                                        if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, .. } = &src.kind {
-                                                            if let Ok(mut r) = hound::WavReader::open(path) {
-                                                                let mut peak = 0.0f32;
-                                                                match r.spec().sample_format {
-                                                                    hound::SampleFormat::Float => { for s in r.samples::<f32>().flatten() { peak = peak.max(s.abs()); } }
-                                                                    hound::SampleFormat::Int => {
-                                                                        let bits = r.spec().bits_per_sample.max(1) as f32;
-                                                                        let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
-                                                                        for s in r.samples::<i32>().flatten() { peak = peak.max((s as f32 / denom).abs()); }
+                                            if let Some(pct) = pe.rate_pct {
+                                                let new_rate = (pct / 100.0).clamp(0.25, 4.0);
+                                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                shared.edit(move |st| { if let Some(c) = st.arrangement.clips.iter_mut().find(|c| c.id == cid) { c.playback_rate = new_rate; } });
+                                            }
+                                            if let Some(pp) = pe.preserve_pitch {
+                                                shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                shared.edit(move |st| { if let Some(c) = st.arrangement.clips.iter_mut().find(|c| c.id == cid) { c.preserve_pitch = pp; } });
+                                            }
+                                            if let Some(rv) = pe.reverse {
+                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipReverse { id: cid, reverse: rv }); });
+                                            }
+                                            if let Some(g) = pe.gain_db {
+                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipGain { id: cid, gain_db: g }); });
+                                            }
+                                            if let Some(ms) = pe.fade_in_ms {
+                                                let t = ms_to_ticks(ms);
+                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeIn { id: cid, length_tick: t }); });
+                                            }
+                                            if let Some(ms) = pe.fade_out_ms {
+                                                let t = ms_to_ticks(ms);
+                                                shared.edit(move |st| { apply_arrange_edit(st, ArrangeEdit::SetClipFadeOut { id: cid, length_tick: t }); });
+                                            }
+                                            ui.add_space(6.0);
+                                            egui::CollapsingHeader::new(egui::RichText::new("EDICIÓN AVANZADA / WARP").size(10.0).strong().color(theme().text_secondary)).default_open(false).show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    let r = ui.small_button("Normalizar ganancia");
+                                                    publish_hint(ui, view, &r, "Normalizar ganancia (no destructivo)", Some("pico objetivo ~ -1 dBFS".into()));
+                                                    if r.clicked() {
+                                                        if let Some(src) = snap.arrangement.source(clip.source_id) {
+                                                            if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, .. } = &src.kind {
+                                                                if let Ok(mut r) = hound::WavReader::open(path) {
+                                                                    let mut peak = 0.0f32;
+                                                                    match r.spec().sample_format {
+                                                                        hound::SampleFormat::Float => { for s in r.samples::<f32>().flatten() { peak = peak.max(s.abs()); } }
+                                                                        hound::SampleFormat::Int => {
+                                                                            let bits = r.spec().bits_per_sample.max(1) as f32;
+                                                                            let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
+                                                                            for s in r.samples::<i32>().flatten() { peak = peak.max((s as f32 / denom).abs()); }
+                                                                        }
                                                                     }
-                                                                }
-                                                                if peak > 0.00001 {
-                                                                    let target = 0.8912509f32;
-                                                                    let new_gain = (20.0 * (target/peak).log10()).clamp(-60.0, 24.0);
-                                                                    let id = clip.id;
-                                                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                                    shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==id){ c.gain_db = new_gain; } });
+                                                                    if peak > 0.00001 {
+                                                                        let target = 0.8912509f32;
+                                                                        let new_gain = (20.0 * (target/peak).log10()).clamp(-60.0, 24.0);
+                                                                        let id = clip.id;
+                                                                        shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                                        shared.edit(move |st| { if let Some(c)=st.arrangement.clips.iter_mut().find(|c| c.id==id){ c.gain_db = new_gain; } });
+                                                                    }
                                                                 }
                                                             }
                                                         }
                                                     }
-                                                }
-                                                let r = ui.small_button("Consolidar");
-                                                publish_hint(ui, view, &r, "Consolidar a WAV nuevo (gain/fades/reverse/rate)", Some("no aplica warp/loop/preserve pitch".into()));
-                                                if r.clicked() {
-                                                    if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
-                                                        if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
-                                                            if let Ok(mut r) = hound::WavReader::open(&path) {
-                                                                let ch = (channels).max(1) as usize;
-                                                                let samples: Vec<f32> = match r.spec().sample_format {
-                                                                    hound::SampleFormat::Float => r.samples::<f32>().flatten().collect(),
-                                                                    hound::SampleFormat::Int => {
-                                                                        let bits = r.spec().bits_per_sample.max(1) as f32;
-                                                                        let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
-                                                                        r.samples::<i32>().flatten().map(|s| s as f32 / denom).collect()
+                                                    let r = ui.small_button("Consolidar");
+                                                    publish_hint(ui, view, &r, "Consolidar a WAV nuevo (gain/fades/reverse/rate)", Some("no aplica warp/loop/preserve pitch".into()));
+                                                    if r.clicked() {
+                                                        if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
+                                                            if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
+                                                                if let Ok(mut r) = hound::WavReader::open(&path) {
+                                                                    let ch = (channels).max(1) as usize;
+                                                                    let samples: Vec<f32> = match r.spec().sample_format {
+                                                                        hound::SampleFormat::Float => r.samples::<f32>().flatten().collect(),
+                                                                        hound::SampleFormat::Int => {
+                                                                            let bits = r.spec().bits_per_sample.max(1) as f32;
+                                                                            let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
+                                                                            r.samples::<i32>().flatten().map(|s| s as f32 / denom).collect()
+                                                                        }
+                                                                    };
+                                                                    let sr = (sample_rate).max(1) as f64;
+                                                                    let bpm = snap.tempo;
+                                                                    let frames_per_tick = sr / ((bpm/60.0) * lanzadera_core::PPQ as f64);
+                                                                    let start_f = ((clip.content_offset_tick as f64) * frames_per_tick) as usize;
+                                                                    let len_f = ((clip.length_tick as f64) * frames_per_tick).max(1.0) as usize;
+                                                                    let mut out: Vec<f32> = Vec::with_capacity(len_f*ch);
+                                                                    let gain = 10f32.powf(clip.gain_db/20.0);
+                                                                    for i in 0..len_f {
+                                                                        let mut src_i = start_f + ((i as f64) * clip.playback_rate as f64) as usize;
+                                                                        if clip.reverse { let end = start_f + ((len_f as f64 * clip.playback_rate as f64) as usize); src_i = end.saturating_sub(1+((i as f64)*clip.playback_rate as f64) as usize); }
+                                                                        let mut fade = 1.0f32;
+                                                                        let local = i as f64;
+                                                                        let fin = (clip.fade_in.length_tick as f64)*frames_per_tick;
+                                                                        let fout = (clip.fade_out.length_tick as f64)*frames_per_tick;
+                                                                        let rem = (len_f.saturating_sub(i)) as f64;
+                                                                        if fin>0.0 && local<fin { fade *= (local/fin) as f32; }
+                                                                        if fout>0.0 && rem<fout { fade *= (rem/fout) as f32; }
+                                                                        for cch in 0..ch {
+                                                                            let idx = src_i*ch + cch;
+                                                                            let v = samples.get(idx).copied().unwrap_or(0.0) * gain * fade;
+                                                                            out.push(v.clamp(-1.0,1.0));
+                                                                        }
                                                                     }
-                                                                };
-                                                                let sr = (sample_rate).max(1) as f64;
-                                                                let bpm = snap.tempo;
-                                                                let frames_per_tick = sr / ((bpm/60.0) * lanzadera_core::PPQ as f64);
-                                                                let start_f = ((clip.content_offset_tick as f64) * frames_per_tick) as usize;
-                                                                let len_f = ((clip.length_tick as f64) * frames_per_tick).max(1.0) as usize;
-                                                                let mut out: Vec<f32> = Vec::with_capacity(len_f*ch);
-                                                                let gain = 10f32.powf(clip.gain_db/20.0);
-                                                                for i in 0..len_f {
-                                                                    let mut src_i = start_f + ((i as f64) * clip.playback_rate as f64) as usize;
-                                                                    if clip.reverse { let end = start_f + ((len_f as f64 * clip.playback_rate as f64) as usize); src_i = end.saturating_sub(1+((i as f64)*clip.playback_rate as f64) as usize); }
-                                                                    let mut fade = 1.0f32;
-                                                                    let local = i as f64;
-                                                                    let fin = (clip.fade_in.length_tick as f64)*frames_per_tick;
-                                                                    let fout = (clip.fade_out.length_tick as f64)*frames_per_tick;
-                                                                    let rem = (len_f.saturating_sub(i)) as f64;
-                                                                    if fin>0.0 && local<fin { fade *= (local/fin) as f32; }
-                                                                    if fout>0.0 && rem<fout { fade *= (rem/fout) as f32; }
-                                                                    for cch in 0..ch {
-                                                                        let idx = src_i*ch + cch;
-                                                                        let v = samples.get(idx).copied().unwrap_or(0.0) * gain * fade;
-                                                                        out.push(v.clamp(-1.0,1.0));
-                                                                    }
-                                                                }
-                                                                let src_path = std::path::Path::new(&path);
-                                                                let out_dir = src_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| std::env::temp_dir().join("lanzadera_consolidated"));
-                                                                let _ = std::fs::create_dir_all(&out_dir);
-                                                                let out_path = out_dir.join(format!("clip_{}_{}.wav", clip.id, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
-                                                                let spec = hound::WavSpec { channels: ch as u16, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
-                                                                if let Ok(mut w) = hound::WavWriter::create(&out_path, spec) {
-                                                                    for s in &out { let _ = w.write_sample(*s); }
-                                                                    let _ = w.finalize();
-                                                                    let new_path = out_path.to_string_lossy().to_string();
-                                                                    let frames_out = (out.len()/ch) as u64;
-                                                                    let id = clip.id;
-                                                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                                    shared.edit(move |st| {
-                                                                        let src_id = st.arrangement.alloc_id();
-                                                                        st.arrangement.sources.push(lanzadera_core::arrangement::ClipSource {
-                                                                            id: src_id,
-                                                                            kind: lanzadera_core::arrangement::ClipSourceKind::Audio { path: new_path, sample_rate, channels, frames: frames_out },
-                                                                            automation: vec![],
+                                                                    let src_path = std::path::Path::new(&path);
+                                                                    let out_dir = src_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| std::env::temp_dir().join("lanzadera_consolidated"));
+                                                                    let _ = std::fs::create_dir_all(&out_dir);
+                                                                    let out_path = out_dir.join(format!("clip_{}_{}.wav", clip.id, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+                                                                    let spec = hound::WavSpec { channels: ch as u16, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+                                                                    if let Ok(mut w) = hound::WavWriter::create(&out_path, spec) {
+                                                                        for s in &out { let _ = w.write_sample(*s); }
+                                                                        let _ = w.finalize();
+                                                                        let new_path = out_path.to_string_lossy().to_string();
+                                                                        let frames_out = (out.len()/ch) as u64;
+                                                                        let id = clip.id;
+                                                                        shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                                        shared.edit(move |st| {
+                                                                            let src_id = st.arrangement.alloc_id();
+                                                                            st.arrangement.sources.push(lanzadera_core::arrangement::ClipSource {
+                                                                                id: src_id,
+                                                                                kind: lanzadera_core::arrangement::ClipSourceKind::Audio { path: new_path, sample_rate, channels, frames: frames_out },
+                                                                                automation: vec![],
+                                                                            });
+                                                                            if let Some(c) = st.arrangement.clips.iter_mut().find(|c| c.id==id) {
+                                                                                c.source_id = src_id; c.content_offset_tick = 0; c.gain_db = 0.0; c.reverse = false;
+                                                                                c.fade_in.length_tick = 0; c.fade_out.length_tick = 0; c.playback_rate = 1.0;
+                                                                                c.name = format!("Cons {}", c.name);
+                                                                            }
                                                                         });
-                                                                        if let Some(c) = st.arrangement.clips.iter_mut().find(|c| c.id==id) {
-                                                                            c.source_id = src_id; c.content_offset_tick = 0; c.gain_db = 0.0; c.reverse = false;
-                                                                            c.fade_in.length_tick = 0; c.fade_out.length_tick = 0; c.playback_rate = 1.0;
-                                                                            c.name = format!("Cons {}", c.name);
-                                                                        }
-                                                                    });
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                let r = ui.small_button("Crossfade");
-                                                publish_hint(ui, view, &r, "Crossfade entre clips seleccionados/adyacentes", Some("ajusta fade out/in".into()));
-                                                if r.clicked() {
-                                                    let sel_ids = view.arranger_selected.clone();
-                                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                    shared.edit(move |st| {
-                                                        let mut clips: Vec<lanzadera_core::ArrangeClip> = if sel_ids.len() >= 2 {
-                                                            sel_ids.iter().filter_map(|id| st.arrangement.clips.iter().find(|c| c.id==*id).cloned()).collect()
-                                                        } else if let Some(id) = sel_ids.first() {
-                                                            let Some(c) = st.arrangement.clips.iter().find(|c| c.id==*id).cloned() else { return; };
-                                                            let mut same: Vec<_> = st.arrangement.clips.iter().filter(|x| x.track_id==c.track_id).cloned().collect();
-                                                            same.sort_by_key(|x| x.start_tick);
-                                                            if let Some(pos) = same.iter().position(|x| x.id==c.id) {
-                                                                let mut v = vec![same[pos].clone()];
-                                                                if let Some(n) = same.get(pos+1) { v.push(n.clone()); }
-                                                                v
-                                                            } else { vec![c] }
-                                                        } else { return; };
-                                                        clips.sort_by_key(|c| (c.track_id, c.start_tick));
-                                                        for w in clips.windows(2) {
-                                                            let a = w[0].clone(); let b = w[1].clone();
-                                                            if a.track_id != b.track_id { continue; }
-                                                            let a_end = a.start_tick + a.length_tick;
-                                                            if b.start_tick <= a_end {
-                                                                let overlap = a_end.saturating_sub(b.start_tick).max(lanzadera_core::PPQ as u64 / 8);
-                                                                let overlap = overlap.min(a.length_tick/2).min(b.length_tick/2).max(1);
-                                                                if let Some(ca) = st.arrangement.clips.iter_mut().find(|c| c.id==a.id) { ca.fade_out.length_tick = overlap; }
-                                                                if let Some(cb) = st.arrangement.clips.iter_mut().find(|c| c.id==b.id) { cb.fade_in.length_tick = overlap; }
-                                                            } else {
-                                                                // adyacentes: crossfade corto
-                                                                let gap = b.start_tick - a_end;
-                                                                let cf = ((lanzadera_core::PPQ as u64 / 8).saturating_sub(gap)).max(lanzadera_core::PPQ as u64 / 16);
-                                                                let cf = cf.min(a.length_tick/2).min(b.length_tick/2).max(1);
-                                                                if let Some(ca) = st.arrangement.clips.iter_mut().find(|c| c.id==a.id) { ca.fade_out.length_tick = cf; }
-                                                                if let Some(cb) = st.arrangement.clips.iter_mut().find(|c| c.id==b.id) { cb.fade_in.length_tick = cf; }
-                                                            }
-                                                        }
-                                                    });
-                                                }
-                                                let r = ui.small_button("Cortar transitorios");
-                                                publish_hint(ui, view, &r, "Detecta transitorios y divide el clip de audio", Some("atajo: sin atajo (botón)".into()));
-                                                if r.clicked() {
-                                                    if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
-                                                        if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
-                                                            if let Ok(mut r) = hound::WavReader::open(&path) {
-                                                                let ch = (channels).max(1) as usize;
-                                                                let samples: Vec<f32> = match r.spec().sample_format {
-                                                                    hound::SampleFormat::Float => r.samples::<f32>().flatten().collect(),
-                                                                    hound::SampleFormat::Int => {
-                                                                        let bits = r.spec().bits_per_sample.max(1) as f32;
-                                                                        let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
-                                                                        r.samples::<i32>().flatten().map(|s| s as f32 / denom).collect()
                                                                     }
-                                                                };
-                                                                let sr = (sample_rate).max(1) as f64;
-                                                                let bpm = snap.tempo;
-                                                                let frames_per_tick = sr / ((bpm/60.0) * lanzadera_core::PPQ as f64);
-                                                                let start_f = ((clip.content_offset_tick as f64) * frames_per_tick) as usize;
-                                                                let len_f = ((clip.length_tick as f64) * frames_per_tick).max(1.0) as usize;
-                                                                let win = ((sr * 0.01) as usize).max(64);
-                                                                let mut prev = 0.0f32;
-                                                                let mut cuts: Vec<u64> = Vec::new();
-                                                                let mut i = 0usize;
-                                                                while i + win < len_f {
-                                                                    let mut e = 0.0f32;
-                                                                    for j in 0..win { let idx=(start_f+i+j)*ch; let v=samples.get(idx).copied().unwrap_or(0.0); e += v*v; }
-                                                                    e /= win as f32;
-                                                                    let flux = (e - prev).max(0.0);
-                                                                    if flux > 0.01 && e > 0.0005 {
-                                                                        let tick = ((i as f64) / frames_per_tick) as u64;
-                                                                        if cuts.last().copied().unwrap_or(0) + (lanzadera_core::PPQ as u64 / 4) < tick { cuts.push(tick); }
-                                                                    }
-                                                                    prev = e; i += win;
-                                                                }
-                                                                if !cuts.is_empty() {
-                                                                    let id = clip.id;
-                                                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                                    shared.edit(move |st| {
-                                                                        let Some(orig) = st.arrangement.clips.iter().find(|c| c.id==id).cloned() else { return; };
-                                                                        st.arrangement.clips.retain(|c| c.id!=id);
-                                                                        let mut points = vec![0u64]; points.extend(cuts.into_iter().filter(|t| *t>0 && *t < orig.length_tick)); points.push(orig.length_tick); points.sort(); points.dedup();
-                                                                        for w in points.windows(2) {
-                                                                            let s0=w[0]; let e0=w[1]; if e0<=s0 { continue; }
-                                                                            let mut seg = orig.clone(); seg.id = st.arrangement.alloc_id();
-                                                                            seg.start_tick = orig.start_tick + s0; seg.length_tick = e0-s0;
-                                                                            seg.content_offset_tick = orig.content_offset_tick + s0;
-                                                                            st.arrangement.add_clip(seg);
-                                                                        }
-                                                                    });
                                                                 }
                                                             }
                                                         }
                                                     }
-                                                }
-                                            });
-                                            ui.horizontal(|ui| {
-                                                ui.label(format!("Warp {}", clip.warp_markers.len()));
-                                                let r = ui.small_button("+M");
-                                                publish_hint(ui, view, &r, "Añadir warp marker", Some("local/source = cursor dentro del clip".into()));
-                                                if r.clicked()
-                                                {
-                                                    let id = clip.id;
-                                                    let lt = {
-                                                        let st = shared.state.lock().unwrap();
-                                                        st.arrangement
-                                                            .view
-                                                            .cursor_tick
-                                                            .saturating_sub(clip.start_tick)
-                                                    };
-                                                    shared
-                                                        .history_push_req
-                                                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                                                    shared.edit(move |st| {
-                                                        if let Some(c) =
-                                                            st.arrangement.clips.iter_mut().find(|c| c.id == id)
-                                                        {
-                                                            c.warp_markers.push(
-                                                                lanzadera_core::arrangement::WarpMarker {
-                                                                    source_tick: lt,
-                                                                    local_tick: lt,
-                                                                },
-                                                            );
-                                                            c.warp_markers.sort_by_key(|m| m.local_tick);
-                                                        }
-                                                    });
-                                                }
-                                                let r = ui.small_button("-M");
-                                                publish_hint(ui, view, &r, "Quitar último warp marker", None);
-                                                if r.clicked()
-                                                {
-                                                    let id = clip.id;
-                                                    shared
-                                                        .history_push_req
-                                                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                                                    shared.edit(move |st| {
-                                                        if let Some(c) =
-                                                            st.arrangement.clips.iter_mut().find(|c| c.id == id)
-                                                        {
-                                                            c.warp_markers.pop();
-                                                        }
-                                                    });
-                                                }
-                                            });
-                                            ui.label(egui::RichText::new("Timeline: doble clic añade · drag local (arriba) / source (abajo) · Shift=source · Alt=ambos · Supr borra").size(9.0).color(T.text_dim));
-                                            let sel_key = egui::Id::new(("warp_sel", clip.id));
-                                            let mut sel_warp: Option<usize> = ui.ctx().data(|d| d.get_temp(sel_key));
-                                            for (i, wm) in clip.warp_markers.iter().cloned().enumerate() {
-                                                let mut lt = wm.local_tick as i64;
-                                                let mut stt = wm.source_tick as i64;
-                                                let selected = sel_warp == Some(i);
-                                                ui.horizontal_wrapped(|ui| {
-                                                    let lab = ui.selectable_label(selected, format!("#{}", i + 1));
-                                                    if lab.clicked() {
-                                                        sel_warp = Some(i);
-                                                        ui.ctx().data_mut(|d| d.insert_temp(sel_key, i));
+                                                    let r = ui.small_button("Crossfade");
+                                                    publish_hint(ui, view, &r, "Crossfade entre clips seleccionados/adyacentes", Some("ajusta fade out/in".into()));
+                                                    if r.clicked() {
+                                                        let sel_ids = view.arranger_selected.clone();
+                                                        shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                        shared.edit(move |st| {
+                                                            let mut clips: Vec<lanzadera_core::ArrangeClip> = if sel_ids.len() >= 2 {
+                                                                sel_ids.iter().filter_map(|id| st.arrangement.clips.iter().find(|c| c.id==*id).cloned()).collect()
+                                                            } else if let Some(id) = sel_ids.first() {
+                                                                let Some(c) = st.arrangement.clips.iter().find(|c| c.id==*id).cloned() else { return; };
+                                                                let mut same: Vec<_> = st.arrangement.clips.iter().filter(|x| x.track_id==c.track_id).cloned().collect();
+                                                                same.sort_by_key(|x| x.start_tick);
+                                                                if let Some(pos) = same.iter().position(|x| x.id==c.id) {
+                                                                    let mut v = vec![same[pos].clone()];
+                                                                    if let Some(n) = same.get(pos+1) { v.push(n.clone()); }
+                                                                    v
+                                                                } else { vec![c] }
+                                                            } else { return; };
+                                                            clips.sort_by_key(|c| (c.track_id, c.start_tick));
+                                                            for w in clips.windows(2) {
+                                                                let a = w[0].clone(); let b = w[1].clone();
+                                                                if a.track_id != b.track_id { continue; }
+                                                                let a_end = a.start_tick + a.length_tick;
+                                                                if b.start_tick <= a_end {
+                                                                    let overlap = a_end.saturating_sub(b.start_tick).max(lanzadera_core::PPQ as u64 / 8);
+                                                                    let overlap = overlap.min(a.length_tick/2).min(b.length_tick/2).max(1);
+                                                                    if let Some(ca) = st.arrangement.clips.iter_mut().find(|c| c.id==a.id) { ca.fade_out.length_tick = overlap; }
+                                                                    if let Some(cb) = st.arrangement.clips.iter_mut().find(|c| c.id==b.id) { cb.fade_in.length_tick = overlap; }
+                                                                } else {
+                                                                    // adyacentes: crossfade corto
+                                                                    let gap = b.start_tick - a_end;
+                                                                    let cf = ((lanzadera_core::PPQ as u64 / 8).saturating_sub(gap)).max(lanzadera_core::PPQ as u64 / 16);
+                                                                    let cf = cf.min(a.length_tick/2).min(b.length_tick/2).max(1);
+                                                                    if let Some(ca) = st.arrangement.clips.iter_mut().find(|c| c.id==a.id) { ca.fade_out.length_tick = cf; }
+                                                                    if let Some(cb) = st.arrangement.clips.iter_mut().find(|c| c.id==b.id) { cb.fade_in.length_tick = cf; }
+                                                                }
+                                                            }
+                                                        });
                                                     }
-                                                    let r1 = ui.add(
-                                                        egui::DragValue::new(&mut lt)
-                                                            .speed(10)
-                                                            .prefix("loc ")
-                                                            .suffix("t"),
-                                                    );
-                                                    publish_hint(ui, view, &r1, "Warp marker: posición local en clip", Some(format!("{} t", lt)));
-                                                    let r2 = ui.add(
-                                                        egui::DragValue::new(&mut stt)
-                                                            .speed(10)
-                                                            .prefix("src ")
-                                                            .suffix("t"),
-                                                    );
-                                                    publish_hint(ui, view, &r2, "Warp marker: posición en audio fuente", Some(format!("{} t", stt)));
-                                                    if r1.changed() || r2.changed() {
+                                                    let r = ui.small_button("Cortar transitorios");
+                                                    publish_hint(ui, view, &r, "Detecta transitorios y divide el clip de audio", Some("atajo: sin atajo (botón)".into()));
+                                                    if r.clicked() {
+                                                        if let Some(src) = snap.arrangement.source(clip.source_id).cloned() {
+                                                            if let lanzadera_core::arrangement::ClipSourceKind::Audio { path, sample_rate, channels, .. } = src.kind {
+                                                                if let Ok(mut r) = hound::WavReader::open(&path) {
+                                                                    let ch = (channels).max(1) as usize;
+                                                                    let samples: Vec<f32> = match r.spec().sample_format {
+                                                                        hound::SampleFormat::Float => r.samples::<f32>().flatten().collect(),
+                                                                        hound::SampleFormat::Int => {
+                                                                            let bits = r.spec().bits_per_sample.max(1) as f32;
+                                                                            let denom = (2.0f32.powf(bits-1.0)-1.0).max(1.0);
+                                                                            r.samples::<i32>().flatten().map(|s| s as f32 / denom).collect()
+                                                                        }
+                                                                    };
+                                                                    let sr = (sample_rate).max(1) as f64;
+                                                                    let bpm = snap.tempo;
+                                                                    let frames_per_tick = sr / ((bpm/60.0) * lanzadera_core::PPQ as f64);
+                                                                    let start_f = ((clip.content_offset_tick as f64) * frames_per_tick) as usize;
+                                                                    let len_f = ((clip.length_tick as f64) * frames_per_tick).max(1.0) as usize;
+                                                                    let win = ((sr * 0.01) as usize).max(64);
+                                                                    let mut prev = 0.0f32;
+                                                                    let mut cuts: Vec<u64> = Vec::new();
+                                                                    let mut i = 0usize;
+                                                                    while i + win < len_f {
+                                                                        let mut e = 0.0f32;
+                                                                        for j in 0..win { let idx=(start_f+i+j)*ch; let v=samples.get(idx).copied().unwrap_or(0.0); e += v*v; }
+                                                                        e /= win as f32;
+                                                                        let flux = (e - prev).max(0.0);
+                                                                        if flux > 0.01 && e > 0.0005 {
+                                                                            let tick = ((i as f64) / frames_per_tick) as u64;
+                                                                            if cuts.last().copied().unwrap_or(0) + (lanzadera_core::PPQ as u64 / 4) < tick { cuts.push(tick); }
+                                                                        }
+                                                                        prev = e; i += win;
+                                                                    }
+                                                                    if !cuts.is_empty() {
+                                                                        let id = clip.id;
+                                                                        shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                                        shared.edit(move |st| {
+                                                                            let Some(orig) = st.arrangement.clips.iter().find(|c| c.id==id).cloned() else { return; };
+                                                                            st.arrangement.clips.retain(|c| c.id!=id);
+                                                                            let mut points = vec![0u64]; points.extend(cuts.into_iter().filter(|t| *t>0 && *t < orig.length_tick)); points.push(orig.length_tick); points.sort(); points.dedup();
+                                                                            for w in points.windows(2) {
+                                                                                let s0=w[0]; let e0=w[1]; if e0<=s0 { continue; }
+                                                                                let mut seg = orig.clone(); seg.id = st.arrangement.alloc_id();
+                                                                                seg.start_tick = orig.start_tick + s0; seg.length_tick = e0-s0;
+                                                                                seg.content_offset_tick = orig.content_offset_tick + s0;
+                                                                                st.arrangement.add_clip(seg);
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label(format!("Warp {}", clip.warp_markers.len()));
+                                                    let r = ui.small_button("+M");
+                                                    publish_hint(ui, view, &r, "Añadir warp marker", Some("local/source = cursor dentro del clip".into()));
+                                                    if r.clicked()
+                                                    {
+                                                        let id = clip.id;
+                                                        let lt = {
+                                                            let st = shared.state.lock().unwrap();
+                                                            st.arrangement
+                                                                .view
+                                                                .cursor_tick
+                                                                .saturating_sub(clip.start_tick)
+                                                        };
+                                                        shared
+                                                            .history_push_req
+                                                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                                                        shared.edit(move |st| {
+                                                            if let Some(c) =
+                                                                st.arrangement.clips.iter_mut().find(|c| c.id == id)
+                                                            {
+                                                                c.warp_markers.push(
+                                                                    lanzadera_core::arrangement::WarpMarker {
+                                                                        source_tick: lt,
+                                                                        local_tick: lt,
+                                                                    },
+                                                                );
+                                                                c.warp_markers.sort_by_key(|m| m.local_tick);
+                                                            }
+                                                        });
+                                                    }
+                                                    let r = ui.small_button("-M");
+                                                    publish_hint(ui, view, &r, "Quitar último warp marker", None);
+                                                    if r.clicked()
+                                                    {
                                                         let id = clip.id;
                                                         shared
                                                             .history_push_req
@@ -1208,182 +1251,224 @@ fn render_dock(
                                                             if let Some(c) =
                                                                 st.arrangement.clips.iter_mut().find(|c| c.id == id)
                                                             {
-                                                                if let Some(m) = c.warp_markers.get_mut(i) {
-                                                                    m.local_tick = lt.max(0) as u64;
-                                                                    m.source_tick = stt.max(0) as u64;
-                                                                }
-                                                                c.warp_markers.sort_by_key(|m| m.local_tick);
+                                                                c.warp_markers.pop();
                                                             }
                                                         });
                                                     }
                                                 });
-                                            }
-                                            ui.horizontal_wrapped(|ui| {
-                                                let take_txt = clip
-                                                    .take
-                                                    .map(|t| format!("T{}", t))
-                                                    .unwrap_or_else(|| "-".into());
-                                                ui.label(format!("Take: {}", take_txt));
-                                                let r_take_prev = crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronLeft, "Take anterior (misma posición/pista)");
-                                                publish_hint(ui, view, &r_take_prev, "Take anterior (misma posición/pista)", None);
-                                                if r_take_prev.clicked()
-                                                {
-                                                    let id = clip.id;
-                                                    let tid = clip.track_id;
-                                                    let start = clip.start_tick;
-                                                    shared
-                                                        .history_push_req
-                                                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                                                    shared.edit(move |st| {
-                                                        let mut group: Vec<(u64, u64)> = st
-                                                            .arrangement
-                                                            .clips
-                                                            .iter()
-                                                            .filter(|c| {
-                                                                c.track_id == tid
-                                                                    && c.start_tick == start
-                                                                    && c.take.is_some()
-                                                            })
-                                                            .map(|c| (c.take.unwrap_or(0), c.id))
-                                                            .collect();
-                                                        group.sort_by_key(|x| x.0);
-                                                        if let Some(pos) = group.iter().position(|(_, cid)| *cid == id)
-                                                        {
-                                                            let new = if pos == 0 { group.len() - 1 } else { pos - 1 };
-                                                            let new_id = group[new].1;
-                                                            for c in st.arrangement.clips.iter_mut() {
-                                                                if c.track_id == tid
-                                                                    && c.start_tick == start
-                                                                    && c.take.is_some()
+                                                ui.label(egui::RichText::new("Timeline: doble clic añade · drag local (arriba) / source (abajo) · Shift=source · Alt=ambos · Supr borra").size(9.0).color(theme().text_dim));
+                                                let sel_key = egui::Id::new(("warp_sel", clip.id));
+                                                let mut sel_warp: Option<usize> = ui.ctx().data(|d| d.get_temp(sel_key));
+                                                for (i, wm) in clip.warp_markers.iter().cloned().enumerate() {
+                                                    let mut lt = wm.local_tick as i64;
+                                                    let mut stt = wm.source_tick as i64;
+                                                    let selected = sel_warp == Some(i);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        let lab = ui.selectable_label(selected, format!("#{}", i + 1));
+                                                        if lab.clicked() {
+                                                            sel_warp = Some(i);
+                                                            ui.ctx().data_mut(|d| d.insert_temp(sel_key, i));
+                                                        }
+                                                        let r1 = ui.add(
+                                                            egui::DragValue::new(&mut lt)
+                                                                .speed(10)
+                                                                .prefix("loc ")
+                                                                .suffix("t"),
+                                                        );
+                                                        publish_hint(ui, view, &r1, "Warp marker: posición local en clip", Some(format!("{} t", lt)));
+                                                        let r2 = ui.add(
+                                                            egui::DragValue::new(&mut stt)
+                                                                .speed(10)
+                                                                .prefix("src ")
+                                                                .suffix("t"),
+                                                        );
+                                                        publish_hint(ui, view, &r2, "Warp marker: posición en audio fuente", Some(format!("{} t", stt)));
+                                                        if r1.changed() || r2.changed() {
+                                                            let id = clip.id;
+                                                            shared
+                                                                .history_push_req
+                                                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                                                            shared.edit(move |st| {
+                                                                if let Some(c) =
+                                                                    st.arrangement.clips.iter_mut().find(|c| c.id == id)
                                                                 {
-                                                                    c.muted = c.id != new_id;
+                                                                    if let Some(m) = c.warp_markers.get_mut(i) {
+                                                                        m.local_tick = lt.max(0) as u64;
+                                                                        m.source_tick = stt.max(0) as u64;
+                                                                    }
+                                                                    c.warp_markers.sort_by_key(|m| m.local_tick);
                                                                 }
-                                                            }
-                                                            st.arrangement.view.selected_clip = Some(new_id);
+                                                            });
                                                         }
                                                     });
                                                 }
-                                                let r_take_next = crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronRight, "Take siguiente (misma posición/pista)");
-                                                publish_hint(ui, view, &r_take_next, "Take siguiente (misma posición/pista)", None);
-                                                if r_take_next.clicked()
-                                                {
-                                                    let id = clip.id;
-                                                    let tid = clip.track_id;
-                                                    let start = clip.start_tick;
-                                                    shared
-                                                        .history_push_req
-                                                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                                                    shared.edit(move |st| {
-                                                        let mut group: Vec<(u64, u64)> = st
-                                                            .arrangement
-                                                            .clips
-                                                            .iter()
-                                                            .filter(|c| {
-                                                                c.track_id == tid
-                                                                    && c.start_tick == start
-                                                                    && c.take.is_some()
-                                                            })
-                                                            .map(|c| (c.take.unwrap_or(0), c.id))
-                                                            .collect();
-                                                        group.sort_by_key(|x| x.0);
-                                                        if let Some(pos) = group.iter().position(|(_, cid)| *cid == id)
-                                                        {
-                                                            let new = (pos + 1) % group.len();
-                                                            let new_id = group[new].1;
-                                                            for c in st.arrangement.clips.iter_mut() {
-                                                                if c.track_id == tid
-                                                                    && c.start_tick == start
-                                                                    && c.take.is_some()
-                                                                {
-                                                                    c.muted = c.id != new_id;
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let take_txt = clip
+                                                        .take
+                                                        .map(|t| format!("T{}", t))
+                                                        .unwrap_or_else(|| "-".into());
+                                                    ui.label(format!("Take: {}", take_txt));
+                                                    let r_take_prev = crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronLeft, "Take anterior (misma posición/pista)");
+                                                    publish_hint(ui, view, &r_take_prev, "Take anterior (misma posición/pista)", None);
+                                                    if r_take_prev.clicked()
+                                                    {
+                                                        let id = clip.id;
+                                                        let tid = clip.track_id;
+                                                        let start = clip.start_tick;
+                                                        shared
+                                                            .history_push_req
+                                                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                                                        shared.edit(move |st| {
+                                                            let mut group: Vec<(u64, u64)> = st
+                                                                .arrangement
+                                                                .clips
+                                                                .iter()
+                                                                .filter(|c| {
+                                                                    c.track_id == tid
+                                                                        && c.start_tick == start
+                                                                        && c.take.is_some()
+                                                                })
+                                                                .map(|c| (c.take.unwrap_or(0), c.id))
+                                                                .collect();
+                                                            group.sort_by_key(|x| x.0);
+                                                            if let Some(pos) = group.iter().position(|(_, cid)| *cid == id)
+                                                            {
+                                                                let new = if pos == 0 { group.len() - 1 } else { pos - 1 };
+                                                                let new_id = group[new].1;
+                                                                for c in st.arrangement.clips.iter_mut() {
+                                                                    if c.track_id == tid
+                                                                        && c.start_tick == start
+                                                                        && c.take.is_some()
+                                                                    {
+                                                                        c.muted = c.id != new_id;
+                                                                    }
                                                                 }
+                                                                st.arrangement.view.selected_clip = Some(new_id);
                                                             }
-                                                            st.arrangement.view.selected_clip = Some(new_id);
-                                                        }
-                                                    });
-                                                }
-                                                let r = ui.small_button("Comp región");
-                                                publish_hint(ui, view, &r, "Comp región: usar este take en la región", Some("loop/punch/selección; corta y activa solo este take".into()));
-                                                if r.clicked() {
-                                                    let id = clip.id; let tid = clip.track_id; let start = clip.start_tick;
-                                                    let sel_ids = view.arranger_selected.clone();
-                                                    shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                    shared.edit(move |st| {
-                                                        let sel_take = st.arrangement.clips.iter().find(|c| c.id==id).and_then(|c| c.take);
-                                                        let Some(sel_take) = sel_take else { return; };
-                                                        let (ls, le) = {
-                                                            let lr = st.arrangement.loop_region;
-                                                            let punch = (st.arrangement.record.punch_enabled, st.arrangement.record_state.punch_in_tick, st.arrangement.record_state.punch_out_tick);
-                                                            // 1) rango dibujado/selección: si hay varios clips seleccionados o selección distinta, usar su span
-                                                            let mut sel_span: Option<(u64,u64)> = None;
-                                                            let mut min_s = u64::MAX; let mut max_e = 0u64;
-                                                            for sid in &sel_ids {
-                                                                if let Some(c) = st.arrangement.clips.iter().find(|c| c.id==*sid) {
-                                                                    min_s = min_s.min(c.start_tick);
-                                                                    max_e = max_e.max(c.start_tick + c.length_tick);
+                                                        });
+                                                    }
+                                                    let r_take_next = crate::icons::small_icon_button(ui, crate::icons::Icon::ChevronRight, "Take siguiente (misma posición/pista)");
+                                                    publish_hint(ui, view, &r_take_next, "Take siguiente (misma posición/pista)", None);
+                                                    if r_take_next.clicked()
+                                                    {
+                                                        let id = clip.id;
+                                                        let tid = clip.track_id;
+                                                        let start = clip.start_tick;
+                                                        shared
+                                                            .history_push_req
+                                                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                                                        shared.edit(move |st| {
+                                                            let mut group: Vec<(u64, u64)> = st
+                                                                .arrangement
+                                                                .clips
+                                                                .iter()
+                                                                .filter(|c| {
+                                                                    c.track_id == tid
+                                                                        && c.start_tick == start
+                                                                        && c.take.is_some()
+                                                                })
+                                                                .map(|c| (c.take.unwrap_or(0), c.id))
+                                                                .collect();
+                                                            group.sort_by_key(|x| x.0);
+                                                            if let Some(pos) = group.iter().position(|(_, cid)| *cid == id)
+                                                            {
+                                                                let new = (pos + 1) % group.len();
+                                                                let new_id = group[new].1;
+                                                                for c in st.arrangement.clips.iter_mut() {
+                                                                    if c.track_id == tid
+                                                                        && c.start_tick == start
+                                                                        && c.take.is_some()
+                                                                    {
+                                                                        c.muted = c.id != new_id;
+                                                                    }
                                                                 }
+                                                                st.arrangement.view.selected_clip = Some(new_id);
                                                             }
-                                                            if max_e > min_s && (sel_ids.len() > 1 || min_s != start) { sel_span = Some((min_s, max_e)); }
-                                                            if let Some(sp) = sel_span { sp }
-                                                            else if lr.enabled && lr.end_tick > lr.start_tick { (lr.start_tick, lr.end_tick) }
-                                                            else if punch.0 { (punch.1.unwrap_or(start), punch.2.unwrap_or(st.arrangement.clips.iter().find(|c| c.id==id).map(|c| c.start_tick+c.length_tick).unwrap_or(start))) }
-                                                            else {
-                                                                let c = st.arrangement.clips.iter().find(|c| c.id==id);
-                                                                (start, c.map(|c| c.start_tick + c.length_tick).unwrap_or(start))
-                                                            }
-                                                        };
-                                                        if le <= ls { return; }
-                                                        // split clips del grupo de takes en los bordes de la región
-                                                        let ids: Vec<u64> = st.arrangement.clips.iter()
-                                                            .filter(|c| c.track_id==tid && c.start_tick==start && c.take.is_some())
-                                                            .map(|c| c.id).collect();
-                                                        for cid in ids {
-                                                            let Some(orig) = st.arrangement.clips.iter().find(|c| c.id==cid).cloned() else { continue; };
-                                                            let c_start = orig.start_tick;
-                                                            let c_end = orig.start_tick + orig.length_tick;
-                                                            let rs = ls.max(c_start);
-                                                            let re = le.min(c_end);
-                                                            if rs>=re || (rs<=c_start && re>=c_end) { continue; } // no cruza o cubre todo
-                                                            st.arrangement.clips.retain(|c| c.id!=cid);
-                                                            let push_seg = |s:u64,e:u64, base:&lanzadera_core::ArrangeClip, st: &mut lanzadera_core::session::SessionState| {
-                                                                if e<=s { return; }
-                                                                let mut seg = base.clone();
-                                                                seg.id = st.arrangement.alloc_id();
-                                                                seg.start_tick = s;
-                                                                seg.length_tick = e-s;
-                                                                seg.content_offset_tick = base.content_offset_tick + (s - c_start);
-                                                                st.arrangement.clips.push(seg);
+                                                        });
+                                                    }
+                                                    let r = ui.small_button("Comp región");
+                                                    publish_hint(ui, view, &r, "Comp región: usar este take en la región", Some("loop/punch/selección; corta y activa solo este take".into()));
+                                                    if r.clicked() {
+                                                        let id = clip.id; let tid = clip.track_id; let start = clip.start_tick;
+                                                        let sel_ids = view.arranger_selected.clone();
+                                                        shared.history_push_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                        shared.edit(move |st| {
+                                                            let sel_take = st.arrangement.clips.iter().find(|c| c.id==id).and_then(|c| c.take);
+                                                            let Some(sel_take) = sel_take else { return; };
+                                                            let (ls, le) = {
+                                                                let lr = st.arrangement.loop_region;
+                                                                let punch = (st.arrangement.record.punch_enabled, st.arrangement.record_state.punch_in_tick, st.arrangement.record_state.punch_out_tick);
+                                                                // 1) rango dibujado/selección: si hay varios clips seleccionados o selección distinta, usar su span
+                                                                let mut sel_span: Option<(u64,u64)> = None;
+                                                                let mut min_s = u64::MAX; let mut max_e = 0u64;
+                                                                for sid in &sel_ids {
+                                                                    if let Some(c) = st.arrangement.clips.iter().find(|c| c.id==*sid) {
+                                                                        min_s = min_s.min(c.start_tick);
+                                                                        max_e = max_e.max(c.start_tick + c.length_tick);
+                                                                    }
+                                                                }
+                                                                if max_e > min_s && (sel_ids.len() > 1 || min_s != start) { sel_span = Some((min_s, max_e)); }
+                                                                if let Some(sp) = sel_span { sp }
+                                                                else if lr.enabled && lr.end_tick > lr.start_tick { (lr.start_tick, lr.end_tick) }
+                                                                else if punch.0 { (punch.1.unwrap_or(start), punch.2.unwrap_or(st.arrangement.clips.iter().find(|c| c.id==id).map(|c| c.start_tick+c.length_tick).unwrap_or(start))) }
+                                                                else {
+                                                                    let c = st.arrangement.clips.iter().find(|c| c.id==id);
+                                                                    (start, c.map(|c| c.start_tick + c.length_tick).unwrap_or(start))
+                                                                }
                                                             };
-                                                            if c_start < rs { push_seg(c_start, rs, &orig, st); }
-                                                            push_seg(rs, re, &orig, st);
-                                                            if re < c_end { push_seg(re, c_end, &orig, st); }
-                                                        }
-                                                        // en la región, solo el take seleccionado suena
-                                                        for c in st.arrangement.clips.iter_mut() {
-                                                            if c.track_id==tid && c.take.is_some() {
-                                                                let c_end = c.start_tick + c.length_tick;
-                                                                let overlaps = c.start_tick < le && c_end > ls;
-                                                                if overlaps { c.muted = c.take != Some(sel_take); }
+                                                            if le <= ls { return; }
+                                                            // split clips del grupo de takes en los bordes de la región
+                                                            let ids: Vec<u64> = st.arrangement.clips.iter()
+                                                                .filter(|c| c.track_id==tid && c.start_tick==start && c.take.is_some())
+                                                                .map(|c| c.id).collect();
+                                                            for cid in ids {
+                                                                let Some(orig) = st.arrangement.clips.iter().find(|c| c.id==cid).cloned() else { continue; };
+                                                                let c_start = orig.start_tick;
+                                                                let c_end = orig.start_tick + orig.length_tick;
+                                                                let rs = ls.max(c_start);
+                                                                let re = le.min(c_end);
+                                                                if rs>=re || (rs<=c_start && re>=c_end) { continue; } // no cruza o cubre todo
+                                                                st.arrangement.clips.retain(|c| c.id!=cid);
+                                                                let push_seg = |s:u64,e:u64, base:&lanzadera_core::ArrangeClip, st: &mut lanzadera_core::session::SessionState| {
+                                                                    if e<=s { return; }
+                                                                    let mut seg = base.clone();
+                                                                    seg.id = st.arrangement.alloc_id();
+                                                                    seg.start_tick = s;
+                                                                    seg.length_tick = e-s;
+                                                                    seg.content_offset_tick = base.content_offset_tick + (s - c_start);
+                                                                    st.arrangement.clips.push(seg);
+                                                                };
+                                                                if c_start < rs { push_seg(c_start, rs, &orig, st); }
+                                                                push_seg(rs, re, &orig, st);
+                                                                if re < c_end { push_seg(re, c_end, &orig, st); }
                                                             }
-                                                        }
-                                                        // seleccionar el segmento del take elegido dentro de la región
-                                                        let new_sel = st.arrangement.clips.iter().find(|c| {
-                                                            c.track_id==tid && c.take==Some(sel_take) && c.start_tick < le && (c.start_tick + c.length_tick) > ls
-                                                        }).map(|c| c.id);
-                                                        if let Some(ns) = new_sel { st.arrangement.view.selected_clip = Some(ns); }
-                                                    });
-                                                }
-                                            });
-                                    });
+                                                            // en la región, solo el take seleccionado suena
+                                                            for c in st.arrangement.clips.iter_mut() {
+                                                                if c.track_id==tid && c.take.is_some() {
+                                                                    let c_end = c.start_tick + c.length_tick;
+                                                                    let overlaps = c.start_tick < le && c_end > ls;
+                                                                    if overlaps { c.muted = c.take != Some(sel_take); }
+                                                                }
+                                                            }
+                                                            // seleccionar el segmento del take elegido dentro de la región
+                                                            let new_sel = st.arrangement.clips.iter().find(|c| {
+                                                                c.track_id==tid && c.take==Some(sel_take) && c.start_tick < le && (c.start_tick + c.length_tick) > ls
+                                                            }).map(|c| c.id);
+                                                            if let Some(ns) = new_sel { st.arrangement.view.selected_clip = Some(ns); }
+                                                        });
+                                                    }
+                                                });
+                                            }); // CollapsingHeader
+                                        }); // scroll
+                                    }); // column
 
                                     // Columna 3: Onda/editor grande
                                     ui.vertical(|ui| {
-                                        egui::Frame::none().fill(egui::Color32::from_rgb(18,20,24)).inner_margin(egui::Margin::same(6.0)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(55,60,72))).show(ui, |ui| {
-                                            ui.set_min_height(260.0);
+                                        crate::sample_side::column(ui, None, |ui| {
                                             ui.set_min_width(280.0);
                                             view.sample_editor.show_embedded(ui, shared);
                                             if let Some((text, value)) = view.sample_editor.take_hover_hint() {
-                                                view.hover_hint = crate::view::HoverHint { text, value, active: false };
+                                                side_hint = Some(crate::view::HoverHint { text, value, active: false });
                                             }
                                         });
                                         if let Some(edit) = view.sample_editor.take_overlay_edit() {
@@ -1403,6 +1488,24 @@ fn render_dock(
                                         }
                                     });
                                 });
+                                // El inspector solo conserva el hint si esta fila lo publicó este frame; si el ratón se va,
+                                // se limpia (antes el último texto se quedaba fijo para siempre).
+                                {
+                                    let owner_id = egui::Id::new("sample_side_hint_owner");
+                                    let last = ui.ctx().data(|d| d.get_temp::<crate::view::HoverHint>(owner_id));
+                                    match side_hint {
+                                        Some(h) => {
+                                            view.hover_hint = h.clone();
+                                            ui.ctx().data_mut(|d| d.insert_temp(owner_id, h));
+                                        }
+                                        None => {
+                                            if let Some(prev) = last {
+                                                if view.hover_hint == prev { view.hover_hint.clear(); }
+                                                ui.ctx().data_mut(|d| d.remove::<crate::view::HoverHint>(owner_id));
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1410,8 +1513,8 @@ fn render_dock(
                     // --- Automatización del clip (ClipSource) ---
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("Automatización del clip (source)").strong().color(T.accent_gold));
-                                ui.label(egui::RichText::new("Vive dentro del clip (se mueve/loopea con él). Para automatizar la pista en el timeline usa la pestaña Automatización.").size(9.0).color(T.text_dim));
+                                ui.label(RichText::new("Automatización del clip (source)").strong().color(theme().accent_gold));
+                                ui.label(egui::RichText::new("Vive dentro del clip (se mueve/loopea con él). Para automatizar la pista en el timeline usa la pestaña Automatización.").size(9.0).color(theme().text_dim));
                                 let add_lane = |label: &str, target: lanzadera_core::AutomationTarget, ui: &mut egui::Ui| {
                                     if ui.small_button(label).clicked() {
                                         let sid = clip.source_id;
@@ -1443,7 +1546,7 @@ fn render_dock(
                                 .unwrap_or(0)
                         });
                         let mut macro_id = macro_id;
-                        ui.label(egui::RichText::new("Macro").size(9.0).color(T.text_dim));
+                        ui.label(egui::RichText::new("Macro").size(9.0).color(theme().text_dim));
                         if ui
                             .add(egui::DragValue::new(&mut macro_id).speed(0.1).range(0..=31))
                             .changed()
@@ -1548,7 +1651,7 @@ fn render_dock(
                             .data(|d| d.get_temp::<String>(param_key))
                             .unwrap_or_default();
 
-                        ui.label(egui::RichText::new("Plugin").size(9.0).color(T.text_dim));
+                        ui.label(egui::RichText::new("Plugin").size(9.0).color(theme().text_dim));
                         egui::ComboBox::from_id_source(("arr_clip_plug_dev_cb", clip.source_id))
                             .width(120.0)
                             .selected_text(
@@ -1603,7 +1706,7 @@ fn render_dock(
                                     ui.label(
                                         egui::RichText::new("(sin lista de params; usa ID manual)")
                                             .size(9.0)
-                                            .color(T.text_dim),
+                                            .color(theme().text_dim),
                                     );
                                 }
                             });
@@ -1662,7 +1765,7 @@ fn render_dock(
                     });
                     let src_automation = source.map(|s| s.automation.clone()).unwrap_or_default();
                     if src_automation.is_empty() {
-                        ui.label(egui::RichText::new("Sin lanes. Créala con los botones (+Vol/+Pan/...) o activa \"Escribir auto. en clip\" y mueve un control al reproducir.").size(9.0).color(T.text_dim));
+                        ui.label(egui::RichText::new("Sin lanes. Créala con los botones (+Vol/+Pan/...) o activa \"Escribir auto. en clip\" y mueve un control al reproducir.").size(9.0).color(theme().text_dim));
                     } else {
                         let clip_len = clip.length_tick.max(1) as f32;
                         egui::ScrollArea::vertical().id_source(("clip_src_auto", clip.source_id)).max_height(220.0).show(ui, |ui| {
@@ -1670,7 +1773,7 @@ fn render_dock(
                                         let curve_id = egui::Id::new(("arr_clip_curve", clip.source_id, li));
                                         let mut curve = ui.ctx().data(|d| d.get_temp::<lanzadera_core::arrangement::Curve>(curve_id)).unwrap_or(lanzadera_core::arrangement::Curve::Linear);
                                         ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(lane.target.label()).size(9.0).color(T.text_bright));
+                                            ui.label(egui::RichText::new(lane.target.label()).size(9.0).color(theme().text_bright));
                                             let mut mode = lane.mode;
                                             egui::ComboBox::from_id_source(("arr_clip_auto_mode", clip.source_id, li)).width(72.0).selected_text(format!("{:?}", mode)).show_ui(ui, |ui| {
                                                 for (m, tip) in [
@@ -1702,7 +1805,7 @@ fn render_dock(
                                                 let sid = clip.source_id;
                                                 shared.edit(move |st| { if let Some(src) = st.arrangement.source_mut(sid) { if li < src.automation.len() { src.automation.remove(li); } } });
                                             }
-                                            ui.label(egui::RichText::new(format!("{} pts", lane.points.len())).size(9.0).color(T.text_dim));
+                                            ui.label(egui::RichText::new(format!("{} pts", lane.points.len())).size(9.0).color(theme().text_dim));
                                         });
 
                                         // mini-lane editable (ticks locales al clip)
@@ -1710,14 +1813,14 @@ fn render_dock(
                                         let avail_w = ui.available_width().max(120.0);
                                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(avail_w, lane_h), egui::Sense::click_and_drag());
                                         let p = ui.painter_at(rect);
-                                        p.rect_filled(rect, 2.0, T.panel);
-                                        p.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, T.strip_border));
+                                        p.rect_filled(rect, 2.0, theme().panel);
+                                        p.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, theme().strip_border));
                                         // grid bars
                                         let bar = lanzadera_core::TICKS_PER_BAR as f32;
                                         let mut gx = 0.0f32;
                                         while gx <= clip_len {
                                             let x = rect.left() + (gx / clip_len) * rect.width();
-                                            p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0, T.strip_border.gamma_multiply(0.45)));
+                                            p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0, theme().strip_border.gamma_multiply(0.45)));
                                             gx += bar;
                                         }
                                         // line/points
@@ -1730,13 +1833,13 @@ fn render_dock(
                                                 let x1 = rect.left() + (b.tick as f32 / clip_len) * rect.width();
                                                 let y0 = rect.bottom() - a.value.clamp(0.0,1.0) * rect.height();
                                                 let y1 = rect.bottom() - b.value.clamp(0.0,1.0) * rect.height();
-                                                p.line_segment([egui::pos2(x0,y0), egui::pos2(x1,y1)], egui::Stroke::new(1.5, T.accent_gold));
+                                                p.line_segment([egui::pos2(x0,y0), egui::pos2(x1,y1)], egui::Stroke::new(1.5, theme().accent_gold));
                                             }
                                         }
                                         for pt in &pts {
                                             let x = rect.left() + (pt.tick as f32 / clip_len) * rect.width();
                                             let y = rect.bottom() - pt.value.clamp(0.0,1.0) * rect.height();
-                                            p.circle_filled(egui::pos2(x,y), 3.0, T.accent_gold);
+                                            p.circle_filled(egui::pos2(x,y), 3.0, theme().accent_gold);
                                         }
 
                                         let drag_id = egui::Id::new(("arr_clip_drag_pt", clip.source_id, li));
@@ -2034,21 +2137,21 @@ fn render_dock(
                                     "Pista (timeline): mueve controles de la pista a lo largo de la canción. Clip (source): automatización dentro del clip, viaja con él.",
                                 )
                                 .size(9.0)
-                                .color(T.text_dim),
+                                .color(theme().text_dim),
                             );
                     ui.label(
                                 egui::RichText::new(
                                     "Edición en timeline (modo A activo): clic añade punto, arrastrar mueve punto, clic derecho borra punto.",
                                 )
                                 .size(9.0)
-                                .color(T.text_dim),
+                                .color(theme().text_dim),
                             );
                     ui.label(
                                 egui::RichText::new(
                                     "Modos: Read = reproduce; Off = ignora; Touch = graba al tocar y al soltar vuelve; Latch = graba desde que tocas hasta parar; Write = sobrescribe mientras reproduce.",
                                 )
                                 .size(9.0)
-                                .color(T.text_dim),
+                                .color(theme().text_dim),
                             );
                     egui::ScrollArea::vertical()
                         .max_height(120.0)
@@ -2162,7 +2265,7 @@ fn render_dock(
                             "Plugin (CLAP/VST3)/macros: targets persistidos; aplicación RT aparte.",
                         )
                         .size(9.0)
-                        .color(T.text_dim),
+                        .color(theme().text_dim),
                     );
 
                     ui.separator();
@@ -2173,12 +2276,12 @@ fn render_dock(
                         ui.label(
                             RichText::new(format!("Automatización · Clip (source): {}", clip.name))
                                 .strong()
-                                .color(T.accent_gold),
+                                .color(theme().accent_gold),
                         );
-                        ui.label(egui::RichText::new("Vive dentro del clip: se mueve/copia con el clip y se repite si el clip loopea.").size(9.0).color(T.text_dim));
+                        ui.label(egui::RichText::new("Vive dentro del clip: se mueve/copia con el clip y se repite si el clip loopea.").size(9.0).color(theme().text_dim));
                         if let Some(src) = source {
                             if src.automation.is_empty() {
-                                ui.label(egui::RichText::new("Sin lanes. Agrégalas en Editor → Automatización de clip, o activa \"Escribir auto. en clip\" y mueve un control.").size(9.0).color(T.text_dim));
+                                ui.label(egui::RichText::new("Sin lanes. Agrégalas en Editor → Automatización de clip, o activa \"Escribir auto. en clip\" y mueve un control.").size(9.0).color(theme().text_dim));
                             }
                             for (li, lane) in src.automation.iter().enumerate() {
                                 ui.horizontal(|ui| {
@@ -2237,7 +2340,7 @@ fn render_dock(
                                     ui.label(
                                         egui::RichText::new(format!("{} pts", lane.points.len()))
                                             .size(9.0)
-                                            .color(T.text_dim),
+                                            .color(theme().text_dim),
                                     );
                                     let b = ui.small_button("Limpiar");
                                     if b.on_hover_text("Borrar puntos de la lane").clicked() {
@@ -2259,7 +2362,7 @@ fn render_dock(
                         ui.label(
                             egui::RichText::new("Selecciona un clip para ver su automatización.")
                                 .size(9.0)
-                                .color(T.text_dim),
+                                .color(theme().text_dim),
                         );
                     }
                 }
@@ -2293,14 +2396,14 @@ fn render_dock(
                                     lane.points.len()
                                 ))
                                 .size(9.0)
-                                .color(T.text_dim),
+                                .color(theme().text_dim),
                             );
                         }
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new("Tip: edita puntos en pestaña Editor (mini-lane).")
                                 .size(9.0)
-                                .color(T.text_dim),
+                                .color(theme().text_dim),
                         );
                     }
                 } else {
@@ -2308,6 +2411,7 @@ fn render_dock(
                 }
             }
         }
+            });
     }
 }
 
@@ -2321,13 +2425,13 @@ fn render_tracks(
 ) {
     egui::SidePanel::left("arranger_tracks")
         .exact_width(TRACK_W)
-        .frame(egui::Frame::none().fill(T.panel))
+        .frame(egui::Frame::none().fill(theme().panel))
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let (corner, _) = ui.allocate_exact_size(vec2(TRACK_W - 8.0, RULER_H), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(corner, 0.0, T.transport_bg);
-            p.text(corner.left_top() + egui::vec2(8.0, 7.0), Align2::LEFT_TOP, "PISTAS", FontId::proportional(11.0), T.text_bright);
+            p.rect_filled(corner, 0.0, theme().transport_bg);
+            p.text(corner.left_top() + egui::vec2(8.0, 7.0), Align2::LEFT_TOP, "PISTAS", FontId::proportional(11.0), theme().text_bright);
             let mut h = snap.arrangement.view.track_height;
             let hrect = egui::Rect::from_min_max(corner.left_top() + egui::vec2(58.0, 5.0), corner.left_top() + egui::vec2(120.0, 25.0));
             let resp_h = ui.put(hrect, egui::DragValue::new(&mut h).speed(1.0).range(24.0..=200.0).prefix("h "));
@@ -2357,7 +2461,7 @@ fn render_tracks(
                     p.rect_filled(egui::Rect::from_min_max(rect.left_top(), egui::pos2(rect.left() + 4.0, rect.bottom())), egui::Rounding { nw:2.0, sw:2.0, ne:0.0, se:0.0 }, track_col.gamma_multiply(0.85));
                     // Nombre de pista
                     let name_rect = egui::Rect::from_min_max(rect.left_top() + egui::vec2(8.0, 4.0), rect.right_top() + egui::vec2(-8.0, 20.0));
-                    p.text(name_rect.left_top(), Align2::LEFT_TOP, snap.tracks[idx].name.clone(), FontId::proportional(11.0), T.text_bright);
+                    p.text(name_rect.left_top(), Align2::LEFT_TOP, snap.tracks[idx].name.clone(), FontId::proportional(11.0), theme().text_bright);
 
                     if resp.clicked() {
                         let id = snap.tracks[idx].id;
@@ -2373,8 +2477,8 @@ fn render_tracks(
                     let mut btn = |label: &str, on: bool, tip: &str, ui: &mut egui::Ui| -> (bool, bool) {
                         let r = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(btn_w, btn_h));
                         x += btn_w + gap;
-                        let resp = ui.put(r, egui::Button::new(egui::RichText::new(label).size(9.0).color(if on { Color32::WHITE } else { T.text_dim }))
-                            .fill(if on { track_col.gamma_multiply(0.55) } else { T.panel_raised.gamma_multiply(0.85) })
+                        let resp = ui.put(r, egui::Button::new(egui::RichText::new(label).size(9.0).color(if on { Color32::WHITE } else { theme().text_dim }))
+                            .fill(if on { track_col.gamma_multiply(0.55) } else { theme().panel_raised.gamma_multiply(0.85) })
                             .min_size(r.size()));
                         let hovered = resp.hovered();
                         if hovered { /* hint set by caller */ let _ = tip; }
@@ -2426,7 +2530,7 @@ fn render_tracks(
 
                     // Icono pequeño de pista (audio/midi)
                     let icon = match tr.kind { TrackKind::Audio => "♪a", TrackKind::Instrument => "♪i", TrackKind::Group => "grp", TrackKind::Return => "ret", TrackKind::Master => "mst" };
-                    ui.painter().text(rect.right_top() + egui::vec2(-28.0, 4.0), Align2::RIGHT_TOP, icon, FontId::proportional(9.0), T.text_dim);
+                    ui.painter().text(rect.right_top() + egui::vec2(-28.0, 4.0), Align2::RIGHT_TOP, icon, FontId::proportional(9.0), theme().text_dim);
                 }
             });
         });
@@ -2442,7 +2546,7 @@ fn render_timeline(
     play_tick: u64,
 ) {
     egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(T.bg))
+        .frame(egui::Frame::none().fill(theme().bg))
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let zoom = snap.arrangement.view.zoom_x.max(0.002);
@@ -2497,7 +2601,7 @@ fn render_timeline(
                                         Stroke::new(
                                             1.0,
                                             Color32::from_rgba_unmultiplied(
-                                                T.state_rec.r(),
+                                                theme().state_rec.r(),
                                                 80,
                                                 80,
                                                 180,
@@ -2510,7 +2614,7 @@ fn render_timeline(
                                         "corte",
                                         FontId::proportional(9.0),
                                         Color32::from_rgba_unmultiplied(
-                                            T.state_rec.r(),
+                                            theme().state_rec.r(),
                                             80,
                                             80,
                                             180,
@@ -2556,7 +2660,7 @@ struct RulerPaintState<'a> {
 fn paint_ruler(ui: &mut egui::Ui, st: &mut RulerPaintState) {
     let ruler = st.rect;
     let painter = ui.painter();
-    painter.rect_filled(ruler, 0.0, T.bg);
+    painter.rect_filled(ruler, 0.0, theme().bg);
     let zoom = st.zoom;
     let scroll_px = st.scroll_px;
     let left = ruler.left();
@@ -2571,14 +2675,14 @@ fn paint_ruler(ui: &mut egui::Ui, st: &mut RulerPaintState) {
         if x >= ruler.left() && x <= ruler.right() {
             painter.line_segment(
                 [pos2(x, ruler.top()), pos2(x, ruler.bottom())],
-                Stroke::new(1.0, T.strip_border),
+                Stroke::new(1.0, theme().strip_border),
             );
             painter.text(
                 pos2(x + 2.0, ruler.top() + 2.0),
                 Align2::LEFT_TOP,
                 format!("{}", tt / bar_ticks + 1),
                 FontId::proportional(10.0),
-                T.text_dim,
+                theme().text_dim,
             );
         }
         tt = tt.saturating_add(bar_ticks);
@@ -2627,37 +2731,37 @@ fn paint_ruler(ui: &mut egui::Ui, st: &mut RulerPaintState) {
                 egui::Rect::from_min_max(pos2(x0, ruler.top()), pos2(x1, ruler.bottom())),
                 0.0,
                 Color32::from_rgba_unmultiplied(
-                    T.selection.r(),
-                    T.selection.g(),
-                    T.selection.b(),
+                    theme().selection.r(),
+                    theme().selection.g(),
+                    theme().selection.b(),
                     24,
                 ),
             );
             painter.line_segment(
                 [pos2(x0, ruler.top()), pos2(x0, ruler.bottom())],
-                Stroke::new(1.0, T.selection),
+                Stroke::new(1.0, theme().selection),
             );
             painter.line_segment(
                 [pos2(x1, ruler.top()), pos2(x1, ruler.bottom())],
-                Stroke::new(1.0, T.selection),
+                Stroke::new(1.0, theme().selection),
             );
         }
     }
     let px = left - scroll_px + (st.play_tick as f32) * zoom;
     painter.line_segment(
         [pos2(px, ruler.top()), pos2(px, ruler.bottom())],
-        Stroke::new(1.5, T.clip_playing),
+        Stroke::new(1.5, theme().clip_playing),
     );
     painter.add(egui::Shape::circle_filled(
         pos2(px, ruler.top() + 5.0),
         3.5,
-        T.clip_playing,
+        theme().clip_playing,
     ));
     // cursor de edición (línea del cursor)
     let cx = left - scroll_px + (st.cursor_tick as f32) * zoom;
     painter.line_segment(
         [pos2(cx, ruler.top()), pos2(cx, ruler.bottom())],
-        Stroke::new(2.0, T.accent),
+        Stroke::new(2.0, theme().accent),
     );
 }
 
@@ -2680,7 +2784,7 @@ fn paint_track_bg(
             snap.tracks[i].color[2],
         );
         // Pista tintada por color asignado (diferenciación clara vs clip launch)
-        let base = if i % 2 == 0 { T.surface_0 } else { T.bg };
+        let base = if i % 2 == 0 { theme().surface_0 } else { theme().bg };
         painter.rect_filled(row, 0.0, base);
         painter.rect_filled(row, 0.0, track_col.gamma_multiply(0.10));
         painter.rect_filled(
@@ -2706,6 +2810,7 @@ fn interact_warp_markers(
     rect: Rect,
     zoom: f32,
 ) {
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("arr_warp_delete_armed"), false));
     let Some(sel_id) = snap.arrangement.view.selected_clip else {
         return;
     };
@@ -2822,6 +2927,7 @@ fn interact_warp_markers(
 
     // Delete selected marker
     if let Some(i) = selected {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("arr_warp_delete_armed"), true));
         let del = ui.input(|inp| {
             inp.key_pressed(egui::Key::Delete) || inp.key_pressed(egui::Key::Backspace)
         });
@@ -2954,13 +3060,13 @@ fn paint_clips(
                     egui::FontId::proportional(9.0),
                     if c.muted {
                         Color32::from_rgba_unmultiplied(
-                            T.text_primary.r(),
-                            T.text_primary.g(),
-                            T.text_primary.b(),
+                            theme().text_primary.r(),
+                            theme().text_primary.g(),
+                            theme().text_primary.b(),
                             120,
                         )
                     } else {
-                        T.text_primary
+                        theme().text_primary
                     },
                 );
             }
@@ -3235,7 +3341,7 @@ fn paint_clips(
                 Align2::LEFT_TOP,
                 name,
                 FontId::proportional(10.0),
-                if c.muted { T.text_dim } else { T.text_bright },
+                if c.muted { theme().text_dim } else { theme().text_bright },
             );
 
             if c.loop_start_tick > 0 || c.loop_count > 0 {
@@ -3243,7 +3349,7 @@ fn paint_clips(
                 let lw = (c.loop_length_tick as f32 * zoom).max(2.0);
                 painter.line_segment(
                     [pos2(lx, r.top() + 3.0), pos2(lx + lw, r.top() + 3.0)],
-                    Stroke::new(2.0, T.state_trigger),
+                    Stroke::new(2.0, theme().state_trigger),
                 );
             }
         }
@@ -3260,10 +3366,10 @@ fn paint_automation(
 ) {
     let lane_color = |i: usize| -> egui::Color32 {
         match i % 4 {
-            0 => T.accent_gold,
-            1 => T.accent,
-            2 => T.clip_playing,
-            _ => T.text_dim,
+            0 => theme().accent_gold,
+            1 => theme().accent,
+            2 => theme().clip_playing,
+            _ => theme().text_dim,
         }
     };
     // Track automation sub-lanes (debajo de la fila principal)
@@ -3288,15 +3394,15 @@ fn paint_automation(
                 row,
                 0.0,
                 Color32::from_rgba_unmultiplied(
-                    T.surface_0.r(),
-                    T.surface_0.g(),
-                    T.surface_0.b(),
+                    theme().surface_0.r(),
+                    theme().surface_0.g(),
+                    theme().surface_0.b(),
                     235,
                 ),
             );
             painter.line_segment(
                 [row.left_top(), row.right_top()],
-                Stroke::new(1.0, T.strip_border.gamma_multiply(0.6)),
+                Stroke::new(1.0, theme().strip_border.gamma_multiply(0.6)),
             );
             painter.text(
                 pos2(row.left() + 4.0, row.top() + 2.0),
@@ -3310,12 +3416,12 @@ fn paint_automation(
                 Align2::LEFT_TOP,
                 format!("{:?}", lane.mode),
                 FontId::proportional(8.0),
-                T.text_dim,
+                theme().text_dim,
             );
             let mid_y = row.center().y;
             painter.line_segment(
                 [pos2(row.left(), mid_y), pos2(row.right(), mid_y)],
-                Stroke::new(1.0, T.strip_border.gamma_multiply(0.25)),
+                Stroke::new(1.0, theme().strip_border.gamma_multiply(0.25)),
             );
             let mut pts = lane.points.clone();
             pts.sort_by_key(|p| p.tick);
@@ -3337,7 +3443,7 @@ fn paint_automation(
         }
         painter.line_segment(
             [pos2(rect.left(), y), pos2(rect.right(), y)],
-            Stroke::new(1.0, T.strip_border.gamma_multiply(0.6)),
+            Stroke::new(1.0, theme().strip_border.gamma_multiply(0.6)),
         );
     }
 
@@ -3422,15 +3528,15 @@ fn paint_loop_region(
         painter.rect_filled(
             egui::Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom())),
             0.0,
-            Color32::from_rgba_unmultiplied(T.selection.r(), T.selection.g(), T.selection.b(), 20),
+            Color32::from_rgba_unmultiplied(theme().selection.r(), theme().selection.g(), theme().selection.b(), 20),
         );
         painter.line_segment(
             [pos2(x0, rect.top()), pos2(x0, rect.bottom())],
-            Stroke::new(1.0, T.selection),
+            Stroke::new(1.0, theme().selection),
         );
         painter.line_segment(
             [pos2(x1, rect.top()), pos2(x1, rect.bottom())],
-            Stroke::new(1.0, T.selection),
+            Stroke::new(1.0, theme().selection),
         );
     }
 }
@@ -3446,12 +3552,12 @@ fn paint_playhead(
     let px = rect.left() + (play_tick as f32) * zoom;
     painter.line_segment(
         [pos2(px, rect.top()), pos2(px, rect.bottom())],
-        Stroke::new(1.5, T.clip_playing),
+        Stroke::new(1.5, theme().clip_playing),
     );
     painter.add(egui::Shape::circle_filled(
         pos2(px, rect.top() + 5.0),
         3.5,
-        T.clip_playing,
+        theme().clip_playing,
     ));
 }
 
@@ -3460,7 +3566,7 @@ fn paint_cursor(painter: &egui::Painter, snap: &ArrangerSnap, rect: Rect, zoom: 
     let x = rect.left() + (ct as f32) * zoom;
     painter.line_segment(
         [pos2(x, rect.top()), pos2(x, rect.bottom())],
-        Stroke::new(2.0, T.accent),
+        Stroke::new(2.0, theme().accent),
     );
 }
 
@@ -3499,8 +3605,8 @@ fn paint_drag_preview(
         let x0 = rect.left() + (nstart as f32) * zoom;
         let w = (c.length_tick as f32 * zoom).max(2.0);
         let r = egui::Rect::from_min_max(pos2(x0, top + 3.0), pos2(x0 + w, top + h - 3.0));
-        painter.rect_filled(r, 2.0, T.accent.gamma_multiply(0.45));
-        painter.rect_stroke(r, 2.0, Stroke::new(1.5, T.accent));
+        painter.rect_filled(r, 2.0, theme().accent.gamma_multiply(0.45));
+        painter.rect_stroke(r, 2.0, Stroke::new(1.5, theme().accent));
     }
 }
 
@@ -3511,9 +3617,9 @@ fn paint_band(painter: &egui::Painter, view: &SessionView) {
         painter.rect_filled(
             r,
             0.0,
-            Color32::from_rgba_unmultiplied(T.selection.r(), T.selection.g(), T.selection.b(), 18),
+            Color32::from_rgba_unmultiplied(theme().selection.r(), theme().selection.g(), theme().selection.b(), 18),
         );
-        painter.rect_stroke(r, 1.0, Stroke::new(1.0, T.selection));
+        painter.rect_stroke(r, 1.0, Stroke::new(1.0, theme().selection));
     }
 }
 
@@ -4640,7 +4746,7 @@ fn interact_canvas(
             });
             ui.close_menu();
         }
-        let del = ui.button(egui::RichText::new("Eliminar").color(T.clip_rec));
+        let del = ui.button(egui::RichText::new("Eliminar").color(theme().clip_rec));
         if del.clicked() {
             apply_edit(shared, ArrangeEdit::RemoveClip { id: cid });
             ui.close_menu();
@@ -4708,311 +4814,89 @@ fn interact_ruler(
 
 // ── shortcuts ───────────────────────────────────────────────────────────────
 
-pub fn handle_shortcuts(ctx: &egui::Context, shared: &SessionShared, view: &mut SessionView) {
-    use egui::Key;
-    if ctx.wants_keyboard_input() {
-        return;
-    }
+
+/// Ejecuta una acción de atajo de Arranger (llamado por el dispatch unificado).
+pub(crate) fn run_shortcut(
+    shared: &SessionShared,
+    view: &mut crate::view::SessionView,
+    ctx: &egui::Context,
+    action: crate::view::keymap::Action,
+) {
+    use crate::view::keymap::Action;
     let snap = {
         let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        ArrangerSnap {
-            tracks: st.tracks.clone(),
-            arrangement: st.arrangement.clone(),
-            tempo: st.tempo,
-            playing: st.playing,
-        }
+        ArrangerSnap { tracks: st.tracks.clone(), arrangement: st.arrangement.clone(), tempo: st.tempo, playing: st.playing }
     };
-    let (cmd, shift, alt) =
-        ctx.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
-    let key = |k: Key| ctx.input(|i| i.key_pressed(k));
-
-    if cmd && key(Key::Z) {
-        if shift {
-            view.redo(shared);
-        } else {
-            view.undo(shared);
+    match action {
+        Action::ToolSelect => { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Pointer); view.msg = "Herramienta: Seleccionar".into(); }
+        Action::ToolPencil => { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Pencil); view.msg = "Herramienta: Lápiz".into(); }
+        Action::ToolBlade => { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Blade); view.msg = "Herramienta: Cuchilla".into(); }
+        Action::ToolEraser => { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Eraser); view.msg = "Herramienta: Borrador".into(); }
+        Action::ToolMute => { shared.edit(|st| st.arrangement.view.tool = ArrangerTool::Mute); view.msg = "Herramienta: Silencio".into(); }
+        Action::ArrCopy => {
+            let sel = selected_clips(&snap, view);
+            view.arranger_clipboard.clear();
+            for c in &sel {
+                if let Some(src) = snap.arrangement.source(c.source_id).cloned() {
+                    view.arranger_clipboard.push((c.clone(), src));
+                }
+            }
+            if !sel.is_empty() { view.msg = "Clip(s) copiado(s)".into(); }
         }
-        return;
-    }
-    if cmd && key(Key::Y) {
-        view.redo(shared);
-        return;
-    }
-    if key(Key::Space) {
-        let playing = snap.playing;
-        shared.apply_control(if playing {
-            lanzadera_core::ControlCmd::Stop
-        } else {
-            lanzadera_core::ControlCmd::Play
-        });
-    }
-    if !cmd && key(Key::R) {
-        shared.apply_control(lanzadera_core::ControlCmd::Record);
-    }
-
-    if !cmd && !shift {
-        if key(Key::V) {
-            set_view(shared, move |v| v.tool = ArrangerTool::Pointer);
+        Action::ArrCut => {
+            let sel = selected_clips(&snap, view);
+            view.arranger_clipboard.clear();
+            for c in &sel {
+                if let Some(src) = snap.arrangement.source(c.source_id).cloned() {
+                    view.arranger_clipboard.push((c.clone(), src));
+                }
+                apply_edit(shared, ArrangeEdit::RemoveClip { id: c.id });
+            }
+            if !sel.is_empty() { view.msg = "Clip(s) cortado(s)".into(); }
         }
-        if key(Key::P) {
-            set_view(shared, move |v| v.tool = ArrangerTool::Pencil);
+        Action::ArrPaste => {
+            if view.arranger_clipboard.is_empty() { return; }
+            paste_clipboard(shared, view, snap.arrangement.view.cursor_tick);
+            view.msg = "Clip(s) pegado(s)".into();
         }
-        if key(Key::B) {
-            set_view(shared, move |v| v.tool = ArrangerTool::Blade);
+        Action::ArrDuplicate => {
+            duplicate_selection(shared, view, &snap);
         }
-        if key(Key::E) {
-            set_view(shared, move |v| v.tool = ArrangerTool::Eraser);
-        }
-        if key(Key::M) {
-            set_view(shared, move |v| v.tool = ArrangerTool::Mute);
-        }
-        if key(Key::Num1) {
-            set_view(shared, move |v| v.tool = ArrangerTool::Pointer);
-        }
-        if key(Key::Num2) {
-            set_view(shared, move |v| v.tool = ArrangerTool::Pencil);
-        }
-        if key(Key::Num3) {
-            set_view(shared, move |v| v.tool = ArrangerTool::Blade);
-        }
-        if key(Key::Num4) {
-            set_view(shared, move |v| v.tool = ArrangerTool::Eraser);
-        }
-        if key(Key::Num5) {
-            set_view(shared, move |v| v.tool = ArrangerTool::Mute);
-        }
-        if key(Key::F) {
-            set_view(shared, move |v| v.follow_playhead = !v.follow_playhead);
-        }
-        if key(Key::G) {
-            set_view(shared, move |v| {
-                v.grid.off = !v.grid.off;
-            });
-        }
-        if key(Key::Plus) || key(Key::Equals) {
-            apply_zoom_by(ctx, shared, view, 1.25, &snap);
-        }
-        if key(Key::Minus) {
-            apply_zoom_by(ctx, shared, view, 0.8, &snap);
-        }
-        if key(Key::Home) {
-            locate(shared, 0);
-        }
-        if key(Key::End) {
-            locate(shared, content_end_tick(&snap));
-        }
-    }
-
-    if cmd && key(Key::Y) {
-        view.redo(shared);
-        return;
-    }
-    if !cmd && shift && key(Key::Z) {
-        apply_fit(ctx, shared, view, &snap);
-    }
-    if cmd && key(Key::Num0) {
-        apply_zoom(ctx, shared, view, 0.05);
-    }
-
-    // transporte / grabación ya registrados arriba
-
-    let sel = selected_clips(&snap, view);
-
-    // copiar / cortar / pegar / duplicar / unir / borrar / tiempo
-    if cmd && key(Key::C) {
-        view.arranger_clipboard.clear();
-        for c in &sel {
-            let src = snap.arrangement.source(c.source_id).cloned();
-            if let Some(src) = src {
-                view.arranger_clipboard.push((c.clone(), src));
+        Action::ArrDelete => {
+            let sel = selected_clips(&snap, view);
+            if !sel.is_empty() {
+                for c in &sel { apply_edit(shared, ArrangeEdit::RemoveClip { id: c.id }); }
+                set_selection(shared, view, vec![]);
+                view.msg = "Clip(s) borrado(s)".into();
             }
         }
-    }
-    if cmd && key(Key::X) {
-        view.arranger_clipboard.clear();
-        for c in &sel {
-            if let Some(src) = snap.arrangement.source(c.source_id).cloned() {
-                view.arranger_clipboard.push((c.clone(), src));
+        Action::Nudge(delta) => {
+            let mods = ctx.input(|i| i.modifiers);
+            let step: i64 = if mods.shift || mods.ctrl || mods.command { TICKS_PER_BAR as i64 } else {
+                let grid = snap.arrangement.view.grid.snap.ticks();
+                if grid > 0 { grid as i64 } else { 1 }
+            };
+            let dt = delta as i64 * step;
+            let sel = selected_clips(&snap, view);
+            if !sel.is_empty() {
+                for c in &sel {
+                    let new_start = (c.start_tick as i64 + dt).max(0) as u64;
+                    apply_edit(shared, ArrangeEdit::MoveClip { id: c.id, start_tick: new_start, track_id: c.track_id });
+                }
             }
-            apply_edit(shared, ArrangeEdit::RemoveClip { id: c.id });
         }
-    }
-    if cmd && key(Key::V) {
-        paste_clipboard(shared, view, snap.arrangement.view.cursor_tick);
-    }
-    if cmd && !shift && key(Key::D) {
-        duplicate_selection(shared, view, &snap);
-    }
-    if cmd && key(Key::J) {
-        apply_edit(
-            shared,
-            ArrangeEdit::JoinClips {
-                ids: sel.iter().map(|c| c.id).collect(),
-            },
-        );
-    }
-    if cmd && key(Key::Q) {
-        let grid = snap.arrangement.view.grid.snap.ticks().max(1);
-        for c in &sel {
-            apply_edit(
-                shared,
-                ArrangeEdit::QuantizeClip {
-                    id: c.id,
-                    grid,
-                    amount: 1.0,
-                },
-            );
-        }
-    }
-    if cmd && key(Key::ArrowUp) {
-        for c in &sel {
-            apply_edit(
-                shared,
-                ArrangeEdit::TransposeClip {
-                    id: c.id,
-                    semitones: 1,
-                },
-            );
-        }
-    }
-    if cmd && key(Key::ArrowDown) {
-        for c in &sel {
-            apply_edit(
-                shared,
-                ArrangeEdit::TransposeClip {
-                    id: c.id,
-                    semitones: -1,
-                },
-            );
-        }
-    }
-    if cmd && key(Key::L) {
-        for c in &sel {
-            apply_edit(shared, ArrangeEdit::LegatoClip { id: c.id });
-        }
-    }
-    if cmd && key(Key::A) {
-        let mut ids = Vec::new();
-        for c in &snap.arrangement.clips {
-            ids.push(c.id);
-        }
-        set_selection(shared, view, ids);
-    }
-    if cmd && shift && key(Key::I) {
-        let at = snap.arrangement.view.cursor_tick;
-        shared.edit(|st| st.insert_time(at, TICKS_PER_BAR));
-    }
-    if cmd && shift && key(Key::D) {
-        let at = snap.arrangement.view.cursor_tick;
-        shared.edit(|st| st.delete_time(at, TICKS_PER_BAR));
-    }
-
-    if key(Key::Delete) || key(Key::Backspace) {
-        for c in &sel {
-            apply_edit(shared, ArrangeEdit::RemoveClip { id: c.id });
-        }
-        set_selection(shared, view, vec![]);
-    }
-
-    // S: dividir clip en cursor · Tab: ciclo de clips · Enter: abrir editor
-    if !cmd && !shift && key(Key::S) {
-        for c in &sel {
-            apply_edit(
-                shared,
-                ArrangeEdit::SplitClip {
-                    id: c.id,
-                    at_tick: snap.arrangement.view.cursor_tick,
-                },
-            );
-        }
-    }
-    if !cmd && !shift && key(Key::Tab) {
-        cycle_clip(shared, view, &snap);
-    }
-    if !cmd && !shift && key(Key::Enter) {
-        if let Some(c) = sel.first() {
-            set_selection(shared, view, vec![c.id]);
+        Action::LoopNudge(delta) => {
+            let dt = delta as i64 * TICKS_PER_BAR as i64;
             shared.edit(|st| {
-                st.arrangement.view.dock_open = true;
-                st.arrangement.view.dock_tab = DockTab::Editor;
+                let stt = (st.arrangement.loop_region.start_tick as i64 + dt).max(0) as u64;
+                let end = (st.arrangement.loop_region.end_tick as i64 + dt).max(stt as i64 + 1) as u64;
+                st.arrangement.loop_region.start_tick = stt;
+                st.arrangement.loop_region.end_tick = end;
             });
         }
-    }
-
-    // mover selección con flechas del teclado (nudge: Shift+bar, Ctrl = 1 barra)
-    let grid = snap.arrangement.view.grid.snap.ticks().max(1);
-    let step = if snap.arrangement.view.grid.off {
-        1
-    } else {
-        grid
-    };
-    let move_step = if cmd {
-        TICKS_PER_BAR as i64
-    } else {
-        step as i64
-    };
-    let nudge_step = if shift {
-        TICKS_PER_BAR as i64
-    } else {
-        move_step
-    };
-    if key(Key::ArrowLeft) || key(Key::ArrowRight) {
-        let d = if key(Key::ArrowLeft) {
-            -nudge_step
-        } else {
-            nudge_step
-        };
-        for c in &sel {
-            let new_start = (c.start_tick as i64 + d).max(0) as u64;
-            apply_edit(
-                shared,
-                ArrangeEdit::MoveClip {
-                    id: c.id,
-                    track_id: c.track_id,
-                    start_tick: new_start,
-                },
-            );
-        }
-    }
-
-    // Alt+←/→: navegar el loop de arranger / groove
-    if alt && (key(Key::ArrowLeft) || key(Key::ArrowRight)) {
-        let amount = if key(Key::ArrowLeft) {
-            -(move_step)
-        } else {
-            move_step
-        };
-        shared.edit(|st| {
-            let lr = &mut st.arrangement.loop_region;
-            lr.start_tick = (lr.start_tick as i64 + amount).max(0) as u64;
-            lr.end_tick = ((lr.end_tick as i64 + amount).max(lr.start_tick as i64)) as u64;
-        });
-    }
-
-    // marcadores
-    if shift && key(Key::M) {
-        add_marker(shared, snap.arrangement.view.cursor_tick);
-    }
-    if key(Key::Comma) {
-        if let Some(m) = prev_marker(&snap, snap.arrangement.view.cursor_tick) {
-            locate(shared, m.tick);
-        }
-    }
-    if key(Key::Period) {
-        if let Some(m) = next_marker(&snap, snap.arrangement.view.cursor_tick) {
-            locate(shared, m.tick);
-        }
-    }
-
-    // loop con teclado
-    if !cmd && !shift && key(Key::L) && sel.is_empty() {
-        shared.edit(|st| {
-            let l = &mut st.arrangement.loop_region;
-            l.enabled = !l.enabled;
-        });
+        _ => {}
     }
 }
-
 fn prev_marker(snap: &ArrangerSnap, before: u64) -> Option<&Marker> {
     snap.arrangement
         .markers
@@ -5113,55 +4997,6 @@ fn apply_fit(
         st.arrangement.view.zoom_x = zoom;
         st.arrangement.view.scroll_tick = (new_scroll / zoom) as u64;
     });
-}
-
-// ── ventana de atajos ───────────────────────────────────────────────────────
-
-fn render_shortcuts_window(ctx: &egui::Context, view: &mut SessionView) {
-    let mut open = true;
-    egui::Window::new("Atajos — Arranger")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            egui::Grid::new("arranger_atajos").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
-                for (k, d) in [
-                    ("Espacio", "Play / stop"),
-                    ("R", "Grabar"),
-                    ("↖ / ✎ / ✂ / ⌧ / ⊘ / ↔", "Puntero / lápiz / cuchilla / borrador / silenciar / selección de tiempo"),
-                    ("1–5", "Herramientas arranger"),
-                    ("Ctrl+Z / Ctrl+Y", "Deshacer / rehacer"),
-                    ("S", "Dividir clip en cursor"),
-                    ("Ctrl+J", "Unir clips"),
-                    ("Ctrl+D", "Duplicar selección"),
-                    ("Ctrl+C / X / V", "Copiar / cortar / pegar"),
-                    ("Supr / Retroceso", "Borrar selección"),
-                    ("Ctrl+Q", "Cuantizar"),
-                    ("Ctrl+↑ / ↓", "Transponer"),
-                    ("Ctrl+L", "Legato"),
-                    ("Ctrl+A", "Seleccionar todo"),
-                    ("Tab", "Siguiente clip"),
-                    ("L", "Loop region"),
-                    ("Shift+M", "Añadir marcador"),
-                    (", / .", "Marcador anterior / siguiente"),
-                    ("← / →", "Nudge (Shift+bar)"),
-                    ("Ctrl+← / →", "Mover 1 barra"),
-                    ("Alt+← / →", "Navegar loop"),
-                    ("+/-", "Zoom"),
-                    ("Ctrl+0", "Resetear zoom"),
-                    ("Shift+Z", "Zoom a contenido"),
-                    ("Doble clic", "Abrir editor acoplado"),
-                    ("F", "Toggle follow playhead"),
-                    ("Ctrl+Shift+I / D", "Insert / delete time"),
-                    ("Home / End", "Ir a inicio / fin"),
-                ] {
-                    ui.label(RichText::new(k).strong());
-                    ui.label(d);
-                    ui.end_row();
-                }
-            });
-        });
-    view.show_shortcuts = open;
 }
 
 // ── API pública usada desde otras vistas ─────────────────────────────────────

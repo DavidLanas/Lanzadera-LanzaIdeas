@@ -378,6 +378,10 @@ impl Drop for CajaLoader {
     }
 }
 
+pub fn decode_sample_path(path: &Path) -> Option<Sample> {
+    decode_to_sample(path)
+}
+
 fn decode_to_sample(path: &Path) -> Option<Sample> {
     let file = std::fs::File::open(path).ok()?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());

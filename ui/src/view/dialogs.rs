@@ -49,7 +49,7 @@ impl SessionView {
                     dirs_text(&lanzadera_engine::clap_standard_dirs())
                 ))
                 .size(10.0)
-                .color(T.text_dim),
+                .color(theme().text_dim),
             );
             ui.label(
                 egui::RichText::new(format!(
@@ -57,7 +57,7 @@ impl SessionView {
                     dirs_text(&lanzadera_engine::vst3_standard_dirs())
                 ))
                 .size(10.0)
-                .color(T.text_dim),
+                .color(theme().text_dim),
             );
         }
         for (fmt, title) in [
@@ -73,7 +73,7 @@ impl SessionView {
             };
             let mut remove: Option<usize> = None;
             if list.is_empty() {
-                ui.label(egui::RichText::new("(ninguna)").color(T.text_dim));
+                ui.label(egui::RichText::new("(ninguna)").color(theme().text_dim));
             }
             for (i, p) in list.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -149,14 +149,14 @@ impl SessionView {
             ui.label(
                 egui::RichText::new("Conecta un teclado o pads y pulsa Buscar")
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
         });
         let st = midi_ctl::status();
         ui.add_space(6.0);
         if st.ports.is_empty() {
             ui.label(
-                egui::RichText::new("No se detectaron puertos MIDI de entrada.").color(T.text_dim),
+                egui::RichText::new("No se detectaron puertos MIDI de entrada.").color(theme().text_dim),
             );
         }
         let auto = lanzadera_core::config::get().midi_auto;
@@ -174,7 +174,7 @@ impl SessionView {
                 match conn {
                     Some(prof) => {
                         ui.label(
-                            egui::RichText::new(format!("● {}", prof.label())).color(T.accent),
+                            egui::RichText::new(format!("● {}", prof.label())).color(theme().accent),
                         );
                         if ui.small_button("Desconectar").clicked() {
                             midi_ctl::request(MidiRequest::Disconnect {
@@ -228,7 +228,7 @@ impl SessionView {
         }
         if !st.msg.is_empty() {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(&st.msg).color(T.accent).size(11.0));
+            ui.label(egui::RichText::new(&st.msg).color(theme().accent).size(11.0));
         }
     }
 
@@ -236,7 +236,7 @@ impl SessionView {
         let cfg = lanzadera_core::config::get();
         ui.label(egui::RichText::new("Latencia de grabación de audio").strong());
         ui.label(egui::RichText::new("Compensa el retraso de ida y vuelta de la interfaz al grabar. Si el loop grabado suena adelantado, baja el valor; si suena atrasado, súbelo. Se aplica a la próxima grabación.")
-            .size(10.0).color(T.text_dim));
+            .size(10.0).color(theme().text_dim));
         let mut auto = cfg.rec_latency_ms.is_none();
         let mut ms = cfg.rec_latency_ms.unwrap_or(5.0);
         let a = ui
@@ -255,7 +255,7 @@ impl SessionView {
         }
         ui.add_space(8.0);
         ui.label(egui::RichText::new("Cada pista elige su canal de entrada (CH) en el mixer. El monitoreo suena solo con la pista armada (R).")
-            .size(10.0).color(T.text_dim));
+            .size(10.0).color(theme().text_dim));
     }
 
     pub(super) fn prefs_look(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -309,6 +309,8 @@ impl SessionView {
         if mode != self.theme_mode {
             self.theme_mode = mode;
             crate::theme::apply_mode(ctx, mode);
+            crate::theme::apply_density(ctx, self.density);
+            lanzadera_core::config::update(|c| c.theme_mode = mode.as_str().to_string());
         }
         ui.add_space(8.0);
         ui.label(egui::RichText::new("Densidad").strong());
@@ -327,6 +329,7 @@ impl SessionView {
         });
         if self.density != old_density {
             crate::theme::apply_density(ctx, self.density);
+            lanzadera_core::config::update(|c| c.density = self.density.as_str().to_string());
         }
         ui.add_space(8.0);
         ui.label(egui::RichText::new("Tamaño de la interfaz").strong());
@@ -348,7 +351,7 @@ impl SessionView {
         ui.label(
             egui::RichText::new("Se aplica al soltar el control y se recuerda al reiniciar.")
                 .size(10.0)
-                .color(T.text_dim),
+                .color(theme().text_dim),
         );
 
         ui.add_space(10.0);
@@ -381,7 +384,7 @@ impl SessionView {
         ui.label(
             egui::RichText::new("Grupos (visibilidad y orden)")
                 .size(10.0)
-                .color(T.text_dim),
+                .color(theme().text_dim),
         );
         let groups: Vec<_> = self
             .toolbar_layout
@@ -416,7 +419,7 @@ impl SessionView {
             ui.label(
                 egui::RichText::new("También: clic derecho sobre la barra de ayuda.")
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
         });
         if tb_changed {
@@ -432,56 +435,47 @@ impl SessionView {
             egui::Window::new("Atajos de teclado")
                 .open(&mut open)
                 .collapsible(false)
-                .resizable(false)
+                .resizable(true)
+                .default_width(560.0)
                 .show(ctx, |ui| {
-                    egui::Grid::new("atajos_grid")
-                        .num_columns(2)
-                        .spacing([24.0, 4.0])
-                        .show(ui, |ui| {
-                            for (k, d) in [
-                                ("Ctrl+N", "Proyecto nuevo"),
-                                ("Ctrl+O", "Abrir proyecto"),
-                                ("Ctrl+S", "Guardar"),
-                                ("Ctrl+Mayús+S", "Guardar como…"),
-                                ("Ctrl+C / Ctrl+X / Ctrl+V", "Copiar / cortar / pegar clip"),
-                                ("Ctrl+D", "Duplicar clip seleccionado"),
-                                ("Supr / Retroceso", "Eliminar clip seleccionado"),
-                                ("Alt + arrastrar clip", "Copiar clip a otra ranura"),
-                                ("Arrastrar clip", "Mover clip a otra ranura"),
-                                ("D / S / C", "Piano roll: dibujar / seleccionar / cortar"),
-                                ("Ctrl+A", "Piano roll: seleccionar todo"),
-                                ("Supr", "Piano roll: borrar la selección"),
-                                // ── M8 Arranger (mouse + teclado + controladores) ──
-                                (
-                                    "Ctrl+Z / Ctrl+Y",
-                                    "Deshacer / rehacer global (launcher + arranger)",
-                                ),
-                                ("Espacio", "Play / stop"),
-                                ("L", "Loop / legato (arranger: Ctrl+L legato)"),
-                                ("Ctrl+Q", "Cuantizar clip"),
-                                ("Ctrl+J", "Unir clips"),
-                                ("Ctrl+D", "Duplicar"),
-                                ("Ctrl+Shift+I / Ctrl+Shift+D", "Insertar / eliminar tiempo"),
-                                ("← / →", "Nudge; Ctrl+←/→ por barra; Ctrl+Inicio volver"),
-                                (
-                                    "V / P / B / E / M",
-                                    "Puntero / lápiz / cuchilla / borrador / silenciar",
-                                ),
-                                ("+ / -", "Zoom horizontal"),
-                                ("Doble clic", "Abrir editor acoplado sin relanzar"),
-                                (
-                                    "Shift+RWD MK3 / Shift+RWD KeyLab",
-                                    "Alternar Launcher/Arranger",
-                                ),
-                                ("MK3 Shift+TAP", "Añadir marcador"),
-                                ("MK3 Shift+LEFT/RIGHT", "Marcador anterior/siguiente"),
-                                ("KeyLab LOOP en Arranger", "Loop region"),
-                            ] {
-                                ui.label(egui::RichText::new(k).strong());
-                                ui.label(d);
-                                ui.end_row();
-                            }
-                        });
+                    ui.horizontal(|ui| {
+                        ui.label("Buscar:");
+                        ui.add(egui::TextEdit::singleline(&mut self.atajos_query).hint_text("filtrar por tecla o acción…"));
+                        if ui.small_button("Limpiar").clicked() { self.atajos_query.clear(); }
+                    });
+                    ui.separator();
+                    let q = self.atajos_query.to_lowercase();
+                    let bindings = crate::view::keymap::default_bindings();
+                    let groups: &[(crate::view::keymap::ShortcutCtx, &str)] = &[
+                        (crate::view::keymap::ShortcutCtx::Global, "Global"),
+                        (crate::view::keymap::ShortcutCtx::Launcher, "Launcher (Session / clips)"),
+                        (crate::view::keymap::ShortcutCtx::Arranger, "Arranger (timeline)"),
+                        (crate::view::keymap::ShortcutCtx::PianoRoll, "Piano Roll / Editor de notas"),
+                        (crate::view::keymap::ShortcutCtx::SampleEditor, "Sample Editor"),
+                        (crate::view::keymap::ShortcutCtx::GrooveEditor, "Groove / Step Sequencer"),
+                    ];
+                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        for (ctxg, title) in groups {
+                            let rows: Vec<_> = bindings.iter().filter(|b| b.ctx == *ctxg).filter(|b| {
+                                q.is_empty() || b.display.to_lowercase().contains(&q) || b.action.label().to_lowercase().contains(&q) || title.to_lowercase().contains(&q)
+                            }).collect();
+                            if rows.is_empty() { continue; }
+                            ui.label(egui::RichText::new(*title).strong());
+                            egui::Grid::new(format!("sc_{:?}", ctxg)).num_columns(2).spacing([20.0, 4.0]).show(ui, |ui| {
+                                for b in rows {
+                                    ui.monospace(b.display);
+                                    ui.label(b.action.label());
+                                    ui.end_row();
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
+                        if !q.is_empty() && !bindings.iter().any(|b| b.display.to_lowercase().contains(&q) || b.action.label().to_lowercase().contains(&q)) {
+                            ui.weak("Sin resultados.");
+                        }
+                        ui.separator();
+                        ui.weak("Los atajos se ignoran mientras escribes en un campo de texto. Space funciona aunque un botón tenga foco.");
+                    });
                 });
             self.show_shortcuts = open;
         }
@@ -496,7 +490,7 @@ impl SessionView {
                         egui::RichText::new("LANZADERA")
                             .size(16.0)
                             .strong()
-                            .color(T.accent_gold),
+                            .color(theme().accent_gold),
                     );
                     ui.label(format!("Versión {}", env!("CARGO_PKG_VERSION")));
                     ui.label("Estación de trabajo para improvisación musical (clip launch).");

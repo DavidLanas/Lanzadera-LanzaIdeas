@@ -260,6 +260,9 @@ pub struct SessionState {
     /// Siguiente id estable para pistas.
     #[serde(default = "default_next_track_id")]
     pub next_track_id: u64,
+    /// Ruta de samples de Groove Machine asociada a este proyecto (C).
+    #[serde(default)]
+    pub groove_samples_root: String,
 }
 
 fn default_next_track_id() -> u64 {
@@ -339,6 +342,7 @@ impl Default for SessionState {
             groove_pattern_bank: crate::groove::GroovePatternBank::default(),
             arrangement: crate::arrangement::Arrangement::default(),
             next_track_id: 9,
+            groove_samples_root: String::new(),
         };
         st.sync_remote_controls();
         st

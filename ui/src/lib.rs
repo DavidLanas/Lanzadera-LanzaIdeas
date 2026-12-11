@@ -17,4 +17,6 @@ pub mod plugin_window;
 // ── Patches Lanzadera ──
 pub mod patches;
 pub mod sample_editor;
+pub mod sample_side;
+pub mod roll_ui;
 pub mod waveform;

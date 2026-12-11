@@ -322,6 +322,7 @@ fn drain_rec_slot(shared: &SessionShared) {
                 };
                 shared.edit(|st| {
                     let tempo = st.tempo.max(20.0);
+                    let q = st.quantize;
                     // 240 = 60 s/min * 4 beats/compás (4/4).
                     let raw = audio_secs * tempo / 240.0;
                     let bars =
@@ -332,6 +333,9 @@ fn drain_rec_slot(shared: &SessionShared) {
                             if let Some(c) = slot {
                                 c.audio_path = Some(wav_path.clone());
                                 c.loop_bars = bars;
+                                // Cuantización automática de inicio al grid (E).
+                                let grid = if matches!(c.quantize, lanzadera_core::clip::Quantize::Immediate) { q } else { c.quantize };
+                                c.quantize_audio_start_to_grid(tempo, grid);
                             }
                         }
                     }

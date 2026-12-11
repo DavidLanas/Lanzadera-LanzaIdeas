@@ -19,13 +19,13 @@ impl SessionView {
         ui.heading("Patrón / Step");
         ui.label(
             egui::RichText::new(format!("Slot {} · {}", active + 1, genre_name))
-                .color(T.accent)
+                .color(theme().accent)
                 .size(11.0),
         );
         ui.separator();
 
         // ── Groove: swing / acento / humanize / densidad ──
-        ui.label(egui::RichText::new("Groove").color(T.accent).size(12.0));
+        ui.label(egui::RichText::new("Groove").color(theme().accent).size(12.0));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             let knob_i = |ui: &mut egui::Ui, label: &str, v: &mut i32| -> bool {
@@ -40,7 +40,7 @@ impl SessionView {
                     ui.label(
                         egui::RichText::new(format!("{}%", *v))
                             .size(9.0)
-                            .color(T.text_bright)
+                            .color(theme().text_bright)
                             .monospace(),
                     );
                 });
@@ -63,12 +63,12 @@ impl SessionView {
         ui.separator();
 
         // ── Extensión del patrón (VARIATION) ──
-        ui.label(egui::RichText::new("Compases").color(T.accent).size(12.0));
+        ui.label(egui::RichText::new("Compases").color(theme().accent).size(12.0));
         ui.horizontal(|ui| {
             for (i, lbl) in GM_BARS.iter().enumerate() {
                 let on = p.bars_idx == i as i32;
                 if ui
-                    .add(egui::Button::new(*lbl).fill(if on { T.accent } else { T.panel }))
+                    .add(egui::Button::new(*lbl).fill(if on { theme().accent } else { theme().panel }))
                     .clicked()
                 {
                     shared.groove.set_bars_idx(i as i32);
@@ -79,7 +79,7 @@ impl SessionView {
         ui.separator();
 
         // ── Semilla ──
-        ui.label(egui::RichText::new("Semilla").color(T.accent).size(12.0));
+        ui.label(egui::RichText::new("Semilla").color(theme().accent).size(12.0));
         ui.horizontal(|ui| {
             if ui
                 .add(egui::DragValue::new(&mut p.seed).speed(1.0))
@@ -95,7 +95,7 @@ impl SessionView {
         ui.separator();
 
         // ── Género: combo + siguiente/anterior (FOLLOW) ──
-        ui.label(egui::RichText::new("Género").color(T.accent).size(12.0));
+        ui.label(egui::RichText::new("Género").color(theme().accent).size(12.0));
         let genres = self.groove_genres.clone();
         let cur_label = genres
             .get(p.genre.max(0) as usize)
@@ -130,7 +130,7 @@ impl SessionView {
                     }
                     for fam in orden {
                         ui.separator();
-                        ui.label(egui::RichText::new(fam).color(T.accent).size(10.0).strong());
+                        ui.label(egui::RichText::new(fam).color(theme().accent).size(10.0).strong());
                         for (i, g) in genres.iter().enumerate() {
                             if families[i].as_str() != fam {
                                 continue;
@@ -172,7 +172,7 @@ impl SessionView {
         ui.separator();
 
         // ── Generar desde frase (ERASE) / Regenerar (RESTART) ──
-        ui.label(egui::RichText::new("Generar").color(T.accent).size(12.0));
+        ui.label(egui::RichText::new("Generar").color(theme().accent).size(12.0));
         let te = ui.add(
             egui::TextEdit::singleline(&mut self.groove_phrase)
                 .hint_text("ej: techno 132 bpm con fill 4 compases")
@@ -236,8 +236,8 @@ impl SessionView {
         // ── Lectura del patrón (lo que Caja describe en palabras) ──
         if !reading.is_empty() {
             ui.separator();
-            ui.label(egui::RichText::new("Lectura").color(T.accent).size(12.0));
-            ui.label(egui::RichText::new(reading).color(T.text_dim).size(10.0));
+            ui.label(egui::RichText::new("Lectura").color(theme().accent).size(12.0));
+            ui.label(egui::RichText::new(reading).color(theme().text_dim).size(10.0));
         }
     }
 }
@@ -253,7 +253,7 @@ impl SessionView {
     pub(in crate::view) fn inspector_groove_pad(
         &mut self,
         ui: &mut egui::Ui,
-        _shared: &Arc<SessionShared>,
+        shared: &Arc<SessionShared>,
     ) {
         use caja_core::pieces::{PAD_ORDER, PIECES};
         use lanzadera_engine::caja_drums::library_state;
@@ -283,7 +283,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(format!("{:.2}×", self.groove_pad_gain[pad_idx]))
                         .size(9.0)
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .monospace(),
                 );
             });
@@ -293,7 +293,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(format!("{:+.2}", self.groove_pad_pan[pad_idx]))
                         .size(9.0)
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .monospace(),
                 );
             });
@@ -305,7 +305,7 @@ impl SessionView {
         // ══ BIBLIOTECA (pestaña Library de Caja) ══
         ui.label(
             egui::RichText::new("📁 Biblioteca de muestras")
-                .color(T.accent)
+                .color(theme().accent)
                 .size(13.0),
         );
 
@@ -315,7 +315,7 @@ impl SessionView {
         // ── Carpeta raíz ──
         ui.label(
             egui::RichText::new("Carpeta de one-shots")
-                .color(T.text_dim)
+                .color(theme().text_dim)
                 .size(11.0),
         );
         ui.add(
@@ -328,12 +328,16 @@ impl SessionView {
                 let r = self.groove_root_input.clone();
                 if !r.trim().is_empty() {
                     g.set_root(&r);
+                    shared.edit(|st| st.groove_samples_root = r.clone());
+                    self.dirty = true;
                 }
             }
             if ui.button("📁 Usar la del Browser").clicked() {
                 let r = self.browser_path.to_string_lossy().to_string();
                 self.groove_root_input = r.clone();
                 g.set_root(&r);
+                shared.edit(|st| st.groove_samples_root = r.clone());
+                self.dirty = true;
             }
             if ui.button("🔄").on_hover_text("Re-escanear").clicked() {
                 g.request_rescan();
@@ -341,7 +345,7 @@ impl SessionView {
         });
         ui.label(
             egui::RichText::new(format!("Activa: {}", g.root))
-                .color(T.text_dim)
+                .color(theme().text_dim)
                 .size(9.0),
         );
 
@@ -362,7 +366,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(format!("{}", cap))
                         .size(9.0)
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .monospace(),
                 );
             });
@@ -376,14 +380,14 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(format!("{}", maxlen))
                         .size(9.0)
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .monospace(),
                 );
             });
         });
         ui.label(
             egui::RichText::new("0 = sin límite · ~1500-2000 ms deja solo one-shots")
-                .color(T.text_dim)
+                .color(theme().text_dim)
                 .size(9.0),
         );
 
@@ -405,7 +409,7 @@ impl SessionView {
                 g.total_loaded(),
                 g.skipped_long
             ))
-            .color(T.text_dim)
+            .color(theme().text_dim)
             .size(10.0),
         );
 
@@ -433,7 +437,7 @@ impl SessionView {
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new("Elige el pad donde debe ir cada muestra.")
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .size(9.0),
                 );
 
@@ -560,13 +564,13 @@ impl SessionView {
         ui.heading(format!("Pad {} · {}", pad + 1, PIECES[pc].name));
         ui.label(
             egui::RichText::new(format!("Pieza {} · nota MIDI {}", pc, note))
-                .color(T.text_dim)
+                .color(theme().text_dim)
                 .size(10.0),
         );
         ui.separator();
 
         // ── Mezcla de la celda (conectada al GrooveKit) ──
-        ui.label(egui::RichText::new("Mezcla").color(T.accent).size(12.0));
+        ui.label(egui::RichText::new("Mezcla").color(theme().accent).size(12.0));
 
         let kit = shared.kit.clone();
         let cfg = kit.snapshot_cfg();
@@ -589,7 +593,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(db)
                         .size(9.0)
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .monospace(),
                 );
             });
@@ -602,7 +606,7 @@ impl SessionView {
                 ui.label(
                     egui::RichText::new(format!("{:+.0}", pan * 100.0))
                         .size(9.0)
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .monospace(),
                 );
             });
@@ -631,14 +635,14 @@ impl SessionView {
         };
         ui.label(
             egui::RichText::new("Muestra actual")
-                .color(T.accent)
+                .color(theme().accent)
                 .size(12.0),
         );
         let live = kit.snapshot_live();
         let slot = live.get(pad).map(|l| l.slot as usize).unwrap_or(0);
         ui.label(
             egui::RichText::new(format!("Slot {}/{}", slot + 1, 8))
-                .color(T.text_dim)
+                .color(theme().text_dim)
                 .size(10.0),
         );
         ui.horizontal(|ui| {
@@ -664,13 +668,13 @@ impl SessionView {
 
         ui.label(
             egui::RichText::new("Muestra bloqueada (pin)")
-                .color(T.accent)
+                .color(theme().accent)
                 .size(12.0),
         );
         let pin_label = c.pin.as_deref().unwrap_or("(ninguna)").to_string();
         ui.label(
             egui::RichText::new(trunc(&pin_label, 28))
-                .color(T.text_dim)
+                .color(theme().text_dim)
                 .size(10.0),
         );
         if ui.button("Fijar la muestra actual").clicked() {
@@ -710,7 +714,7 @@ impl SessionView {
         ui.separator();
         ui.label(
             egui::RichText::new("Cambio de muestra")
-                .color(T.accent)
+                .color(theme().accent)
                 .size(12.0),
         );
         ui.horizontal_wrapped(|ui| {
@@ -723,7 +727,7 @@ impl SessionView {
             ] {
                 let on = c.rate == bars;
                 if ui
-                    .add(egui::Button::new(lbl).fill(if on { T.accent } else { T.panel }))
+                    .add(egui::Button::new(lbl).fill(if on { theme().accent } else { theme().panel }))
                     .on_hover_text(if bars == 0 {
                         "Cambia en cada golpe".to_string()
                     } else {
@@ -740,7 +744,7 @@ impl SessionView {
         // ── Muestras asignadas (al final, sin síntesis por celda en PARAMS) ──
         ui.label(
             egui::RichText::new(format!("Muestras · {} cargadas de {}", loaded, cell.len()))
-                .color(T.accent)
+                .color(theme().accent)
                 .size(12.0),
         );
         egui::ScrollArea::vertical()
@@ -759,7 +763,7 @@ impl SessionView {
                 if cell.is_empty() {
                     ui.label(
                         egui::RichText::new("Sin muestras asignadas")
-                            .color(T.text_dim)
+                            .color(theme().text_dim)
                             .size(10.0),
                     );
                 }
@@ -814,7 +818,7 @@ impl SessionView {
         ui.heading("SAMPLES · Biblioteca");
         ui.label(
             egui::RichText::new(format!("Pad {} · {}", pad + 1, PIECES[PAD_ORDER[pad]].name))
-                .color(T.accent)
+                .color(theme().accent)
                 .size(11.0),
         );
         ui.separator();
@@ -822,12 +826,12 @@ impl SessionView {
         // ── Síntesis por celda (arriba) con locks alrededor de cada parámetro ──
         ui.label(
             egui::RichText::new("Síntesis por celda")
-                .color(T.accent)
+                .color(theme().accent)
                 .size(12.0),
         );
         ui.label(
             egui::RichText::new("Lock por parámetro: brillante/bloqueado = no varía; dado = cambia con aleatoriedad")
-                .color(T.text_dim).size(9.0),
+                .color(theme().text_dim).size(9.0),
         );
         let mut param = c.param;
         let mut changes: Vec<(usize, ParamCfg)> = Vec::new();
@@ -870,7 +874,7 @@ impl SessionView {
                 }
                 ui.label(
                     egui::RichText::new(format!("{} · {}", lbl, readout))
-                        .color(T.text_dim)
+                        .color(theme().text_dim)
                         .size(11.0),
                 );
             });
@@ -892,7 +896,7 @@ impl SessionView {
                         ui.label(
                             egui::RichText::new(format!("{}", *v))
                                 .size(9.0)
-                                .color(T.text_dim)
+                                .color(theme().text_dim)
                                 .monospace(),
                         );
                     });
@@ -922,7 +926,7 @@ impl SessionView {
         // ── Acciones globales / cambio de muestra de celda (debajo de síntesis) ──
         ui.label(
             egui::RichText::new("Todas las celdas")
-                .color(T.accent)
+                .color(theme().accent)
                 .size(12.0),
         );
         ui.horizontal_wrapped(|ui| {
@@ -943,13 +947,13 @@ impl SessionView {
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new("Cambio de muestra de la celda")
-                .color(T.accent)
+                .color(theme().accent)
                 .size(12.0),
         );
         ui.label(
             egui::RichText::new("Cada cuánto re-tira el dado de muestra (por defecto 4c)")
                 .size(10.0)
-                .color(T.text_dim),
+                .color(theme().text_dim),
         );
         ui.horizontal_wrapped(|ui| {
             for (bars, lbl) in [
@@ -966,7 +970,7 @@ impl SessionView {
                     format!("Re-tirar el dado cada {} compases", bars)
                 };
                 if ui
-                    .add(egui::Button::new(lbl).fill(if on { T.accent } else { T.panel }))
+                    .add(egui::Button::new(lbl).fill(if on { theme().accent } else { theme().panel }))
                     .on_hover_text(tip)
                     .clicked()
                 {
@@ -982,13 +986,13 @@ impl SessionView {
 
         ui.separator();
         // ── Muestra actual: dado, fijar, favorito ──
-        ui.label(egui::RichText::new("Muestra").color(T.accent).size(12.0));
+        ui.label(egui::RichText::new("Muestra").color(theme().accent).size(12.0));
         let label = current
             .clone()
             .unwrap_or_else(|| "(sin muestras cargadas)".to_string());
         ui.label(
             egui::RichText::new(trunc(&label, 34))
-                .color(T.text_dim)
+                .color(theme().text_dim)
                 .size(10.0),
         )
         .on_hover_text(&label);
@@ -1048,9 +1052,9 @@ impl SessionView {
                                 .unwrap_or_else(|| rel.clone());
                             let is_cur = current.as_deref() == Some(rel.as_str());
                             let fill = if is_cur {
-                                T.accent.gamma_multiply(0.35)
+                                theme().accent.gamma_multiply(0.35)
                             } else {
-                                T.panel
+                                theme().panel
                             };
                             if ui
                                 .add(
@@ -1070,7 +1074,7 @@ impl SessionView {
                                 egui::RichText::new(
                                     "Sin muestras: revisa la carpeta en el Inspector del modo Pad",
                                 )
-                                .color(T.text_dim)
+                                .color(theme().text_dim)
                                 .size(10.0),
                             );
                         }
@@ -1129,7 +1133,7 @@ impl SessionView {
                         if favs.is_empty() {
                             ui.label(
                                 egui::RichText::new("Sin favoritos todavía")
-                                    .color(T.text_dim)
+                                    .color(theme().text_dim)
                                     .size(10.0),
                             );
                         }
