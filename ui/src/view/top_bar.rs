@@ -976,9 +976,9 @@ impl SessionView {
         let pdc_applied = shared
             .pdc_applied_samples
             .load(std::sync::atomic::Ordering::Relaxed);
-        let dsp_col = if dsp < 60.0 {
+        let dsp_col = if dsp < 70.0 {
             theme().accent_green
-        } else if dsp < 85.0 {
+        } else if dsp < 90.0 {
             theme().accent_gold
         } else {
             theme().clip_rec

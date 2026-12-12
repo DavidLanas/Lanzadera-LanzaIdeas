@@ -10,7 +10,7 @@ impl SessionView {
             ui.label(
                 egui::RichText::new("Abre Piano Roll y selecciona nota(s).")
                     .size(11.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
             return;
         };
@@ -19,7 +19,7 @@ impl SessionView {
             ui.label(
                 egui::RichText::new("Sin notas seleccionadas.")
                     .size(11.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
             return;
         }
@@ -35,7 +35,7 @@ impl SessionView {
         let mut changed = false;
         ui.heading(
             egui::RichText::new(format!("Nota{}", if sel.len() > 1 { "s" } else { "" }))
-                .color(T.accent_gold),
+                .color(theme().accent_gold),
         );
         ui.label(
             egui::RichText::new(format!(
@@ -45,7 +45,7 @@ impl SessionView {
                 s + 1
             ))
             .size(10.0)
-            .color(T.text_dim),
+            .color(theme().text_dim),
         );
         ui.separator();
 
@@ -94,7 +94,7 @@ impl SessionView {
                 egui::RichText::new("Timing / Mute")
                     .size(11.0)
                     .strong()
-                    .color(T.text_bright),
+                    .color(theme().text_bright),
             );
             if mixed_start || mixed_dur || mixed_key || mixed_vel || mixed_rel || mixed_muted {
                 ui.label(
@@ -102,7 +102,7 @@ impl SessionView {
                         "Selección múltiple: valores mixed. Usa controles absolutos o relativos.",
                     )
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
                 );
             }
             let mut any = false;
@@ -156,7 +156,7 @@ impl SessionView {
                 changed = true;
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Relativo").size(10.0).color(T.text_dim));
+                ui.label(egui::RichText::new("Relativo").size(10.0).color(theme().text_dim));
                 let rs = ui
                     .add(
                         egui::DragValue::new(&mut rel_start)
@@ -221,7 +221,7 @@ impl SessionView {
                 egui::RichText::new("Operadores / Expresión")
                     .size(11.0)
                     .strong()
-                    .color(T.text_bright),
+                    .color(theme().text_bright),
             );
             if mixed_ch || mixed_prob || mixed_occ {
                 ui.label(
@@ -230,13 +230,13 @@ impl SessionView {
                         mixed_ch, mixed_prob, mixed_occ
                     ))
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
                 );
             }
             ui.label(
                 egui::RichText::new("Expresión por nota (knobs analógicos)")
                     .size(9.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
             let mut op_changed = false;
             op_changed |= ui
@@ -282,7 +282,7 @@ impl SessionView {
                     let resp = ui.label(
                         egui::RichText::new(display)
                             .size(9.0)
-                            .color(T.text_bright)
+                            .color(theme().text_bright)
                             .monospace(),
                     );
                     if mixed {
@@ -373,7 +373,7 @@ impl SessionView {
             egui::RichText::new("Funciones")
                 .size(11.0)
                 .strong()
-                .color(T.text_bright),
+                .color(theme().text_bright),
         );
         ui.horizontal_wrapped(|ui| {
             if ui.small_button("Legato").clicked() {

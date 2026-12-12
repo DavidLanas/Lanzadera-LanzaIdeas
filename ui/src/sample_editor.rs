@@ -10,7 +10,7 @@
 //! fades dibujados sobre la onda, mini-mapa de navegación y línea de estado.
 //! Cada control publica una frase de ayuda: `take_hover_hint()`.
 use crate::icons::{self, Icon};
-use crate::theme::T;
+use crate::theme::theme;
 use egui::{pos2, vec2, Color32, Rect, Sense, Stroke};
 use lanzadera_engine::sample_edit::SampleOp;
 use lanzadera_engine::shared::SessionShared;
@@ -307,7 +307,7 @@ fn paint_time_grid(
         };
         p.line_segment(
             [pos2(x, ruler.bottom() - tick), pos2(x, ruler.bottom())],
-            Stroke::new(1.0, if on_bar { T.text_secondary } else { T.text_dim }),
+            Stroke::new(1.0, if on_bar { theme().text_secondary } else { theme().text_dim }),
         );
         p.line_segment(
             [pos2(x, wave.top()), pos2(x, wave.bottom())],
@@ -331,7 +331,7 @@ fn paint_time_grid(
                 egui::Align2::LEFT_TOP,
                 txt,
                 egui::FontId::proportional(9.5),
-                T.text_secondary,
+                theme().text_secondary,
             );
         }
     }
@@ -374,7 +374,7 @@ fn vsep(ui: &mut egui::Ui) {
             pos2(r.center().x, r.top() + 2.0),
             pos2(r.center().x, r.bottom() - 2.0),
         ],
-        Stroke::new(1.0, T.border),
+        Stroke::new(1.0, theme().border),
     );
 }
 
@@ -587,17 +587,17 @@ impl SampleEditor {
         let (title, _) = ui.allocate_exact_size(vec2(w, TITLE_H), Sense::hover());
         {
             let p = ui.painter_at(title);
-            p.rect_filled(title, 3.0, T.surface_2);
+            p.rect_filled(title, 3.0, theme().surface_2);
             p.line_segment(
                 [title.left_bottom(), title.right_bottom()],
-                Stroke::new(1.0, T.border),
+                Stroke::new(1.0, theme().border),
             );
             // marca de onda
             let g = Rect::from_center_size(
                 pos2(title.left() + 14.0, title.center().y),
                 vec2(14.0, 10.0),
             );
-            p.rect_stroke(g, 1.5, Stroke::new(1.0, T.text_secondary));
+            p.rect_stroke(g, 1.5, Stroke::new(1.0, theme().text_secondary));
             for k in 0..4 {
                 let x = g.left() + 3.0 + k as f32 * 2.6;
                 let h = if k % 2 == 0 { 5.0 } else { 2.5 };
@@ -606,7 +606,7 @@ impl SampleEditor {
                         pos2(x, g.center().y - h * 0.5),
                         pos2(x, g.center().y + h * 0.5),
                     ],
-                    Stroke::new(1.2, T.text_secondary),
+                    Stroke::new(1.2, theme().text_secondary),
                 );
             }
             let name = if is_launcher {
@@ -621,7 +621,7 @@ impl SampleEditor {
                 egui::Align2::LEFT_CENTER,
                 name,
                 egui::FontId::proportional(11.5),
-                T.accent_gold,
+                theme().accent_gold,
             );
             p.text(
                 pos2(r.right() + 10.0, title.center().y),
@@ -633,14 +633,14 @@ impl SampleEditor {
                     sd.sample_rate as f32 / 1000.0
                 ),
                 egui::FontId::proportional(10.0),
-                T.text_dim,
+                theme().text_dim,
             );
             p.text(
                 pos2(title.right() - 8.0, title.center().y),
                 egui::Align2::RIGHT_CENTER,
                 format!("{:.1} comp · {:.0} BPM", secs / bar_secs, tempo),
                 egui::FontId::proportional(10.0),
-                T.text_dim,
+                theme().text_dim,
             );
         }
         ui.add_space(3.0);
@@ -691,7 +691,7 @@ impl SampleEditor {
             ui.label(
                 egui::RichText::new(format!("{:.1}×", self.zoom))
                     .size(10.0)
-                    .color(T.text_dim),
+                    .color(theme().text_dim),
             );
             vsep(ui);
             if tbtn(
@@ -1177,12 +1177,12 @@ impl SampleEditor {
         }
 
         let p = ui.painter_at(full);
-        p.rect_filled(ruler, 0.0, T.surface_1);
-        p.rect_filled(strip, 0.0, T.surface_1);
-        p.rect_filled(wave, 0.0, T.surface_0);
+        p.rect_filled(ruler, 0.0, theme().surface_1);
+        p.rect_filled(strip, 0.0, theme().surface_1);
+        p.rect_filled(wave, 0.0, theme().surface_0);
         p.line_segment(
             [strip.left_bottom(), strip.right_bottom()],
-            Stroke::new(1.0, T.border),
+            Stroke::new(1.0, theme().border),
         );
         // líneas guía de amplitud: 0, ±50 %
         let mid = wave.center().y;
@@ -1352,7 +1352,7 @@ impl SampleEditor {
                 );
             }
             let (x0, x1) = (to_x(m.ls), to_x(m.le));
-            let gold = if m.loop_on { T.accent_gold } else { T.text_dim };
+            let gold = if m.loop_on { theme().accent_gold } else { theme().text_dim };
             let bar = Rect::from_min_max(
                 pos2(x0, strip.top() + 8.0),
                 pos2(x1.max(x0 + 1.0), strip.bottom() - 2.0),
@@ -1445,7 +1445,7 @@ impl SampleEditor {
                 ));
             }
         }
-        p.rect_stroke(full, 0.0, Stroke::new(1.0, T.border));
+        p.rect_stroke(full, 0.0, Stroke::new(1.0, theme().border));
 
         // ── Mini-mapa de navegación ──
         let (ovr, ovresp) = ui.allocate_exact_size(vec2(w, OVERVIEW_H), Sense::click_and_drag());
@@ -1463,7 +1463,7 @@ impl SampleEditor {
         }
         {
             let po = ui.painter_at(ovr);
-            po.rect_filled(ovr, 2.0, T.surface_1);
+            po.rect_filled(ovr, 2.0, theme().surface_1);
             let ocols = self.over_cache.1.len().max(1);
             let oh = ovr.height() * 0.5 - 1.0;
             let ow = ovr.width() / ocols as f32;
@@ -1485,8 +1485,8 @@ impl SampleEditor {
             let vr =
                 Rect::from_min_max(pos2(vx0, ovr.top()), pos2(vx1.max(vx0 + 3.0), ovr.bottom()));
             po.rect_filled(vr, 2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22));
-            po.rect_stroke(vr, 2.0, Stroke::new(1.0, T.text_secondary));
-            po.rect_stroke(ovr, 2.0, Stroke::new(1.0, T.border));
+            po.rect_stroke(vr, 2.0, Stroke::new(1.0, theme().text_secondary));
+            po.rect_stroke(ovr, 2.0, Stroke::new(1.0, theme().border));
         }
 
         // ── Línea de estado (altura reservada: no mueve el layout) ──
@@ -1503,14 +1503,14 @@ impl SampleEditor {
                         h - l,
                         (h - l) / beat_secs
                     ),
-                    T.text_secondary,
+                    theme().text_secondary,
                 ))
             } else if !self.msg.is_empty() {
-                Some((self.msg.clone(), T.accent))
+                Some((self.msg.clone(), theme().accent))
             } else {
                 Some((
                     "Arrastra sobre la onda para seleccionar un rango".to_string(),
-                    T.text_dim,
+                    theme().text_dim,
                 ))
             };
             if let Some((txt, col)) = left {
@@ -1527,7 +1527,7 @@ impl SampleEditor {
                 egui::Align2::RIGHT_CENTER,
                 "Esc limpia · Ctrl+A todo · F ajusta · Ctrl+rueda zoom",
                 egui::FontId::proportional(9.0),
-                T.text_dim,
+                theme().text_dim,
             );
         }
 

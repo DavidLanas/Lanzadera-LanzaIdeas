@@ -8,7 +8,7 @@
 //! - Scroll de rueda sobre el handle del MID → Q (campana)
 //! - Drag horizontal sobre handle → frecuencia (mid)
 //! - Doble click → reset
-use crate::theme::T;
+use crate::theme::theme;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Rounding, Sense, Stroke};
 
 const F_MIN: f32 = 20.0;
@@ -64,7 +64,7 @@ pub fn curve_full(ui: &mut egui::Ui, p: &mut EqParams) -> bool {
     let w = ui.available_width().max(180.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 100.0), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, Rounding::same(4.0), T.fader_track);
+    painter.rect_filled(rect, Rounding::same(4.0), theme().fader_track);
 
     // Rejilla 0 dB + décadas
     painter.line_segment(
@@ -89,7 +89,7 @@ pub fn curve_full(ui: &mut egui::Ui, p: &mut EqParams) -> bool {
                 format!("{}", f as i32)
             },
             FontId::proportional(8.0),
-            T.text_dim,
+            theme().text_dim,
         );
     }
 
@@ -99,7 +99,7 @@ pub fn curve_full(ui: &mut egui::Ui, p: &mut EqParams) -> bool {
         let f = F_MIN * (F_MAX / F_MIN).powf(i as f32 / 95.0);
         pts.push(pos2(x_of(f, rect), y_of(gain_db(f, *p), rect)));
     }
-    painter.add(egui::Shape::line(pts, Stroke::new(2.0, T.knob_arc)));
+    painter.add(egui::Shape::line(pts, Stroke::new(2.0, theme().knob_arc)));
 
     // Handles: lo (120), mid (variable), hi (6k)
     let bands = [
@@ -110,7 +110,7 @@ pub fn curve_full(ui: &mut egui::Ui, p: &mut EqParams) -> bool {
     for (i, (f0, g, is_mid)) in bands.iter().enumerate() {
         let c = pos2(x_of(*f0, rect), y_of(*g, rect));
         let r = if *is_mid { 5.5 } else { 4.5 };
-        painter.circle_filled(c, r, if *is_mid { T.accent_gold } else { T.accent });
+        painter.circle_filled(c, r, if *is_mid { theme().accent_gold } else { theme().accent });
         painter.circle_stroke(c, r, Stroke::new(1.0, Color32::WHITE));
         // Q visual: radio de la campana del mid
         if *is_mid {

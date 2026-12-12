@@ -417,23 +417,79 @@ impl SessionView {
 
         // ── Muestras del pad seleccionado ──
         let cell = g.lib.cells.get(pad_idx).cloned().unwrap_or_default();
+        let current_pin = g.pins.get(pad_idx).and_then(|p| p.clone());
         egui::CollapsingHeader::new(format!("Muestras de este pad ({})", cell.len()))
-            .default_open(false)
+            .default_open(true)
             .show(ui, |ui| {
+                ui.label(egui::RichText::new("Clic: seleccionar/escuchar · Doble clic: fijar muestra al pad").size(9.0).color(theme().text_dim));
                 egui::ScrollArea::vertical()
-                    .max_height(150.0)
+                    .max_height(180.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for rel in cell.iter().take(200) {
-                            ui.label(egui::RichText::new(rel).size(9.0));
+                        let mut set_pin: Option<Option<(usize, String)>> = None;
+                        let mut audition: Option<String> = None;
+                        for (i, rel) in cell.iter().take(300).enumerate() {
+                            let name = std::path::Path::new(rel)
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| rel.clone());
+                            let is_pin = current_pin.as_ref().map(|(_, p)| p == rel).unwrap_or(false);
+                            let label = if is_pin { format!("▶ {}", name) } else { name.clone() };
+                            let resp = ui.selectable_label(is_pin, egui::RichText::new(label).size(10.0));
+                            if resp.clicked() {
+                                set_pin = Some(Some((i, rel.clone())));
+                                audition = Some(rel.clone());
+                            }
+                            if resp.double_clicked() {
+                                set_pin = Some(Some((i, rel.clone())));
+                                audition = Some(rel.clone());
+                                self.msg = format!("Pad {}: muestra fijada ({})", pad_idx + 1, name);
+                            }
+                            resp.on_hover_text(rel);
+                        }
+                        if cell.is_empty() {
+                            ui.label(egui::RichText::new("Sin muestras asignadas a este pad.").size(10.0).color(theme().text_dim));
+                        }
+                        drop(current_pin);
+                        let mut audition_path: Option<String> = None;
+                        if let Some(pin) = set_pin {
+                            if let Some((_, ref relp)) = pin {
+                                // construir ruta absoluta para preview
+                                let root = g.root.clone();
+                                let pth = std::path::Path::new(relp);
+                                let full = if pth.is_absolute() { pth.to_path_buf() } else { std::path::PathBuf::from(&root).join(relp) };
+                                audition_path = Some(full.to_string_lossy().to_string());
+                            }
+                            g.set_pin(pad_idx, pin);
+                            g.pins_dirty = true;
+                            g.dirty = true;
+                            g.save();
+                            g.request_rescan();
+                        }
+                        if audition.is_some() && audition_path.is_none() {
+                            if let Some(relp) = audition {
+                                let root = g.root.clone();
+                                let pth = std::path::Path::new(&relp);
+                                let full = if pth.is_absolute() { pth.to_path_buf() } else { std::path::PathBuf::from(&root).join(&relp) };
+                                audition_path = Some(full.to_string_lossy().to_string());
+                            }
+                        }
+                        if let Some(ap) = audition_path {
+                            // Preview rápido fuera del motor (no bloqueante).
+                            std::thread::spawn(move || {
+                                // Intentar paplay/aplay/ffplay; ignorar errores.
+                                let _ = std::process::Command::new("paplay").arg(&ap).status()
+                                    .or_else(|_| std::process::Command::new("aplay").arg("-q").arg(&ap).status())
+                                    .or_else(|_| std::process::Command::new("ffplay").args(["-nodisp","-autoexit","-loglevel","quiet", &ap]).status());
+                            });
                         }
                     });
             });
 
         // ── Bandeja de SIN CLASIFICAR con asignación manual ──
         let total_unclass = g.unclassified().len();
-        egui::CollapsingHeader::new(format!("⚠ Sin clasificar ({})", total_unclass))
-            .default_open(false)
+        egui::CollapsingHeader::new(format!("⚠ Muestras sin categoría ({})", total_unclass))
+            .default_open(true)
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new("Elige el pad donde debe ir cada muestra.")
@@ -457,7 +513,7 @@ impl SessionView {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(trunc(&name, 26)).size(10.0))
                                     .on_hover_text(&rel);
-                                egui::ComboBox::from_id_source(("gm_assign", i))
+                                egui::ComboBox::from_id_source(("gm_assign_inspector", pad_idx, i))
                                     .selected_text("pad ▾")
                                     .width(84.0)
                                     .show_ui(ui, |ui| {
@@ -475,6 +531,8 @@ impl SessionView {
 
                 if let Some((rel, pad)) = action {
                     g.assign_to_pad(&rel, pad);
+                    g.request_rescan();
+                    self.msg = format!("Groove: muestra asignada a pad {}", pad + 1);
                 }
             });
 

@@ -448,6 +448,10 @@ impl SessionView {
                 let info = format!("HIT {:?} '{}' -> {}", b.ctx, b.display, b.action.label());
                 if !journal.is_empty() { journal.push_str(" | "); }
                 journal.push_str(&info);
+                if lanzadera_core::config::get().popup_notifications {
+                    let msg = format!("Atajo: {} ({})", b.action.label(), b.display);
+                    self.toast = Some((msg, ctx.input(|i| i.time) + 1.2));
+                }
                 self.exec_action(ctx, shared, b.action);
             }
         }

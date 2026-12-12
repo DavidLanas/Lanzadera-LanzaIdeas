@@ -407,36 +407,36 @@ impl SessionView {
             let pk = shared.rt.peak(sel);
             (sel, name, pk)
         };
+        let tick_x0 = rect.right() - 18.0;
+        let tick_x1 = rect.right() - 6.0;
         let meter_rect = egui::Rect::from_min_max(
             pos2(rect.left() + 4.0, top),
-            pos2(rect.left() + 14.0, bottom),
+            pos2(tick_x0 - 4.0, bottom),
         );
         p.rect_filled(meter_rect, 2.0, theme().panel_raised.gamma_multiply(0.7));
         let peak_db = if peak <= 0.0001 { -80.0 } else { 20.0 * peak.log10() };
         let peak_n = lanzadera_core::db_to_norm(peak_db, law).clamp(0.0, 1.0);
         if peak_n > 0.0005 {
             let fill = egui::Rect::from_min_max(
-                pos2(meter_rect.left(), bottom - peak_n * h),
-                pos2(meter_rect.right(), bottom),
+                pos2(meter_rect.left() + 1.0, bottom - peak_n * h),
+                pos2(meter_rect.right() - 1.0, bottom),
             );
             let col = if peak >= 0.98 { theme().meter_high } else if peak_n > 0.75 { theme().meter_mid } else { theme().meter_low };
-            p.rect_filled(fill, 2.0, col);
+            p.rect_filled(fill, 1.0, col);
         }
-        let tname: String = track_name.chars().take(5).collect();
-        p.text(pos2(rect.left() + 28.0, top - 24.0), Align2::CENTER_CENTER, tname, egui::FontId::proportional(8.0), theme().text_secondary);
+        let tname: String = track_name.chars().take(8).collect();
+        p.text(pos2(meter_rect.center().x, top - 24.0), Align2::CENTER_CENTER, tname, egui::FontId::proportional(8.0), theme().text_secondary);
 
         let marks = lanzadera_core::scale_marks_for_law(h, 11.0, self.meter_scale);
         for db in marks {
             let norm = lanzadera_core::db_to_norm(db as f32, law);
             let y = bottom - norm * h;
             let col = if db == 0 { theme().text_bright } else { theme().text_dim };
-            let tick_x0 = rect.right() - 18.0;
-            let tick_x1 = rect.right() - 6.0;
             p.line_segment([pos2(tick_x0, y), pos2(tick_x1, y)], Stroke::new(1.0, col));
-            // guía sutil a lo ancho de la columna
+            // guía sutil sobre el medidor
             p.line_segment(
-                [pos2(rect.left() + 18.0, y), pos2(tick_x0 - 4.0, y)],
-                Stroke::new(0.6, col.gamma_multiply(0.25)),
+                [pos2(meter_rect.left() + 2.0, y), pos2(meter_rect.right() - 2.0, y)],
+                Stroke::new(0.6, col.gamma_multiply(0.18)),
             );
             let label = lanzadera_core::format_db_mark(db);
             let font = egui::FontId::proportional(if self.mixer_layout.is_compact() {

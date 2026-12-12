@@ -2,31 +2,46 @@
 // Copyright (C) 2026 David Lanas
 //! Tokens visuales del Clip Launch / grid.
 //! Deriva de `theme::T` para mantener una sola fuente de verdad.
-use crate::theme::T;
+use crate::theme::theme;
 use egui::Color32;
 
 // Grid / surfaces
-pub const GRID_LINE: Color32 = T.border;
-pub const TRACK_HEADER_BG: Color32 = T.strip_bg;
-pub const SCENE_COL_BG: Color32 = T.transport_bg;
-pub const CLIP_BORDER: Color32 = T.border_strong;
+#[allow(non_snake_case)]
+pub fn GRID_LINE() -> Color32 { theme().border }
+#[allow(non_snake_case)]
+pub fn TRACK_HEADER_BG() -> Color32 { theme().strip_bg }
+#[allow(non_snake_case)]
+pub fn SCENE_COL_BG() -> Color32 { theme().transport_bg }
+#[allow(non_snake_case)]
+pub fn CLIP_BORDER() -> Color32 { theme().border_strong }
 
 // Meters / progress
-pub const METER_BG: Color32 = T.fader_track;
-pub const METER_FILL: Color32 = T.state_play;
-pub const PROGRESS_FILL: Color32 = T.state_play;
+#[allow(non_snake_case)]
+pub fn METER_BG() -> Color32 { theme().fader_track }
+#[allow(non_snake_case)]
+pub fn METER_FILL() -> Color32 { theme().state_play }
+#[allow(non_snake_case)]
+pub fn PROGRESS_FILL() -> Color32 { theme().state_play }
 
 // Clip background states — semántica preservada
-pub const CLIP_BG_PLAYING: Color32 = Color32::from_rgb(42, 78, 52);
-pub const CLIP_BG_TRIGGERED: Color32 = Color32::from_rgb(82, 74, 34);
-pub const CLIP_BG_RECORDING: Color32 = Color32::from_rgb(110, 42, 42);
-pub const CLIP_BG_STOPPED: Color32 = T.panel_raised;
+#[allow(non_snake_case)]
+pub fn CLIP_BG_PLAYING() -> Color32 { Color32::from_rgb(42, 78, 52) }
+#[allow(non_snake_case)]
+pub fn CLIP_BG_TRIGGERED() -> Color32 { Color32::from_rgb(82, 74, 34) }
+#[allow(non_snake_case)]
+pub fn CLIP_BG_RECORDING() -> Color32 { Color32::from_rgb(110, 42, 42) }
+#[allow(non_snake_case)]
+pub fn CLIP_BG_STOPPED() -> Color32 { theme().panel_raised }
 
 // Text / semantic
-pub const BADGE_TEXT: Color32 = T.text_secondary;
-pub const TEXT_COLOR: Color32 = T.text_primary;
-pub const RED: Color32 = T.state_rec;
-pub const GRAY: Color32 = T.text_disabled;
+#[allow(non_snake_case)]
+pub fn BADGE_TEXT() -> Color32 { theme().text_secondary }
+#[allow(non_snake_case)]
+pub fn TEXT_COLOR() -> Color32 { theme().text_primary }
+#[allow(non_snake_case)]
+pub fn RED() -> Color32 { theme().state_rec }
+#[allow(non_snake_case)]
+pub fn GRAY() -> Color32 { theme().text_disabled }
 
 // Layout (unchanged)
 pub const HEADER_H: f32 = 48.0;

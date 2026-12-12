@@ -223,14 +223,66 @@ impl SessionView {
         ui.label(egui::RichText::new(cur).color(theme().text_dim).size(10.0));
         ui.separator();
         ui.label(
-            egui::RichText::new("Navega a una carpeta y pulsa \"Usar esta carpeta para Groove\". Se aceptan WAV/FLAC/OGG/MP3/AIFF; se clasifican por nombre (kick, snare, etc.) o por subcarpetas 00..24.")
+            egui::RichText::new("Navega a una carpeta y pulsa \"Usar esta carpeta para Groove\". Se aceptan WAV/FLAC/OGG/MP3/AIFF; se clasifican por nombre (kick, snare, etc.) o por subcarpetas 00..24. Doble clic en audio: asignar al pad seleccionado.")
                 .size(10.0)
                 .color(theme().text_dim),
         );
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.browser_show_all, "Listar muestras sin categoría");
+        });
+        if self.browser_show_all {
+            let lib = lanzadera_engine::caja_drums::library_state::shared();
+            let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+            let total_unclass = g.unclassified().len();
+            egui::CollapsingHeader::new(format!("Muestras sin categoría ({})", total_unclass))
+                .default_open(true)
+                .show(ui, |ui| {
+                    let mut action: Option<(String, usize)> = None;
+                    egui::ScrollArea::vertical().max_height(180.0).id_source("groove_browser_unclass").show_rows(ui, 22.0, total_unclass, |ui, range| {
+                        for i in range {
+                            let rel = g.unclassified()[i].clone();
+                            let name = std::path::Path::new(&rel).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| rel.clone());
+                            ui.horizontal(|ui| {
+                                let resp = ui.add(egui::Label::new(egui::RichText::new(trunc(&name, 28)).size(10.0)).sense(egui::Sense::click()));
+                                if resp.clicked() {
+                                    let root = g.root.clone();
+                                    let pth = std::path::Path::new(&rel);
+                                    let full = if pth.is_absolute() { pth.to_path_buf() } else { std::path::PathBuf::from(&root).join(&rel) };
+                                    let ap = full.to_string_lossy().to_string();
+                                    std::thread::spawn(move || {
+                                        let _ = std::process::Command::new("paplay").arg(&ap).status()
+                                            .or_else(|_| std::process::Command::new("aplay").arg("-q").arg(&ap).status())
+                                            .or_else(|_| std::process::Command::new("ffplay").args(["-nodisp","-autoexit","-loglevel","quiet", &ap]).status());
+                                    });
+                                }
+                                resp.on_hover_text(&rel);
+                                egui::ComboBox::from_id_source(("gm_browser_assign", i))
+                                    .selected_text("pad ▾")
+                                    .width(84.0)
+                                    .show_ui(ui, |ui| {
+                                        for p in 0..16 {
+                                            let lbl = format!("{} {}", p + 1, caja_core::pieces::PIECES[caja_core::pieces::PAD_ORDER[p]].name);
+                                            if ui.selectable_label(false, lbl).clicked() {
+                                                action = Some((rel.clone(), p));
+                                            }
+                                        }
+                                    });
+                            });
+                        }
+                    });
+                    if let Some((rel, pad)) = action {
+                        g.assign_to_pad(&rel, pad);
+                        g.request_rescan();
+                        self.msg = format!("Groove: muestra asignada a pad {}", pad + 1);
+                    }
+                });
+            ui.separator();
+        }
         ui.add_space(4.0);
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            .id_source("groove_browser_files")
             .show(ui, |ui| {
                 let Ok(entries) = std::fs::read_dir(&self.browser_path) else {
                     ui.label("No se pudo leer la carpeta.");
@@ -255,11 +307,50 @@ impl SessionView {
                             self.browser_path = path;
                         }
                     } else if is_audio_file(&path) {
-                        ui.label(
-                            egui::RichText::new(format!("🎵 {}", name))
-                                .size(11.0)
-                                .color(theme().text_dim),
-                        );
+                        let label = format!("🎵 {}", name);
+                        let resp = ui
+                            .dnd_drag_source(
+                                egui::Id::new(("browser_groove_audio", &path)),
+                                BrowserFile(path.to_string_lossy().into_owned()),
+                                move |ui| ui.add(egui::Label::new(egui::RichText::new(label).size(11.0).color(theme().text_dim)).sense(egui::Sense::click_and_drag())),
+                            )
+                            .inner;
+                        if resp.double_clicked() {
+                            // Doble clic: asignar/fijar muestra al pad seleccionado de Groove.
+                            let pad = self.groove_sel_pad.min(24);
+                            let lib = lanzadera_engine::caja_drums::library_state::shared();
+                            let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+                            let root = g.root.clone();
+                            let full = path.to_string_lossy().to_string();
+                            // Guardar como ruta relativa si está bajo root, si no absoluta.
+                            let rel = if !root.is_empty() {
+                                std::path::Path::new(&full)
+                                    .strip_prefix(&root)
+                                    .map(|p| p.to_string_lossy().to_string())
+                                    .unwrap_or(full.clone())
+                            } else {
+                                full.clone()
+                            };
+                            g.assign_to_pad(&rel, pad);
+                            // Fijar como pin para que suene este sample.
+                            // índice aproximado: buscar en celda tras rescan; por ahora pin por ruta.
+                            let cell = g.lib.cells.get(pad).cloned().unwrap_or_default();
+                            let idx = cell.iter().position(|r| r == &rel).unwrap_or(0);
+                            g.set_pin(pad, Some((idx, rel.clone())));
+                            g.dirty = true;
+                            g.save();
+                            g.request_rescan();
+                            drop(g);
+                            self.msg = format!("Groove: muestra asignada al pad {}", pad + 1);
+                        } else if resp.clicked() {
+                            // Clic: previsualizar audio.
+                            let full = path.to_string_lossy().to_string();
+                            std::thread::spawn(move || {
+                                let _ = std::process::Command::new("paplay").arg(&full).status()
+                                    .or_else(|_| std::process::Command::new("aplay").arg("-q").arg(&full).status())
+                                    .or_else(|_| std::process::Command::new("ffplay").args(["-nodisp","-autoexit","-loglevel","quiet", &full]).status());
+                            });
+                        }
                     }
                 }
             });

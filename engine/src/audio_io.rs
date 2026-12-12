@@ -620,7 +620,7 @@ fn recorded_duration(overdub: bool, loop_ticks: u32, start: u32, now: u32) -> u3
     }
 }
 
-struct Renderer {
+pub(crate) struct Renderer {
     engine: ClipEngine,
     arrange: crate::arrange_engine::ArrangeEngine,
     arrange_rt_arc: Option<std::sync::Arc<crate::arrange_engine::ArrangementRt>>,
@@ -805,6 +805,157 @@ impl Drop for Renderer {
 }
 
 impl Renderer {
+    /// Constructor compartido (stream real y benchmark offline). Sin I/O ni cpal.
+    #[allow(clippy::too_many_arguments)]
+    fn new_for_stream(
+        sample_rate: u32,
+        channels: usize,
+        pdc_cap: usize,
+        pdc_len: usize,
+        pdc_delay: [usize; MAX_TRACKS],
+        sc_source: [u8; MAX_TRACKS],
+        sc_supported: [bool; MAX_TRACKS],
+        audio_in_cons: Option<ringbuf::HeapCons<f32>>,
+        audio_in_ch: u16,
+        caja_store: std::sync::Arc<CajaStore>,
+        caja_kit: Vec<PadCfg>,
+        caja_host: [(u32, u8, u8); NUM_PADS],
+        caja_scheduler: CajaScheduler,
+        #[cfg(feature = "clap")] plugins: [Option<Processor>; MAX_TRACKS],
+        #[cfg(feature = "vst3")] vst3_plugins: [Option<vst3_slot::Vst3Slot>; MAX_TRACKS],
+        #[cfg(feature = "clap")] note_fx: [Vec<Processor>; MAX_TRACKS],
+        fx_chains: [Vec<FxInst>; crate::clap_gui::CHAIN_TRACKS],
+        #[cfg(feature = "clap")] retire: Option<std::sync::mpsc::Sender<clap_host::Stopped>>,
+    ) -> Self {
+        Self {
+            engine: ClipEngine::new(sample_rate as f64),
+            arrange: crate::arrange_engine::ArrangeEngine::new(),
+            arrange_rt_arc: None,
+            synth: Synth::new(sample_rate as f32),
+            eq: EqBank::new(),
+            voices: std::array::from_fn(|_| TrackVoice { audio: None, midi: None }),
+            events: Vec::with_capacity(256),
+            midi_out: MidiOut::new(),
+            gains: [(0.0, 0.0, false); MAX_TRACKS],
+            mod_rt: crate::modulation_rt::ModRuntime::default(),
+            peaks: [0.0; MAX_TRACKS + 1],
+            groove_peak: 0.0,
+            pdc_l: vec![0.0f32; MAX_TRACKS * pdc_len],
+            pdc_r: vec![0.0f32; MAX_TRACKS * pdc_len],
+            pdc_len,
+            pdc_cap,
+            pdc_pos: 0,
+            pdc_delay,
+            sc_source,
+            sc_in: Box::new([[0.0; MAX_BLOCK]; 2]),
+            sc_error: [false; MAX_TRACKS],
+            sc_supported,
+            wsola: core::array::from_fn(|_| crate::time_stretch::Wsola::new()),
+            loop_gate_gain: [1.0; MAX_TRACKS],
+            loop_gate_step: 1.0 / (0.003 * (sample_rate as f32).max(1.0)),
+            delay_max: ((sample_rate as usize) * 2).max(96000),
+            delay_buf_l: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
+            delay_buf_r: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
+            delay_pos: [0usize; MAX_TRACKS],
+            rv_buf: vec![0.0f32; MAX_TRACKS * 4 * 4096],
+            rv_pos: [0usize; MAX_TRACKS * 4],
+            was_playing: false,
+            rec_pending: [None; 32],
+            sustain_down: [false; MAX_TRACKS],
+            sustained: [[false; 128]; MAX_TRACKS],
+            rec_on: false,
+            rec_clip: None,
+            rec_seq_seen: 0,
+            rec_audio_slot: None,
+            rec_origin_ticks: 0,
+            rec_free_midi: None,
+            last_global_ticks: 0,
+            channels,
+            sample_rate,
+            bufs: Box::new([[[0.0; MAX_BLOCK]; 2]; crate::clap_gui::CHAIN_TRACKS]),
+            #[cfg(feature = "clap")]
+            plugins,
+            #[cfg(feature = "vst3")]
+            vst3_plugins,
+            #[cfg(feature = "clap")]
+            note_fx,
+            fx_chains,
+            #[cfg(feature = "clap")]
+            nfx_in: EventBuffer::with_capacity(MAX_EVENTS),
+            #[cfg(feature = "clap")]
+            nfx_out: EventBuffer::with_capacity(MAX_EVENTS),
+            #[cfg(feature = "clap")]
+            nfx_src: Box::new(crate::plugin_events::PluginEvents::new()),
+            #[cfg(feature = "clap")]
+            nfx_keep: Box::new(crate::plugin_events::PluginEvents::new()),
+            #[cfg(feature = "clap")]
+            fxin: Box::new([[0.0; MAX_BLOCK]; 2]),
+            #[cfg(feature = "clap")]
+            fx_ports: AudioPorts::with_capacity(2, 1),
+            #[cfg(feature = "clap")]
+            ev: std::array::from_fn(|_| EventBuffer::with_capacity(MAX_EVENTS)),
+            #[cfg(feature = "clap")]
+            pev: Box::new(std::array::from_fn(|_| crate::plugin_events::PluginEvents::new())),
+            #[cfg(feature = "clap")]
+            pbuf: Box::new([[0.0; MAX_BLOCK]; 2]),
+            #[cfg(feature = "clap")]
+            out_ports: AudioPorts::with_capacity(2, 1),
+            #[cfg(feature = "clap")]
+            steady: 0,
+            #[cfg(feature = "clap")]
+            retire,
+            caja_engine: CajaEngine::new(sample_rate as f32),
+            caja_store,
+            caja_kit,
+            caja_kit_live: [crate::groove_kit::PadMix::default(); NUM_PADS],
+            caja_host,
+            caja_buf: Box::new([[0.0; MAX_BLOCK]; 2]),
+            caja_trigs: std::array::from_fn(|_| (0, 0, 0.0)),
+            caja_trig_count: 0,
+            caja_scheduler,
+            groove_fx_filter_l: GmBiquad::default(),
+            groove_fx_filter_r: GmBiquad::default(),
+            groove_fx_delay_l: Box::new([0.0; 131072]),
+            groove_fx_delay_r: Box::new([0.0; 131072]),
+            groove_fx_delay_w: 0,
+            groove_fx_tape_env: 1.0,
+            fx_return: crate::fx_return::FxReturn::new(sample_rate as f32),
+            fx_send_l: Box::new([0.0; MAX_BLOCK]),
+            fx_send_r: Box::new([0.0; MAX_BLOCK]),
+            fx_wet_l: Box::new([0.0; MAX_BLOCK]),
+            fx_wet_r: Box::new([0.0; MAX_BLOCK]),
+            audio_in_cons,
+            audio_in_ch,
+            audio_in_scratch: Vec::with_capacity(MAX_BLOCK * (audio_in_ch.max(2) as usize)),
+            rec_mono: Vec::with_capacity(MAX_BLOCK),
+            metro_env: 0.0,
+            metro_freq: 1000.0,
+            metro_phase: 0.0,
+            record_engine: crate::audio_record::RecordEngine::new(sample_rate, 180),
+            was_recording: false,
+        }
+    }
+
+    /// Constructor para benchmark offline (Fase 0): sin entrada, sin plugins, sin FX chains.
+    pub fn new_for_bench(shared: std::sync::Arc<SessionShared>, sample_rate: u32) -> Self {
+        let caja_store = shared.caja_store.clone();
+        let caja_kit = default_kit_state().pads;
+        let caja_host: [(u32, u8, u8); NUM_PADS] = std::array::from_fn(|i| (PadLive::default_for(i).seed, 0, ALL_LOCK));
+        let caja_scheduler = CajaScheduler::new(shared.caja_sched.clone(), sample_rate as f64);
+        let fx_chains: [Vec<FxInst>; crate::clap_gui::CHAIN_TRACKS] = std::array::from_fn(|_| Vec::new());
+        Self::new_for_stream(
+            sample_rate, 2, sample_rate as usize, sample_rate as usize,
+            [0usize; MAX_TRACKS], [255u8; MAX_TRACKS], [false; MAX_TRACKS],
+            None, 0,
+            caja_store, caja_kit, caja_host, caja_scheduler,
+            #[cfg(feature = "clap")] std::array::from_fn(|_| None),
+            #[cfg(feature = "vst3")] std::array::from_fn(|_| None),
+            #[cfg(feature = "clap")] std::array::from_fn(|_| Vec::new()),
+            fx_chains,
+            #[cfg(feature = "clap")] None,
+        )
+    }
+
     /// Procesa la cadena de inserts de audio de `t` sobre `self.bufs[t]`.
     /// `t` puede ser una pista o un bus (MASTER_BUS / GROOVE_BUS).
     fn route_tracks(&mut self, audio: &SessionAudio, n: usize, frames: usize) {
@@ -1247,7 +1398,7 @@ impl Renderer {
         }
     }
 
-    fn render(&mut self, out: &mut [f32], shared: &SessionShared) {
+    pub(crate) fn render(&mut self, out: &mut [f32], shared: &SessionShared) {
         let audio_base = *shared.audio.latest();
         // Refrescar SC runtime (atomics, sin locks)
         for i in 0..MAX_TRACKS {
@@ -3122,14 +3273,14 @@ pub fn list_output_devices() -> Vec<String> {
 
 fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioHandle, String> {
     let cfg_audio = lanzadera_core::config::get();
+    let device_name_want = cfg_audio.audio_device.trim().to_string();
     let device = {
-        let want = cfg_audio.audio_device.trim().to_string();
         let mut chosen = None;
-        if !want.is_empty() {
+        if !device_name_want.is_empty() {
             if let Ok(devs) = host.output_devices() {
                 for d in devs {
                     if let Ok(name) = d.name() {
-                        if name == want {
+                        if name == device_name_want {
                             chosen = Some(d);
                             break;
                         }
@@ -3146,6 +3297,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     };
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
     let channels = supported.channels() as usize;
+    let device_name = device.name().unwrap_or_else(|_| "(desconocido)".to_string());
     // Alinear la app a la tasa del grafo PipeWire (48000) para evitar remuestreo
     // por bloque, que bajo pipewire-alsa es una fuente tipica de xruns.
     // Override manual: LANZADERA_RATE=48000 (o la tasa que quieras forzar).
@@ -3214,6 +3366,14 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         sample_rate: cpal::SampleRate(sample_rate),
         buffer_size,
     };
+
+    // Diagnóstico Fase 0: registrar host/dispositivo/tasa/entrada (hilo de arranque, no RT).
+    let host_label = if is_jack { "JACK/PipeWire".to_string() } else { format!("{:?}", host.id()) };
+    *shared.diag_host.lock().unwrap() = host_label.clone();
+    *shared.diag_device.lock().unwrap() = device_name.clone();
+    shared
+        .diag_sample_rate
+        .store(sample_rate, std::sync::atomic::Ordering::Relaxed);
 
     #[allow(unused_mut)] // sin las features clap/vst3 no se añade nada
     let mut loaded: Vec<(usize, u8, usize, String)> = Vec::new();
@@ -3619,9 +3779,15 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         std::array::from_fn(|i| (PadLive::default_for(i).seed, 0, ALL_LOCK));
     let caja_scheduler = CajaScheduler::new(shared.caja_sched.clone(), sample_rate as f64);
 
-    // ── Input stream (Fase F2) ──
-    let audio_in = if std::env::var_os("LANZADERA_NO_AUDIO_IN").is_some() {
+    // ── Input stream (Fase F2 / Fase 1) ──
+    // La env LANZADERA_NO_AUDIO_IN=1 manda (desactiva). Si no está, usa la preferencia.
+    let input_enabled_cfg = cfg_audio.audio_input_enabled;
+    let input_disabled_by_env = std::env::var_os("LANZADERA_NO_AUDIO_IN").is_some();
+    let audio_in = if input_disabled_by_env {
         println!("[lanzadera] audio input: desactivado (LANZADERA_NO_AUDIO_IN=1)");
+        (None, None, 0u16)
+    } else if !input_enabled_cfg {
+        println!("[lanzadera] audio input: desactivado (preferencia)");
         (None, None, 0u16)
     } else {
         match crate::audio_input::open(&host, sample_rate as usize * 8) {
@@ -3643,6 +3809,13 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     shared.input_channels.store(
         audio_in_ch.min(255) as u8,
         std::sync::atomic::Ordering::Relaxed,
+    );
+    shared
+        .diag_input_active
+        .store(audio_in_ch > 0, std::sync::atomic::Ordering::Relaxed);
+    println!(
+        "[lanzadera][diag] host={} dev=\"{}\" sr={}Hz entrada_activa={}",
+        host_label, device_name, sample_rate, audio_in_ch > 0
     );
 
     let mut pdc_max = 0u32;
@@ -3681,118 +3854,15 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                 shared.track_fx_sidechain_supported[i].load(std::sync::atomic::Ordering::Relaxed);
         }
     }
-    let mut renderer = Renderer {
-        engine: ClipEngine::new(sample_rate as f64),
-        arrange: crate::arrange_engine::ArrangeEngine::new(),
-        arrange_rt_arc: None,
-        synth: Synth::new(sample_rate as f32),
-        eq: EqBank::new(),
-        voices: std::array::from_fn(|_| TrackVoice {
-            audio: None,
-            midi: None,
-        }),
-        events: Vec::with_capacity(256),
-        midi_out: MidiOut::new(),
-        gains: [(0.0, 0.0, false); MAX_TRACKS],
-        mod_rt: crate::modulation_rt::ModRuntime::default(),
-        peaks: [0.0; MAX_TRACKS + 1],
-        groove_peak: 0.0,
-        pdc_l: vec![0.0f32; MAX_TRACKS * pdc_len],
-        pdc_r: vec![0.0f32; MAX_TRACKS * pdc_len],
-        pdc_len,
-        pdc_cap,
-        pdc_pos: 0,
-        pdc_delay,
-        sc_source,
-        sc_in: Box::new([[0.0; MAX_BLOCK]; 2]),
-        sc_error: [false; MAX_TRACKS],
-        sc_supported,
-        wsola: core::array::from_fn(|_| crate::time_stretch::Wsola::new()),
-        loop_gate_gain: [1.0; MAX_TRACKS],
-        loop_gate_step: 1.0 / (0.003 * (sample_rate as f32).max(1.0)),
-        delay_max: ((sample_rate as usize) * 2).max(96000), // 2s
-        delay_buf_l: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
-        delay_buf_r: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
-        delay_pos: [0usize; MAX_TRACKS],
-        rv_buf: vec![0.0f32; MAX_TRACKS * 4 * 4096],
-        rv_pos: [0usize; MAX_TRACKS * 4],
-        was_playing: false,
-        rec_pending: [None; 32],
-        sustain_down: [false; MAX_TRACKS],
-        sustained: [[false; 128]; MAX_TRACKS],
-        rec_on: false,
-        rec_clip: None,
-        rec_seq_seen: 0,
-        rec_audio_slot: None,
-        rec_origin_ticks: 0,
-        rec_free_midi: None,
-        last_global_ticks: 0,
-        channels,
-        sample_rate,
-        bufs: Box::new([[[0.0; MAX_BLOCK]; 2]; crate::clap_gui::CHAIN_TRACKS]),
-        #[cfg(feature = "clap")]
-        plugins,
-        #[cfg(feature = "vst3")]
-        vst3_plugins,
-        #[cfg(feature = "clap")]
-        note_fx,
+    let mut renderer = Renderer::new_for_stream(
+        sample_rate, channels, pdc_cap, pdc_len, pdc_delay, sc_source, sc_supported,
+        audio_in_cons, audio_in_ch, caja_store, caja_kit, caja_host, caja_scheduler,
+        #[cfg(feature = "clap")] plugins,
+        #[cfg(feature = "vst3")] vst3_plugins,
+        #[cfg(feature = "clap")] note_fx,
         fx_chains,
-        #[cfg(feature = "clap")]
-        nfx_in: EventBuffer::with_capacity(MAX_EVENTS),
-        #[cfg(feature = "clap")]
-        nfx_out: EventBuffer::with_capacity(MAX_EVENTS),
-        #[cfg(feature = "clap")]
-        nfx_src: Box::new(crate::plugin_events::PluginEvents::new()),
-        #[cfg(feature = "clap")]
-        nfx_keep: Box::new(crate::plugin_events::PluginEvents::new()),
-        #[cfg(feature = "clap")]
-        fxin: Box::new([[0.0; MAX_BLOCK]; 2]),
-        #[cfg(feature = "clap")]
-        fx_ports: AudioPorts::with_capacity(2, 1),
-        #[cfg(feature = "clap")]
-        ev: std::array::from_fn(|_| EventBuffer::with_capacity(MAX_EVENTS)),
-        #[cfg(feature = "clap")]
-        pev: Box::new(std::array::from_fn(|_| {
-            crate::plugin_events::PluginEvents::new()
-        })),
-        #[cfg(feature = "clap")]
-        pbuf: Box::new([[0.0; MAX_BLOCK]; 2]),
-        #[cfg(feature = "clap")]
-        out_ports: AudioPorts::with_capacity(2, 1),
-        #[cfg(feature = "clap")]
-        steady: 0,
-        #[cfg(feature = "clap")]
-        retire: retire_tx,
-        caja_engine: CajaEngine::new(sample_rate as f32),
-        caja_store,
-        caja_kit,
-        caja_kit_live: [crate::groove_kit::PadMix::default(); NUM_PADS],
-        caja_host,
-        caja_buf: Box::new([[0.0; MAX_BLOCK]; 2]),
-        caja_trigs: std::array::from_fn(|_| (0, 0, 0.0)),
-        caja_trig_count: 0,
-        caja_scheduler,
-        groove_fx_filter_l: GmBiquad::default(),
-        groove_fx_filter_r: GmBiquad::default(),
-        groove_fx_delay_l: Box::new([0.0; 131072]),
-        groove_fx_delay_r: Box::new([0.0; 131072]),
-        groove_fx_delay_w: 0,
-        groove_fx_tape_env: 1.0,
-        fx_return: crate::fx_return::FxReturn::new(sample_rate as f32),
-        fx_send_l: Box::new([0.0; MAX_BLOCK]),
-        fx_send_r: Box::new([0.0; MAX_BLOCK]),
-        fx_wet_l: Box::new([0.0; MAX_BLOCK]),
-        fx_wet_r: Box::new([0.0; MAX_BLOCK]),
-        audio_in_cons,
-        audio_in_ch,
-        audio_in_scratch: Vec::with_capacity(MAX_BLOCK * (audio_in_ch.max(2) as usize)),
-        rec_mono: Vec::with_capacity(MAX_BLOCK),
-        metro_env: 0.0,
-        metro_freq: 1000.0,
-        metro_phase: 0.0,
-        record_engine: crate::audio_record::RecordEngine::new(sample_rate, 180),
-        was_recording: false,
-    };
+        #[cfg(feature = "clap")] retire_tx,
+    );
     let _ = &mut renderer;
 
     let cb_shared = shared.clone();
@@ -3817,27 +3887,137 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                 }
                 let frames = (out.len() / channels.max(1)) as u32;
                 let sr = sample_rate.max(1);
-                let budget_us = (frames as u64 * 1_000_000) / sr as u64;
-                let used_us = t0.elapsed().as_micros() as u64;
-                let permille = ((used_us.saturating_mul(1000)) / budget_us.max(1)).min(9999) as u32;
-                cb_shared
-                    .dsp_load_permille
-                    .store(permille, std::sync::atomic::Ordering::Relaxed);
-                if used_us > budget_us {
-                    cb_shared
-                        .xruns
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let budget_ns = (frames as u64 * 1_000_000_000) / sr as u64;
+                let used_ns = t0.elapsed().as_nanos() as u64;
+                let used_us = used_ns / 1000;
+                let permille = ((used_us.saturating_mul(1000)) / (budget_ns / 1000).max(1)).min(9999) as u32;
+                let o = std::sync::atomic::Ordering::Relaxed;
+                cb_shared.dsp_load_permille.store(permille, o);
+                // Diagnóstico (Fase 0): contadores atómicos, sin locks/alloc.
+                cb_shared.diag_cb_count.fetch_add(1, o);
+                cb_shared.diag_cb_time_sum_ns.fetch_add(used_ns, o);
+                // min/max frames
+                let mut cur_min = cb_shared.diag_cb_frames_min.load(o);
+                while frames < cur_min
+                    && cb_shared
+                        .diag_cb_frames_min
+                        .compare_exchange_weak(cur_min, frames, o, o)
+                        .is_err()
+                {
+                    cur_min = cb_shared.diag_cb_frames_min.load(o);
+                }
+                let mut cur_max = cb_shared.diag_cb_frames_max.load(o);
+                while frames > cur_max
+                    && cb_shared
+                        .diag_cb_frames_max
+                        .compare_exchange_weak(cur_max, frames, o, o)
+                        .is_err()
+                {
+                    cur_max = cb_shared.diag_cb_frames_max.load(o);
+                }
+                // max tiempo
+                let mut cur_t = cb_shared.diag_cb_time_max_ns.load(o);
+                while used_ns > cur_t
+                    && cb_shared
+                        .diag_cb_time_max_ns
+                        .compare_exchange_weak(cur_t, used_ns, o, o)
+                        .is_err()
+                {
+                    cur_t = cb_shared.diag_cb_time_max_ns.load(o);
+                }
+                // jitter entre callbacks: max delta entre inicios consecutivos.
+                // thread-local: sin alloc/lock; el callback corre en un solo hilo.
+                thread_local! { static LAST_START: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) }; }
+                LAST_START.with(|c| {
+                    if let Some(prev) = c.get() {
+                        let jitter = t0.duration_since(prev).as_nanos() as u64;
+                        let mut cur_j = cb_shared.diag_cb_jitter_max_ns.load(o);
+                        while jitter > cur_j
+                            && cb_shared
+                                .diag_cb_jitter_max_ns
+                                .compare_exchange_weak(cur_j, jitter, o, o)
+                                .is_err()
+                        {
+                            cur_j = cb_shared.diag_cb_jitter_max_ns.load(o);
+                        }
+                    }
+                    c.set(Some(t0));
+                });
+                if cb_shared.diag_first_cb_frames.load(o) == 0 {
+                    let _ = cb_shared
+                        .diag_first_cb_frames
+                        .compare_exchange(0, frames, o, o);
+                }
+                if used_ns > budget_ns / 2 {
+                    cb_shared.diag_over_50.fetch_add(1, o);
+                }
+                if used_ns > (budget_ns * 8) / 10 {
+                    cb_shared.diag_over_80.fetch_add(1, o);
+                }
+                if used_ns > budget_ns {
+                    cb_shared.diag_over_100.fetch_add(1, o);
+                    cb_shared.xruns_overrun.fetch_add(1, o);
+                    cb_shared.xruns.fetch_add(1, o);
                 }
             },
             move |_e| {
-                cb_shared2
-                    .xruns
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let o = std::sync::atomic::Ordering::Relaxed;
+                cb_shared2.xruns_backend.fetch_add(1, o);
+                cb_shared2.xruns.fetch_add(1, o);
             },
             None,
         )
         .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
+
+    // Hilo auxiliar de diagnóstico (Fase 0): nunca el callback. Imprime cada 2 s.
+    if std::env::var_os("LANZADERA_AUDIO_DIAG").is_some() {
+        let d = shared.clone();
+        std::thread::Builder::new()
+            .name("audio-diag".into())
+            .spawn(move || {
+                use std::sync::atomic::Ordering::Relaxed;
+                let mut last_count = 0u64;
+                let mut last_sum = 0u64;
+                let mut last_over = 0u64;
+                let mut last_over50 = 0u64;
+                let mut last_over80 = 0u64;
+                let mut last_backend = 0u64;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let count = d.diag_cb_count.load(Relaxed);
+                    let sum = d.diag_cb_time_sum_ns.load(Relaxed);
+                    let over = d.xruns_overrun.load(Relaxed);
+                    let backend = d.xruns_backend.load(Relaxed);
+                    let over50 = d.diag_over_50.load(Relaxed);
+                    let over80 = d.diag_over_80.load(Relaxed);
+                    let dcount = count.saturating_sub(last_count);
+                    let dsum = sum.saturating_sub(last_sum);
+                    let avg_us = if dcount > 0 { (dsum / dcount) / 1000 } else { 0 };
+                    let max_us = d.diag_cb_time_max_ns.load(Relaxed) / 1000;
+                    let jitter_us = d.diag_cb_jitter_max_ns.load(Relaxed) / 1000;
+                    let fmin = d.diag_cb_frames_min.load(Relaxed);
+                    let fmax = d.diag_cb_frames_max.load(Relaxed);
+                    let f1 = d.diag_first_cb_frames.load(Relaxed);
+                    let sr = d.diag_sample_rate.load(Relaxed).max(1);
+                    let budget_us = if fmax > 0 { (fmax as u64 * 1_000_000) / sr as u64 } else { 0 };
+                    let over_d = over.saturating_sub(last_over);
+                    let over50_d = over50.saturating_sub(last_over50);
+                    let over80_d = over80.saturating_sub(last_over80);
+                    let backend_d = backend.saturating_sub(last_backend);
+                    println!(
+                        "[diag] cb={dcount} frames={fmin}..{fmax} (1º={f1}) avg={avg_us}us max={max_us}us budget~{budget_us}us jitter_max={jitter_us}us >50%={over50_d} >80%={over80_d} >100%={over_d} xrun_backend={backend_d}",
+                    );
+                    last_count = count;
+                    last_sum = sum;
+                    last_over = over;
+                    last_over50 = over50;
+                    last_over80 = over80;
+                    last_backend = backend;
+                }
+            })
+            .ok();
+    }
 
     Ok(AudioHandle {
         stream: Some(stream),

@@ -371,3 +371,173 @@ pub fn export_master_range(
 ) -> Result<(), String> {
     render_arranger_wav_range(shared, out_path, start_frame, frames, None)
 }
+
+// -----------------------------------------------------------------------------
+// Fase 0: benchmark offline de diagnóstico (no RT, sin cpal). No cambia render.
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct AudioDiagBenchCase {
+    pub name: &'static str,
+    pub block: usize,
+    pub avg_us: f64,
+    pub p99_us: f64,
+    pub max_us: f64,
+    pub budget_us: f64,
+    pub pct_avg: f64,
+    pub pct_p99: f64,
+    pub pct_max: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AudioDiagBenchReport {
+    pub sample_rate: u32,
+    pub blocks_measured: usize,
+    pub cases: Vec<AudioDiagBenchCase>,
+}
+
+fn percentile_us(mut v: Vec<u64>, p: f64) -> f64 {
+    if v.is_empty() { return 0.0; }
+    v.sort_unstable();
+    let idx = ((v.len() as f64 - 1.0) * p).round() as usize;
+    v[idx.min(v.len()-1)] as f64
+}
+
+fn make_silence_sample(sr: u32, frames: usize) -> std::sync::Arc<crate::shared::SampleData> {
+    std::sync::Arc::new(crate::shared::SampleData { sample_rate: sr, channels: 1, data: vec![0.0; frames], peaks: vec![0.0; 1] })
+}
+
+fn setup_groove_samples(shared: &SessionShared, sr: u32) {
+    // 25 "celdas" con una muestra silenciosa (ejercita camino de sample-voice/render, sin assets externos).
+    let smp = make_silence_sample(sr, (sr as usize) / 10);
+    for t in 0..lanzadera_core::MAX_TRACKS.min(25) {
+        shared.samples.store(t, 0, smp.clone());
+        shared.edit(|st| {
+            if let Some(tr) = st.tracks.get_mut(t) {
+                tr.kind = TrackKind::Instrument;
+                let mut c = lanzadera_core::Clip::default();
+                c.name = "smp".into();
+                c.loop_bars = 1;
+                tr.clips[0] = Some(c);
+            }
+        });
+    }
+    // arrancar transporte
+    let _ = shared.ctrl_rx.push(lanzadera_core::control::ControlCmd::Play.encode());
+}
+
+fn setup_groove_synth(shared: &SessionShared) {
+    // Sin carpeta/muestras: el motor de Caja usa el sintetizador interno (drum_synth) cuando no hay sample.
+    shared.edit(|st| {
+        // (benchmark) no tocamos transporte; medimos render block
+        for t in 0..lanzadera_core::MAX_TRACKS.min(8) {
+            if let Some(tr) = st.tracks.get_mut(t) {
+                tr.kind = TrackKind::Instrument;
+            }
+        }
+    });
+    // Disparar pads vía cola de triggers (camino real). 25 celdas.
+    for i in 0..25u8 {
+        let m: u32 = 0x90 | ((36u32 + i as u32) << 8) | (100u32 << 16);
+        let _ = shared.trig_rx.push(m);
+    }
+}
+
+fn setup_delay_reverb(shared: &SessionShared) {
+    shared.edit(|st| {
+        // (benchmark) no tocamos transporte; medimos render block
+        for tr in st.tracks.iter_mut().take(4) {
+            tr.delay_on = true; tr.delay_mix = 0.35; tr.delay_time_ms = 320.0; tr.delay_feedback = 0.4;
+            tr.reverb_on = true; tr.reverb_mix = 0.25; tr.reverb_size = 0.7; tr.reverb_damp = 0.3;
+        }
+    });
+}
+
+fn measure_case<F>(name: &'static str, block: usize, sr: u32, warmup: usize, measure: usize, mut render_one: F) -> AudioDiagBenchCase
+where F: FnMut(&mut [f32]),
+{
+    let mut out = vec![0.0f32; block * 2];
+    for _ in 0..warmup { render_one(&mut out); }
+    let mut samples: Vec<u64> = Vec::with_capacity(measure);
+    for _ in 0..measure {
+        let t0 = std::time::Instant::now();
+        render_one(&mut out);
+        samples.push(t0.elapsed().as_nanos() as u64);
+    }
+    let sum: u128 = samples.iter().map(|&v| v as u128).sum();
+    let avg_ns = (sum / samples.len().max(1) as u128) as f64;
+    let p99_ns = percentile_us(samples.clone(), 0.99);
+    let max_ns = *samples.iter().max().unwrap_or(&0) as f64;
+    let budget_us = (block as f64 * 1_000_000.0) / sr as f64;
+    let to_us = |ns: f64| ns / 1000.0;
+    AudioDiagBenchCase { name, block, avg_us: to_us(avg_ns), p99_us: to_us(p99_ns), max_us: to_us(max_ns), budget_us, pct_avg: (to_us(avg_ns) / budget_us) * 100.0, pct_p99: (to_us(p99_ns) / budget_us) * 100.0, pct_max: (to_us(max_ns) / budget_us) * 100.0 }
+}
+
+/// Benchmark offline (Fase 0). Renderiza bloques y reporta us/bloque (medio,p99,max) y % presupuesto.
+/// Separa "coste fijo por callback" (caso vacío) de DSP. Sin cpal, sin RT real.
+pub fn run_audio_diag_bench(sample_rate: u32, blocks: usize) -> AudioDiagBenchReport {
+    let blocks_measured = blocks.max(64);
+    let warmup = 16usize;
+    let sizes = [128usize, 256, 512, 1024];
+    let mut cases = Vec::new();
+    for &block in &sizes {
+        // (a) proyecto vacío
+        {
+            let shared = SessionShared::new();
+            let mut r = crate::audio_io::Renderer::new_for_bench(shared.clone(), sample_rate);
+            cases.push(measure_case("vacio (coste fijo)", block, sample_rate, warmup, blocks_measured, |out| r.render(out, &shared)));
+        }
+        // (b) Groove Machine con samples tocando 25 celdas
+        {
+            let shared = SessionShared::new();
+            setup_groove_samples(&shared, sample_rate);
+            let mut r = crate::audio_io::Renderer::new_for_bench(shared.clone(), sample_rate);
+            cases.push(measure_case("groove samples 25 celdas", block, sample_rate, warmup, blocks_measured, |out| r.render(out, &shared)));
+        }
+        // (c) Groove Machine sin carpeta (sintetizador interno)
+        {
+            let shared = SessionShared::new();
+            setup_groove_synth(&shared);
+            let mut r = crate::audio_io::Renderer::new_for_bench(shared.clone(), sample_rate);
+            cases.push(measure_case("groove synth interno (sin carpeta)", block, sample_rate, warmup, blocks_measured, |out| r.render(out, &shared)));
+        }
+        // (d) pista con Delay y Reverb nativos activados
+        {
+            let shared = SessionShared::new();
+            setup_delay_reverb(&shared);
+            let mut r = crate::audio_io::Renderer::new_for_bench(shared.clone(), sample_rate);
+            cases.push(measure_case("delay+reverb nativos (4 pistas)", block, sample_rate, warmup, blocks_measured, |out| r.render(out, &shared)));
+        }
+    }
+    AudioDiagBenchReport { sample_rate, blocks_measured, cases }
+}
+
+impl AudioDiagBenchReport {
+    pub fn to_text(&self) -> String {
+        use std::fmt::Write;
+        let mut s = String::new();
+        let _ = writeln!(s, "Audio diag bench (offline) sr={} bloques_medidos={}", self.sample_rate, self.blocks_measured);
+        let _ = writeln!(s, "{:<38} {:>6} {:>9} {:>9} {:>9} {:>9} {:>8} {:>8} {:>8}", "caso", "blk", "avg_us", "p99_us", "max_us", "bud_us", "avg%", "p99%", "max%");
+        for c in &self.cases {
+            let _ = writeln!(s, "{:<38} {:>6} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>7.2}% {:>7.2}% {:>7.2}%", c.name, c.block, c.avg_us, c.p99_us, c.max_us, c.budget_us, c.pct_avg, c.pct_p99, c.pct_max);
+        }
+        let base: Vec<_> = self.cases.iter().filter(|c| c.name.starts_with("vacio")).collect();
+        if let (Some(b128), Some(b1024)) = (base.iter().find(|c| c.block==128), base.iter().find(|c| c.block==1024)) {
+            let _ = writeln!(s, "-- coste fijo por callback (vacio): 128={:.1}us 1024={:.1}us (delta={:.1}us) => overhead ~fijo, no escala lineal con bloque", b128.avg_us, b1024.avg_us, b1024.avg_us-b128.avg_us);
+        }
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore] // Fase 0: ejecutar manualmente en --release para números reales
+    fn audio_diag_bench_phase0() {
+        let rep = run_audio_diag_bench(48000, 256);
+        println!("{}", rep.to_text());
+        assert!(!rep.cases.is_empty());
+    }
+}
+

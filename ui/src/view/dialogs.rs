@@ -294,9 +294,55 @@ impl SessionView {
         }
 
         ui.add_space(8.0);
+        ui.label(egui::RichText::new("Entrada de audio").strong());
+        let mut input_on = cfg.audio_input_enabled;
+        if ui.checkbox(&mut input_on, "Entrada de audio activa").changed() {
+            lanzadera_core::config::update(|c| c.audio_input_enabled = input_on);
+        }
+        ui.label(egui::RichText::new("Desactivada: no se abre el stream de captura (menos carga/nodo de grafo). Sin entrada no se puede grabar audio ni monitorear. La variable LANZADERA_NO_AUDIO_IN=1 la desactiva igualmente. Aplicar reiniciando audio.").size(10.0).color(theme().text_dim));
+
+        ui.add_space(8.0);
         if ui.button("Aplicar y reiniciar audio").clicked() {
             shared.audio_restart.store(true, std::sync::atomic::Ordering::Relaxed);
             self.msg = "Reiniciando audio...".into();
+        }
+
+        ui.add_space(12.0);
+        ui.separator();
+        ui.label(egui::RichText::new("Diagnóstico de audio (solo lectura)").strong());
+        ui.label(egui::RichText::new("Mide el callback real. Activa el log periódico lanzando con LANZADERA_AUDIO_DIAG=1.").size(10.0).color(theme().text_dim));
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let host = shared.diag_host.lock().map(|s| s.clone()).unwrap_or_default();
+            let dev = shared.diag_device.lock().map(|s| s.clone()).unwrap_or_default();
+            let sr = shared.diag_sample_rate.load(Relaxed);
+            let f1 = shared.diag_first_cb_frames.load(Relaxed);
+            let fmin = shared.diag_cb_frames_min.load(Relaxed);
+            let fmax = shared.diag_cb_frames_max.load(Relaxed);
+            let cb = shared.diag_cb_count.load(Relaxed);
+            let sum = shared.diag_cb_time_sum_ns.load(Relaxed);
+            let max_us = shared.diag_cb_time_max_ns.load(Relaxed) / 1000;
+            let jitter_us = shared.diag_cb_jitter_max_ns.load(Relaxed) / 1000;
+            let avg_us = if cb > 0 { (sum / cb) / 1000 } else { 0 };
+            let over50 = shared.diag_over_50.load(Relaxed);
+            let over80 = shared.diag_over_80.load(Relaxed);
+            let over100 = shared.xruns_overrun.load(Relaxed);
+            let backend = shared.xruns_backend.load(Relaxed);
+            let in_on = shared.diag_input_active.load(Relaxed);
+            let budget_us = if fmax > 0 && sr > 0 { (fmax as u64 * 1_000_000) / sr as u64 } else { 0 };
+            let mono = egui::TextStyle::Monospace;
+            ui.label(egui::RichText::new(format!("Host: {}", if host.is_empty() { "(sin iniciar)" } else { &host })).text_style(mono.clone()).size(10.5));
+            ui.label(egui::RichText::new(format!("Dispositivo: {}", if dev.is_empty() { "(desconocido)" } else { &dev })).text_style(mono.clone()).size(10.5));
+            ui.label(egui::RichText::new(format!("Tasa real: {} Hz · 1er callback: {} frames · rango: {}..{}", sr, f1, if fmin==u32::MAX{0}else{fmin}, fmax)).text_style(mono.clone()).size(10.5));
+            ui.label(egui::RichText::new(format!("Entrada activa: {}  (LANZADERA_NO_AUDIO_IN=1 la desactiva)", if in_on { "sí" } else { "no" })).text_style(mono.clone()).size(10.5));
+            ui.label(egui::RichText::new(format!("Callback: media={} us  máx={} us  presupuesto~{} us  jitter_máx={} us", avg_us, max_us, budget_us, jitter_us)).text_style(mono.clone()).size(10.5));
+            ui.label(egui::RichText::new(format!("Callbacks: {}  |  >50%: {}  >80%: {}  >100% (overrun): {}  xrun backend: {}", cb, over50, over80, over100, backend)).text_style(mono.clone()).size(10.5));
+            let note = if host.starts_with("JACK") {
+                "Host JACK: el buffer lo fija el servidor (quantum de PipeWire), no el selector de arriba. Cámbialo con pw-metadata -n settings 0 clock.force-quantum <N> o lanzando con PIPEWIRE_LATENCY=\"<N>/48000\" pw-jack ..."
+            } else {
+                "Host ALSA: el selector de buffer sí aplica. Si hay cortes, súbelo."
+            };
+            ui.label(egui::RichText::new(note).size(10.0).color(theme().text_dim));
         }
 
         ui.add_space(12.0);

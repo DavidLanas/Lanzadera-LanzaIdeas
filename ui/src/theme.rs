@@ -87,6 +87,18 @@ impl Density {
             Density::Comfortable => egui::vec2(8.0, 4.0),
         }
     }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Comfortable => "comfortable",
+        }
+    }
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "compact" => Self::Compact,
+            _ => Self::Comfortable,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -152,15 +164,16 @@ pub struct Theme {
 
 impl Theme {
     pub const fn dark() -> Self {
-        let surface_0 = Color32::from_rgb(20, 21, 25);
-        let surface_1 = Color32::from_rgb(29, 30, 35);
-        let surface_2 = Color32::from_rgb(39, 41, 48);
-        let surface_3 = Color32::from_rgb(52, 56, 66);
-        let border = Color32::from_rgb(56, 59, 68);
-        let border_strong = Color32::from_rgb(84, 88, 100);
+        // Gris algo más oscuro para fondo general, tipo Preferencias/Lynx.
+        let surface_0 = Color32::from_rgb(34, 36, 42);
+        let surface_1 = Color32::from_rgb(38, 40, 46);
+        let surface_2 = Color32::from_rgb(52, 55, 62);
+        let surface_3 = Color32::from_rgb(62, 66, 76);
+        let border = Color32::from_rgb(66, 70, 80);
+        let border_strong = Color32::from_rgb(96, 100, 112);
         let text_primary = Color32::from_rgb(236, 237, 240);
-        let text_secondary = Color32::from_rgb(141, 144, 152);
-        let text_disabled = Color32::from_rgb(96, 99, 108);
+        let text_secondary = Color32::from_rgb(156, 160, 170);
+        let text_disabled = Color32::from_rgb(108, 112, 122);
         let accent = Color32::from_rgb(63, 212, 90);
         let accent_hover = Color32::from_rgb(88, 224, 112);
         let accent_active = Color32::from_rgb(35, 168, 58);
@@ -199,14 +212,14 @@ impl Theme {
             clip_triggered: state_trigger,
             clip_stopping: state_stop,
             clip_rec: state_rec,
-            strip_bg: Color32::from_rgb(31, 33, 39),
+            strip_bg: Color32::from_rgb(46, 48, 56),
             strip_border: border,
-            fader_track: Color32::from_rgb(16, 17, 21),
+            fader_track: Color32::from_rgb(24, 26, 32),
             fader_thumb: Color32::from_rgb(224, 226, 232),
             meter_low: state_play,
             meter_mid: Color32::from_rgb(230, 200, 60),
             meter_high: Color32::from_rgb(235, 80, 70),
-            knob_bg: Color32::from_rgb(46, 49, 58),
+            knob_bg: Color32::from_rgb(54, 58, 68),
             knob_arc: accent,
             piano_white: Color32::from_rgb(236, 237, 240),
             piano_black: Color32::from_rgb(28, 30, 36),
@@ -219,6 +232,7 @@ impl Theme {
             bg: surface_0,
             panel: surface_1,
             panel_raised: surface_2,
+            // Panel superior conserva su gris oscuro.
             transport_bg: Color32::from_rgb(23, 24, 29),
         }
     }
@@ -321,6 +335,20 @@ pub const T: Theme = Theme::dark();
 pub const T_LIGHT: Theme = Theme::light();
 pub const T_HIGH_CONTRAST: Theme = Theme::high_contrast();
 
+static ACTIVE_THEME: std::sync::RwLock<&'static Theme> = std::sync::RwLock::new(&T);
+
+/// Tema activo actual (lo usan todos los widgets pintados a mano).
+pub fn theme() -> &'static Theme {
+    ACTIVE_THEME.read().map(|g| *g).unwrap_or(&T)
+}
+
+pub fn set_active(mode: ExtendedThemeMode) {
+    let theme = theme_for_extended(mode);
+    if let Ok(mut w) = ACTIVE_THEME.write() {
+        *w = theme;
+    }
+}
+
 pub fn theme_for_mode(mode: ThemeMode) -> &'static Theme {
     match mode {
         ThemeMode::Dark => &T,
@@ -355,6 +383,33 @@ pub enum ExtendedThemeMode {
     LynxMidnight,
 }
 
+impl ExtendedThemeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::HighContrast => "high_contrast",
+            Self::LynxDark => "lynx_dark",
+            Self::LynxLight => "lynx_light",
+            Self::LynxOcean => "lynx_ocean",
+            Self::LynxPurple => "lynx_purple",
+            Self::LynxMidnight => "lynx_midnight",
+        }
+    }
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "light" => Self::Light,
+            "high_contrast" => Self::HighContrast,
+            "lynx_dark" => Self::LynxDark,
+            "lynx_light" => Self::LynxLight,
+            "lynx_ocean" => Self::LynxOcean,
+            "lynx_purple" => Self::LynxPurple,
+            "lynx_midnight" => Self::LynxMidnight,
+            _ => Self::Dark,
+        }
+    }
+}
+
 /// Función auxiliar: obtiene un &'static Theme según ExtendedThemeMode.
 pub fn theme_for_extended(mode: ExtendedThemeMode) -> &'static Theme {
     match mode {
@@ -373,12 +428,13 @@ pub fn theme_for_extended(mode: ExtendedThemeMode) -> &'static Theme {
 // Cada una es un Theme const compilado con la paleta inspirada en Lynx Share.
 
 pub const LNX_DARK: Theme = Theme {
-    surface_0: Color32::from_rgb(14, 15, 18),
-    surface_1: Color32::from_rgb(21, 22, 26),
-    surface_2: Color32::from_rgb(27, 29, 34),
-    surface_3: Color32::from_rgb(35, 38, 44),
-    border: Color32::from_rgb(42, 45, 52),
-    border_strong: Color32::from_rgb(59, 63, 72),
+    // Fondo general más claro (estilo ventana de preferencias Lynx Share); barra superior queda oscura.
+    surface_0: Color32::from_rgb(38, 40, 46),
+    surface_1: Color32::from_rgb(42, 44, 50),
+    surface_2: Color32::from_rgb(52, 55, 62),
+    surface_3: Color32::from_rgb(62, 66, 76),
+    border: Color32::from_rgb(66, 70, 80),
+    border_strong: Color32::from_rgb(96, 100, 112),
     text_primary: Color32::from_rgb(236, 237, 242),
     text_secondary: Color32::from_rgb(161, 166, 176),
     text_disabled: Color32::from_rgb(118, 123, 133),
@@ -393,19 +449,19 @@ pub const LNX_DARK: Theme = Theme {
     state_stop: Color32::from_rgb(230, 140, 50),
     state_rec: Color32::from_rgb(220, 53, 53),
     selection: Color32::from_rgb(229, 56, 59),
-    clip_empty: Color32::from_rgb(27, 29, 34),
+    clip_empty: Color32::from_rgb(52, 55, 62),
     clip_playing: Color32::from_rgb(61, 220, 132),
     clip_triggered: Color32::from_rgb(240, 190, 53),
     clip_stopping: Color32::from_rgb(230, 140, 50),
     clip_rec: Color32::from_rgb(220, 53, 53),
-    strip_bg: Color32::from_rgb(30, 32, 38),
-    strip_border: Color32::from_rgb(42, 45, 52),
-    fader_track: Color32::from_rgb(26, 27, 30),
+    strip_bg: Color32::from_rgb(46, 48, 56),
+    strip_border: Color32::from_rgb(66, 70, 80),
+    fader_track: Color32::from_rgb(24, 26, 32),
     fader_thumb: Color32::from_rgb(224, 226, 232),
     meter_low: Color32::from_rgb(61, 220, 132),
     meter_mid: Color32::from_rgb(245, 197, 66),
     meter_high: Color32::from_rgb(245, 59, 63),
-    knob_bg: Color32::from_rgb(46, 49, 58),
+    knob_bg: Color32::from_rgb(54, 58, 68),
     knob_arc: Color32::from_rgb(197, 201, 209),
     piano_white: Color32::from_rgb(236, 237, 240),
     piano_black: Color32::from_rgb(22, 24, 30),
@@ -415,9 +471,9 @@ pub const LNX_DARK: Theme = Theme {
     text_bright: Color32::from_rgb(236, 237, 242),
     accent_gold: Color32::from_rgb(200, 165, 80),
     accent_green: Color32::from_rgb(229, 56, 59),
-    bg: Color32::from_rgb(14, 15, 18),
-    panel: Color32::from_rgb(21, 22, 26),
-    panel_raised: Color32::from_rgb(27, 29, 34),
+    bg: Color32::from_rgb(38, 40, 46),
+    panel: Color32::from_rgb(42, 44, 50),
+    panel_raised: Color32::from_rgb(52, 55, 62),
     transport_bg: Color32::from_rgb(23, 24, 29),
 };
 
@@ -918,7 +974,11 @@ pub fn mono_font(size: f32) -> egui::FontId {
 }
 
 pub fn apply(ctx: &egui::Context) {
-    apply_mode(ctx, ExtendedThemeMode::Dark);
+    let cfg = lanzadera_core::config::get();
+    let mode = ExtendedThemeMode::from_str(&cfg.theme_mode);
+    let density = Density::from_str(&cfg.density);
+    apply_mode(ctx, mode);
+    apply_density(ctx, density);
 }
 
 pub fn apply_density(ctx: &egui::Context, density: Density) {
@@ -931,6 +991,7 @@ pub fn apply_density(ctx: &egui::Context, density: Density) {
 
 pub fn apply_mode(ctx: &egui::Context, mode: ExtendedThemeMode) {
     install_fonts(ctx);
+    set_active(mode);
     let t = theme_for_extended(mode);
     let visuals = match mode {
         ExtendedThemeMode::Light | ExtendedThemeMode::LynxLight => egui::Visuals::light(),
@@ -958,7 +1019,7 @@ pub fn apply_mode(ctx: &egui::Context, mode: ExtendedThemeMode) {
     v.selection.bg_fill =
         Color32::from_rgba_unmultiplied(t.selection.r(), t.selection.g(), t.selection.b(), 45);
     v.selection.stroke.color = t.accent;
-    v.hyperlink_color = T.accent;
+    v.hyperlink_color = t.accent;
     v.warn_fg_color = Color32::from_rgb(240, 190, 55);
     v.error_fg_color = Color32::from_rgb(235, 80, 70);
     ctx.set_visuals(v);

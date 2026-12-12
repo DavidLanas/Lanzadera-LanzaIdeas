@@ -259,8 +259,34 @@ pub struct SessionShared {
     pub master_rec_frames: AtomicU64,
     /// Carga DSP RT (0..1000 = 0.0..100.0%).
     pub dsp_load_permille: AtomicU32,
-    /// Contador de xruns/underruns detectados.
+    /// Contador de xruns/underruns detectados (suma: overrun + backend).
     pub xruns: AtomicU64,
+    /// Callbacks cuyo tiempo superó su propio presupuesto (callback tardío).
+    pub xruns_overrun: AtomicU64,
+    /// Errores/xruns reportados por el backend (p. ej. JACK xrun callback).
+    pub xruns_backend: AtomicU64,
+    // --- Diagnóstico de audio (Fase 0, solo lectura; escritos con Relaxed) ---
+    pub diag_cb_count: AtomicU64,
+    pub diag_cb_frames_min: AtomicU32,
+    pub diag_cb_frames_max: AtomicU32,
+    pub diag_cb_time_sum_ns: AtomicU64,
+    pub diag_cb_time_max_ns: AtomicU64,
+    pub diag_cb_jitter_max_ns: AtomicU64,
+    /// Inicio del último callback (ns desde DIAG_BASE). Solo diagnóstico.
+    pub diag_last_cb_start_ns: AtomicU64,
+    pub diag_over_50: AtomicU64,
+    pub diag_over_80: AtomicU64,
+    pub diag_over_100: AtomicU64,
+    /// Frames del primer callback (= quantum real observado).
+    pub diag_first_cb_frames: AtomicU32,
+    /// Tasa real del stream activo.
+    pub diag_sample_rate: AtomicU32,
+    /// 1 si la entrada de audio está activa.
+    pub diag_input_active: AtomicBool,
+    /// Host real (p. ej. "JACK", "ALSA/default"). Solo lo escribe el hilo de arranque.
+    pub diag_host: Mutex<String>,
+    /// Nombre del dispositivo real. Solo lo escribe el hilo de arranque.
+    pub diag_device: Mutex<String>,
     /// Latencia reportada por pista (samples), para PDC/diagnóstico.
     pub track_latency_samples: [AtomicU32; MAX_TRACKS],
     /// Compensación global aplicada (samples, max de latencias reportadas).
@@ -429,6 +455,23 @@ impl SessionShared {
             master_rec_frames: AtomicU64::new(0),
             dsp_load_permille: AtomicU32::new(0),
             xruns: AtomicU64::new(0),
+            xruns_overrun: AtomicU64::new(0),
+            xruns_backend: AtomicU64::new(0),
+            diag_cb_count: AtomicU64::new(0),
+            diag_cb_frames_min: AtomicU32::new(u32::MAX),
+            diag_cb_frames_max: AtomicU32::new(0),
+            diag_cb_time_sum_ns: AtomicU64::new(0),
+            diag_cb_time_max_ns: AtomicU64::new(0),
+            diag_cb_jitter_max_ns: AtomicU64::new(0),
+            diag_last_cb_start_ns: AtomicU64::new(0),
+            diag_over_50: AtomicU64::new(0),
+            diag_over_80: AtomicU64::new(0),
+            diag_over_100: AtomicU64::new(0),
+            diag_first_cb_frames: AtomicU32::new(0),
+            diag_sample_rate: AtomicU32::new(0),
+            diag_input_active: AtomicBool::new(false),
+            diag_host: Mutex::new(String::new()),
+            diag_device: Mutex::new(String::new()),
             track_latency_samples: std::array::from_fn(|_| AtomicU32::new(0)),
             pdc_samples: AtomicU32::new(0),
             pdc_applied_samples: AtomicU32::new(0),

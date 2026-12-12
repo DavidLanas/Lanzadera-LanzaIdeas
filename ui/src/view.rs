@@ -3645,6 +3645,9 @@ impl SessionView {
                         });
                         self.inspector_focus = InspectorFocus::Track;
                         self.inspector_bus = None;
+                    } else {
+                        self.inspector_focus = InspectorFocus::None;
+                        self.inspector_bus = Some(BusFocus::Master);
                     }
                 }
 

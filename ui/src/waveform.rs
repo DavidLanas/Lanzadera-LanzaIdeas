@@ -6,7 +6,7 @@
 //! columna de pixeles + playhead) es el habitual en cualquier DAW; no se
 //! incorpora codigo de terceros. Los picos ya los calcula el loader
 //! (SampleData::peaks), asi que dibujar no decodifica audio ni asigna memoria.
-use crate::theme::T;
+use crate::theme::theme;
 use egui::{pos2, vec2, Color32, Rect, Rounding, Sense, Stroke};
 
 /// Colores del dibujo. `wave` se puede tenir con el color del clip.
@@ -22,7 +22,7 @@ impl Default for WaveStyle {
         WaveStyle {
             bg: Color32::from_gray(18),
             wave: Color32::from_rgb(140, 195, 240),
-            center: T.text_dim,
+            center: theme().text_dim,
             head: Color32::WHITE,
         }
     }

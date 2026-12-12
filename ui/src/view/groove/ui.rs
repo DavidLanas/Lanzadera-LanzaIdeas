@@ -11,9 +11,9 @@ impl SessionView {
         let mut vol = shared.state.lock().unwrap().groove_master;
         let level = shared.rt.groove_peak();
         let resp = egui::Frame::none()
-            .fill(theme().strip_bg)
+            .fill(Color32::from_rgb(18, 18, 20))
             .rounding(Rounding::same(6.0))
-            .stroke(egui::Stroke::new(1.0, theme().accent_gold.gamma_multiply(0.85)))
+            .stroke(egui::Stroke::new(1.0, theme().clip_rec.gamma_multiply(0.9)))
             .inner_margin(6.0)
             .show(ui, |ui| {
                 ui.vertical(|ui| {
@@ -25,7 +25,7 @@ impl SessionView {
                     ui.label(
                         egui::RichText::new("GROOVE")
                             .size(11.0)
-                            .color(theme().accent_gold)
+                            .color(theme().clip_rec)
                             .strong(),
                     )
                     .on_hover_text("Master del Groove Machine (slider del MK3)");
@@ -74,127 +74,134 @@ impl SessionView {
             self.groove_header_bar(ui, shared);
             ui.add_space(4.0);
             ui.separator();
-            self.groove_source_strip(ui, shared);
-            ui.add_space(4.0);
-            ui.separator();
-
             let avail = ui.available_height().max(200.0);
             let gap = 8.0;
-            // SOURCE más compacto para dar altura a PADS y evitar scroll. El rack
-            // admite dos líneas de cabecera cuando la ventana es estrecha.
             let rack_h = 100.0_f32.min((avail * 0.14).max(88.0));
-            let top_h = (avail - rack_h - 8.0).max(360.0);
+            let main_h = (avail - rack_h - 8.0).max(320.0);
 
-            // Fila superior: pads + editor de muestra. El panel lateral derecho se
-            // eliminó: SAMPLES/PARAMS controlan la vista del Inspector global.
+            // Layout principal: izquierda = SOURCE + pads/editor; derecha = Browser (alto).
             ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), top_h),
+                vec2(ui.available_width(), main_h),
                 egui::Layout::left_to_right(egui::Align::TOP),
                 |ui| {
                     let total_w = ui.available_width().max(1.0);
-                    // Aire a la derecha: el editor de muestra no debe tocar el borde de la
-                    // ventana. Si lo tocaba, su ancho mínimo empujaba la ventana hacia
-                    // fuera (sobre todo cerca del borde derecho de la pantalla) e impedía
-                    // reducirla.
                     let spacing = ui.spacing().item_spacing.x;
-                    let (pads_w, sample_w) = groove_main_columns(total_w, gap, spacing);
-                    // Centra el bloque cuando sobra ancho (pantallas grandes) en vez de
-                    // dejar todo el hueco a la derecha.
-                    let block_w = pads_w + sample_w + gap + spacing;
-                    let lead = ((total_w - block_w - 14.0) * 0.5).max(0.0);
-                    if lead > 1.0 {
-                        ui.add_space(lead);
-                    }
+                    // Browser a la derecha, sin forzar ancho mínimo que redimensione la ventana.
+                    let browser_w = ((total_w * 0.34).clamp(260.0, 460.0)).min((total_w - 420.0).max(220.0));
+                    let left_w = (total_w - browser_w - gap - spacing - 4.0).max(360.0);
 
+                    // ── Columna izquierda: SOURCE arriba + pads abajo ──
                     ui.allocate_ui_with_layout(
-                        vec2(pads_w, top_h),
+                        vec2(left_w, main_h),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
-                            ui.set_max_width(pads_w);
-                            egui::ScrollArea::vertical()
-                                .id_source("gm_main_pads_scroll")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    self.groove_pad_grid_unified(ui, shared);
-                                });
+                            ui.set_max_width(left_w);
+                            let source_h = 170.0_f32.min((main_h * 0.32).max(132.0));
+                            ui.allocate_ui_with_layout(
+                                vec2(left_w, source_h),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    ui.set_max_width(left_w);
+                                    ui.horizontal_wrapped(|ui| {
+                                        let samples_on = self.groove_detail_tab == GrooveDetailTab::Chord;
+                                        let params_on = self.groove_detail_tab == GrooveDetailTab::Params;
+                                        if ui.selectable_label(samples_on, "SAMPLES").clicked() {
+                                            self.groove_detail_tab = GrooveDetailTab::Chord;
+                                            self.inspector_focus = InspectorFocus::GroovePad;
+                                            self.inspector_bus = None;
+                                        }
+                                        if ui.selectable_label(params_on, "PARAMS").clicked() {
+                                            self.groove_detail_tab = GrooveDetailTab::Params;
+                                            self.inspector_focus = InspectorFocus::GrooveMixer;
+                                            self.inspector_bus = None;
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .button("📂 Cambiar samples")
+                                            .on_hover_text("Abrir el navegador en la pestaña Groove para elegir otra carpeta de muestras")
+                                            .clicked()
+                                        {
+                                            let root = lanzadera_engine::caja_drums::library_state::shared()
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .root
+                                                .clone();
+                                            if !root.is_empty() {
+                                                self.browser_path = std::path::PathBuf::from(root);
+                                            }
+                                            self.browser_tab = BrowserTab::Groove;
+                                            self.windows.browser_visible = true;
+                                        }
+                                        if ui
+                                            .button("✎ Abrir editor de muestras")
+                                            .on_hover_text("Abrir el editor de muestras (como en Clip/Arrange) para el sample del pad seleccionado")
+                                            .clicked()
+                                        {
+                                            let pad = self.groove_sel_pad.min(24);
+                                            let lib = lanzadera_engine::caja_drums::library_state::shared();
+                                            let g = lib.lock().unwrap_or_else(|e| e.into_inner());
+                                            let root = g.root.clone();
+                                            let rel = g.pins.get(pad).and_then(|p| p.as_ref().map(|(_, r)| r.clone()))
+                                                .or_else(|| g.lib.cells.get(pad).and_then(|c| c.first().cloned()));
+                                            drop(g);
+                                            if let Some(rel) = rel {
+                                                let pth = std::path::Path::new(&rel);
+                                                let full = if pth.is_absolute() { pth.to_path_buf() } else { std::path::PathBuf::from(&root).join(&rel) };
+                                                self.sample_editor.open_for_path(&full.to_string_lossy());
+                                            } else {
+                                                self.msg = "El pad seleccionado no tiene muestra cargada.".into();
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    self.groove_source_strip(ui, shared);
+                                },
+                            );
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+
+                            let pads_h = (main_h - source_h - 14.0).max(180.0);
+                            ui.allocate_ui_with_layout(
+                                vec2(left_w, pads_h),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    ui.set_max_width(left_w);
+                                    egui::ScrollArea::vertical()
+                                        .id_source("gm_main_pads_scroll")
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            self.groove_pad_grid_unified(ui, shared);
+                                        });
+                                },
+                            );
                         },
                     );
 
                     ui.add_space(gap);
-
+                    // ── Columna derecha: Browser grande (ocupa filas superior + actual) ──
                     ui.allocate_ui_with_layout(
-                        vec2(sample_w, top_h),
+                        vec2(browser_w, main_h),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
-                            ui.set_max_width(sample_w);
-                            // Wrap: en una columna estrecha esta fila no debe imponer un ancho
-                            // mínimo mayor que el de la columna (agrandaría la ventana).
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(egui::RichText::new("VISTA").size(9.0).color(theme().text_dim));
-                                if ui.selectable_label(self.groove_bank == 0, "A").clicked() {
-                                    self.groove_bank = 0;
-                                }
-                                if ui.selectable_label(self.groove_bank == 1, "B").clicked() {
-                                    self.groove_bank = 1;
-                                }
-                                ui.separator();
-                                if ui
-                                    .selectable_label(
-                                        self.groove_tab == GrooveScreenTab::Main,
-                                        "Rack",
-                                    )
-                                    .clicked()
-                                {
-                                    self.groove_tab = GrooveScreenTab::Main;
-                                    self.groove_main_focus = GrooveMainFocus::Rack;
-                                }
-                                if ui.button("Step").clicked() {
-                                    self.groove_tab = GrooveScreenTab::Step;
-                                    self.groove_main_focus = GrooveMainFocus::Rack;
-                                }
-                                ui.separator();
-                                let samples_on = self.groove_detail_tab == GrooveDetailTab::Chord;
-                                let params_on = self.groove_detail_tab == GrooveDetailTab::Params;
-                                if ui.selectable_label(samples_on, "SAMPLES").clicked() {
-                                    self.groove_detail_tab = GrooveDetailTab::Chord;
-                                    self.inspector_focus = InspectorFocus::GroovePad;
-                                    self.inspector_bus = None;
-                                }
-                                if ui.selectable_label(params_on, "PARAMS").clicked() {
-                                    self.groove_detail_tab = GrooveDetailTab::Params;
-                                    self.inspector_focus = InspectorFocus::GrooveMixer;
-                                    self.inspector_bus = None;
-                                }
-                                ui.separator();
-                                if ui
-                                    .button("📂 Cambiar samples")
-                                    .on_hover_text("Abrir el navegador en la pestaña Groove para elegir otra carpeta de muestras")
-                                    .clicked()
-                                {
-                                    let root = lanzadera_engine::caja_drums::library_state::shared()
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .root
-                                        .clone();
-                                    if !root.is_empty() {
-                                        self.browser_path = std::path::PathBuf::from(root);
-                                    }
-                                    self.browser_tab = BrowserTab::Groove;
-                                    self.windows.browser_visible = true;
-                                }
-                            });
-                            ui.add_space(4.0);
+                            ui.set_max_width(browser_w);
                             egui::Frame::none()
                                 .fill(theme().surface_1)
-                                .rounding(Rounding::same(6.0))
                                 .stroke(Stroke::new(1.0, theme().border))
-                                .inner_margin(8.0)
+                                .rounding(Rounding::same(6.0))
+                                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
                                 .show(ui, |ui| {
+                                    ui.set_min_height((main_h - 8.0).max(120.0));
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("BROWSER · SAMPLES").size(10.0).strong().color(theme().accent_gold));
+                                    });
+                                    ui.add_space(4.0);
                                     egui::ScrollArea::vertical()
-                                        .id_source("gm_main_sample_scroll")
+                                        .id_source("gm_top_browser_scroll")
                                         .auto_shrink([false, false])
+                                        .max_height((main_h - 44.0).max(120.0))
                                         .show(ui, |ui| {
-                                            self.groove_embedded_sample_editor(ui, shared);
+                                            self.browser_groove_tab(ui, shared);
                                         });
                                 });
                         },

@@ -13,7 +13,7 @@
 //! (MIT/Apache-2.0). En modo flotante (`is_floating = true`), el plugin crea su
 //! propia ventana OS sin necesitar un XID de padre — compatible con X11 y Wayland.
 
-use crate::theme::T;
+use crate::theme::theme;
 use egui::{Color32, FontId, RichText, Slider, Stroke};
 use lanzadera_engine::shared::SessionShared;
 
@@ -119,18 +119,18 @@ fn show_one(
                     RichText::new(&plugin_name)
                         .strong()
                         .size(13.0)
-                        .color(T.accent),
+                        .color(theme().accent),
                 )
                 .on_hover_text(&plugin_path);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if lanzadera_engine::CLAP_ENABLED {
                         let btn = egui::Button::new("🖥 GUI nativa")
                             .fill(Color32::from_rgb(
-                                T.panel.r().saturating_add(20),
-                                T.panel.g().saturating_add(20),
-                                T.panel.b().saturating_add(24),
+                                theme().panel.r().saturating_add(20),
+                                theme().panel.g().saturating_add(20),
+                                theme().panel.b().saturating_add(24),
                             ))
-                            .stroke(Stroke::new(1.0, T.accent.gamma_multiply(0.6)));
+                            .stroke(Stroke::new(1.0, theme().accent.gamma_multiply(0.6)));
                         if ui
                             .add(btn)
                             .on_hover_text(
@@ -150,7 +150,7 @@ fn show_one(
                 ui.label(
                     RichText::new("Sin parámetros expuestos por este plugin.")
                         .size(11.0)
-                        .color(T.text_dim),
+                        .color(theme().text_dim),
                 );
                 return;
             }
@@ -173,7 +173,7 @@ fn show_one(
                     ui.label(
                         RichText::new(format!("{}/{}", visible, params.len()))
                             .size(9.0)
-                            .color(T.text_dim),
+                            .color(theme().text_dim),
                     );
                 });
             });
@@ -194,7 +194,7 @@ fn show_one(
                                     continue;
                                 }
                                 ui.label(
-                                    RichText::new(trunc(name, 18)).size(10.0).color(T.text_dim),
+                                    RichText::new(trunc(name, 18)).size(10.0).color(theme().text_dim),
                                 );
                                 let mut v = *value;
                                 let slider = Slider::new(&mut v, 0.0_f32..=1.0).show_value(false);
@@ -211,7 +211,7 @@ fn show_one(
                                 ui.label(
                                     RichText::new(format!("{:.3}", v))
                                         .size(9.0)
-                                        .color(T.text_dim)
+                                        .color(theme().text_dim)
                                         .font(FontId::monospace(9.0)),
                                 );
                                 if ui.small_button("↺").on_hover_text("Resetear").clicked() {
@@ -234,7 +234,7 @@ fn show_one(
                 let (badge_text, badge_color) = match ext {
                     "clap" => ("CLAP", Color32::from_rgb(80, 160, 230)),
                     "vst3" => ("VST3", Color32::from_rgb(200, 120, 60)),
-                    _ => ("PLUGIN", T.text_dim),
+                    _ => ("PLUGIN", theme().text_dim),
                 };
                 let badge = RichText::new(badge_text)
                     .size(9.0)
@@ -244,7 +244,7 @@ fn show_one(
                 ui.label(
                     RichText::new(format!("{} parámetros", params.len()))
                         .size(9.0)
-                        .color(T.text_dim),
+                        .color(theme().text_dim),
                 );
             });
         });

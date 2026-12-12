@@ -86,6 +86,10 @@ pub struct Config {
     /// Tasa de muestreo preferida (0 = automática).
     #[serde(default)]
     pub audio_sample_rate: u32,
+    /// Entrada de audio activa (abre stream de captura). Desactivar reduce carga/grafo.
+    /// Sin entrada no se puede grabar audio ni monitorear. La env LANZADERA_NO_AUDIO_IN=1 manda.
+    #[serde(default = "yes")]
+    pub audio_input_enabled: bool,
 }
 
 fn default_toolbar_icon_size() -> String {
@@ -128,6 +132,7 @@ impl Default for Config {
             audio_device: String::new(),
             audio_buffer_frames: 1024,
             audio_sample_rate: 0,
+            audio_input_enabled: true,
         }
     }
 }
