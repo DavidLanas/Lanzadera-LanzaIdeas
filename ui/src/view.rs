@@ -1242,7 +1242,7 @@ impl SessionView {
             self.project_tick(ctx, shared);
             self.poll_scan();
             self.poll_folder_dialog();
-            self.prefs_window(ctx);
+            self.prefs_window(ctx, shared);
             self.confirm_window(ctx, shared);
             self.recover_window(ctx, shared);
             self.poll_dialog(shared);
@@ -1443,7 +1443,7 @@ impl SessionView {
         self.project_tick(ctx, shared);
         self.poll_scan();
         self.poll_folder_dialog();
-        self.prefs_window(ctx);
+        self.prefs_window(ctx, shared);
         self.confirm_window(ctx, shared);
         self.recover_window(ctx, shared);
         self.poll_dialog(shared);

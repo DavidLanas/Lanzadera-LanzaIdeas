@@ -1,7 +1,7 @@
 use super::*;
 
 impl SessionView {
-    pub(super) fn prefs_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn prefs_window(&mut self, ctx: &egui::Context, shared: &Arc<lanzadera_engine::shared::SessionShared>) {
         if !self.prefs_open {
             return;
         }
@@ -20,7 +20,7 @@ impl SessionView {
                 match self.prefs_tab {
                     PrefsTab::Plugins => self.prefs_plugins(ui),
                     PrefsTab::Midi => self.prefs_midi(ui, ctx),
-                    PrefsTab::Audio => self.prefs_audio(ui),
+                    PrefsTab::Audio => self.prefs_audio(ui, shared),
                     PrefsTab::Apariencia => self.prefs_look(ui, ctx),
                 }
             });
@@ -232,13 +232,81 @@ impl SessionView {
         }
     }
 
-    pub(super) fn prefs_audio(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn prefs_audio(&mut self, ui: &mut egui::Ui, shared: &Arc<lanzadera_engine::shared::SessionShared>) {
         let cfg = lanzadera_core::config::get();
+        ui.label(egui::RichText::new("Dispositivo de salida").strong());
+        let devices = lanzadera_engine::audio_io::list_output_devices();
+        let mut selected = cfg.audio_device.clone();
+        let selected_label = if selected.is_empty() { "Predeterminado del sistema".to_string() } else { selected.clone() };
+        egui::ComboBox::from_id_source("audio_device")
+            .selected_text(selected_label)
+            .width(320.0)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(selected.is_empty(), "Predeterminado del sistema").clicked() {
+                    selected.clear();
+                }
+                for d in &devices {
+                    if ui.selectable_label(&selected == d, d).clicked() {
+                        selected = d.clone();
+                    }
+                }
+            });
+        if selected != cfg.audio_device {
+            lanzadera_core::config::update(|c| c.audio_device = selected.clone());
+        }
+        ui.label(egui::RichText::new("Cambiar dispositivo requiere reiniciar audio.").size(10.0).color(theme().text_dim));
+
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("Buffer (latencia)").strong());
+        let mut buf = cfg.audio_buffer_frames;
+        let buf_label = if buf == 0 { "Automático (driver)".to_string() } else { format!("{} frames", buf) };
+        egui::ComboBox::from_id_source("audio_buffer")
+            .selected_text(buf_label)
+            .show_ui(ui, |ui| {
+                for v in [0u32, 64, 128, 256, 512, 1024, 2048, 4096] {
+                    let label = if v == 0 { "Automático (driver)".to_string() } else { format!("{} frames", v) };
+                    if ui.selectable_label(buf == v, label).clicked() {
+                        buf = v;
+                    }
+                }
+            });
+        if buf != cfg.audio_buffer_frames {
+            lanzadera_core::config::update(|c| c.audio_buffer_frames = buf);
+        }
+        ui.label(egui::RichText::new("Si escuchas clics/cortes, sube el buffer (ej. 1024). Valores bajos = menor latencia.").size(10.0).color(theme().text_dim));
+
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("Tasa de muestreo").strong());
+        let mut sr = cfg.audio_sample_rate;
+        let sr_label = if sr == 0 { "Automática".to_string() } else { format!("{} Hz", sr) };
+        egui::ComboBox::from_id_source("audio_sr")
+            .selected_text(sr_label)
+            .show_ui(ui, |ui| {
+                for v in [0u32, 44100, 48000, 88200, 96000] {
+                    let label = if v == 0 { "Automática".to_string() } else { format!("{} Hz", v) };
+                    if ui.selectable_label(sr == v, label).clicked() {
+                        sr = v;
+                    }
+                }
+            });
+        if sr != cfg.audio_sample_rate {
+            lanzadera_core::config::update(|c| c.audio_sample_rate = sr);
+        }
+
+        ui.add_space(8.0);
+        if ui.button("Aplicar y reiniciar audio").clicked() {
+            shared.audio_restart.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.msg = "Reiniciando audio...".into();
+        }
+
+        ui.add_space(12.0);
+        ui.separator();
         ui.label(egui::RichText::new("Latencia de grabación de audio").strong());
         ui.label(egui::RichText::new("Compensa el retraso de ida y vuelta de la interfaz al grabar. Si el loop grabado suena adelantado, baja el valor; si suena atrasado, súbelo. Se aplica a la próxima grabación.")
             .size(10.0).color(theme().text_dim));
-        let mut auto = cfg.rec_latency_ms.is_none();
-        let mut ms = cfg.rec_latency_ms.unwrap_or(5.0);
+        let cfg2 = lanzadera_core::config::get();
+        let mut auto = cfg2.rec_latency_ms.is_none();
+        let mut ms = cfg2.rec_latency_ms.unwrap_or(5.0);
         let a = ui
             .checkbox(&mut auto, "Automática (1 buffer de audio)")
             .changed();

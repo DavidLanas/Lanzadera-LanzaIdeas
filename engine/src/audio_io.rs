@@ -3106,10 +3106,44 @@ pub fn start(shared: Arc<SessionShared>) -> Result<AudioHandle, String> {
     Ok(a)
 }
 
+/// Lista dispositivos de salida disponibles (nombre).
+pub fn list_output_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut out = Vec::new();
+    if let Ok(devs) = host.output_devices() {
+        for d in devs {
+            if let Ok(name) = d.name() {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
 fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioHandle, String> {
-    let device = host
-        .default_output_device()
-        .ok_or("sin dispositivo de salida")?;
+    let cfg_audio = lanzadera_core::config::get();
+    let device = {
+        let want = cfg_audio.audio_device.trim().to_string();
+        let mut chosen = None;
+        if !want.is_empty() {
+            if let Ok(devs) = host.output_devices() {
+                for d in devs {
+                    if let Ok(name) = d.name() {
+                        if name == want {
+                            chosen = Some(d);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        match chosen {
+            Some(d) => d,
+            None => host
+                .default_output_device()
+                .ok_or("sin dispositivo de salida")?,
+        }
+    };
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
     let channels = supported.channels() as usize;
     // Alinear la app a la tasa del grafo PipeWire (48000) para evitar remuestreo
@@ -3117,10 +3151,10 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     // Override manual: LANZADERA_RATE=48000 (o la tasa que quieras forzar).
     let sample_rate = {
         let default_rate = supported.sample_rate().0;
-        match std::env::var("LANZADERA_RATE")
-            .ok()
-            .and_then(|v| v.parse::<u32>().ok())
-        {
+        let cfg_rate = cfg_audio.audio_sample_rate;
+        let env_rate = std::env::var("LANZADERA_RATE").ok().and_then(|v| v.parse::<u32>().ok());
+        let want_rate = env_rate.or(if cfg_rate > 0 { Some(cfg_rate) } else { None });
+        match want_rate {
             Some(r) if (8000..=384000).contains(&r) => r,
             _ => {
                 let has48 = device
@@ -3143,11 +3177,12 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         }
     };
     // El Default de ALSA suele ser grande y añade decenas de ms entre pulsar
-    // una tecla y oírla. LANZADERA_BUFFER=256 (frames); 0 = Default del driver.
+    // una tecla y oírla. LANZADERA_BUFFER env tiene prioridad; si no, config.
+    let cfg_buf = cfg_audio.audio_buffer_frames;
     let want = std::env::var("LANZADERA_BUFFER")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(256);
+        .unwrap_or(if cfg_buf == 0 { 256 } else { cfg_buf });
     // En JACK/PipeWire el buffer lo fija el servidor (PIPEWIRE_LATENCY).
     // HostId::Jack solo existe con la feature "jack" de cpal.
     #[cfg(feature = "jack")]

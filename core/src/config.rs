@@ -77,6 +77,15 @@ pub struct Config {
     /// Notificaciones emergentes (cambios de modo/parámetros de controladores MIDI).
     #[serde(default = "yes")]
     pub popup_notifications: bool,
+    /// Dispositivo de salida de audio (vacío = por defecto del sistema).
+    #[serde(default)]
+    pub audio_device: String,
+    /// Tamaño de buffer de audio en frames (0 = automático/driver).
+    #[serde(default = "default_audio_buffer")]
+    pub audio_buffer_frames: u32,
+    /// Tasa de muestreo preferida (0 = automática).
+    #[serde(default)]
+    pub audio_sample_rate: u32,
 }
 
 fn default_toolbar_icon_size() -> String {
@@ -88,6 +97,7 @@ fn default_theme_mode() -> String {
 fn default_density() -> String {
     "comfortable".to_string()
 }
+fn default_audio_buffer() -> u32 { 1024 }
 fn default_mixer_layout() -> String {
     String::new() // vacío = derivar de mixer_wide (migración)
 }
@@ -115,6 +125,9 @@ impl Default for Config {
             theme_mode: default_theme_mode(),
             density: default_density(),
             popup_notifications: true,
+            audio_device: String::new(),
+            audio_buffer_frames: 1024,
+            audio_sample_rate: 0,
         }
     }
 }
