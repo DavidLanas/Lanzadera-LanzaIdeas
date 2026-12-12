@@ -766,7 +766,7 @@ impl SessionView {
                     let st = shared.state.lock().unwrap();
                     let tr = st.tracks.get(t);
                     let has_audio_clip = tr
-                        .map(|tr| tr.clips.iter().flatten().any(|c| c.audio_path.is_some()))
+                        .map(|tr| tr.clips.iter().flatten().any(|c| c.audio_path.as_ref().map(|p| !p.trim().is_empty()).unwrap_or(false)))
                         .unwrap_or(false);
                     let has_input = tr
                         .and_then(|tr| tr.input_device.as_ref())
@@ -821,7 +821,7 @@ impl SessionView {
                         .color(theme().text_dim),
                     );
                 }
-                if !audio_locked {
+                {
                     ui.horizontal_wrapped(|ui| {
                         let (has_gui, gui_open) = lanzadera_engine::clap_gui::state(t);
                         let label = if gui_open {
@@ -866,19 +866,6 @@ impl SessionView {
                             )
                             .clicked()
                         {
-                            plugin_clear = Some(t);
-                        }
-                    });
-                } else if cur.is_some() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(
-                                "Instrumento MIDI presente en pista de audio/entrada.",
-                            )
-                            .size(10.0)
-                            .color(theme().clip_rec),
-                        );
-                        if ui.small_button("Quitar instrumento").clicked() {
                             plugin_clear = Some(t);
                         }
                     });
