@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-caja-core = { path = "../../CAJA.GrooveMaschine-/core" }
+caja-core = { path = "../vendor/caja-core" }
 hound = "3.5"
 lanzadera-core   = { path = "../core" }
 lanzadera-engine = { path = "../engine" }  # RtStore + SessionShared para los widgets
