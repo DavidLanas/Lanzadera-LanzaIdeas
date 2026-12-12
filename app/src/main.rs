@@ -541,8 +541,10 @@ impl eframe::App for LanzaderaApp {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let midi = args.iter().any(|a| a == "--midi");
-    let kl_leds_on = args.iter().any(|a| a == "--keylab-leds");
+    // Por defecto intenta conectar controladores MIDI (usa --no-midi para desactivar).
+    let midi = !args.iter().any(|a| a == "--no-midi");
+    // LCD/LEDs del KeyLab activos por defecto (usa --no-keylab-leds para desactivar).
+    let kl_leds_on = !args.iter().any(|a| a == "--no-keylab-leds");
     let project = args.iter().find(|a| !a.starts_with("--")).cloned();
 
     let shared = SessionShared::new();
