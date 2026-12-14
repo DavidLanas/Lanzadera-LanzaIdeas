@@ -170,18 +170,15 @@ impl LanzaderaApp {
         self.view = view;
     }
 
-    fn close_tab(&mut self, idx: usize) {
+    fn close_tab_discard(&mut self, idx: usize) {
         if self.tabs.len() <= 1 || idx >= self.tabs.len() {
             if self.tabs.len() <= 1 { self.view.msg = "No se puede cerrar la única pestaña".into(); }
             return;
         }
         if idx == self.active_tab {
-            if self.view.is_dirty() {
-                self.view.msg = "Guarda o descarta cambios antes de cerrar esta pestaña".into();
-                return;
-            }
             let clip_cb = self.view.clip_clipboard.clone();
             let arr_cb = self.view.arranger_clipboard.clone();
+            let tr_cb = self.view.track_clipboard.clone();
             self.stop_engine();
             self.tabs.remove(idx);
             self.active_tab = idx.saturating_sub(1).min(self.tabs.len().saturating_sub(1));
@@ -189,11 +186,13 @@ impl LanzaderaApp {
             let mut view = std::mem::take(&mut self.tabs[self.active_tab].view);
             view.clip_clipboard = clip_cb;
             view.arranger_clipboard = arr_cb;
+            view.track_clipboard = tr_cb;
             match self.shared.load_state_json(&json) {
                 Ok(()) => {
                     view.window_layout_apply_frames = 3;
                     view.apply_window_layout_from_state(&self.shared);
                     view.apply_groove_samples_root_from_state(&self.shared);
+                    view.reset_dirty_baseline();
                     view.msg = "Proyecto listo (motor desactivado)".into();
                 }
                 Err(e) => view.msg = format!("⚠ No se pudo cargar la pestaña: {}", e),
@@ -202,13 +201,26 @@ impl LanzaderaApp {
             self.shared.audio_restart.store(false, std::sync::atomic::Ordering::Relaxed);
             self.view = view;
         } else {
-            if self.tabs[idx].view.is_dirty() {
-                self.view.msg = "Guarda o descarta cambios antes de cerrar esa pestaña".into();
-                return;
-            }
             self.tabs.remove(idx);
             if self.active_tab > idx { self.active_tab -= 1; }
         }
+    }
+
+    fn close_tab(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 || idx >= self.tabs.len() {
+            if self.tabs.len() <= 1 { self.view.msg = "No se puede cerrar la única pestaña".into(); }
+            return;
+        }
+        let dirty = if idx == self.active_tab { self.view.is_dirty() } else { self.tabs[idx].view.is_dirty() };
+        if dirty {
+            if idx != self.active_tab {
+                self.switch_to_tab(idx);
+                if self.active_tab != idx { return; }
+            }
+            self.view.pending_close_tab = Some(self.active_tab);
+            return;
+        }
+        self.close_tab_discard(idx);
     }
 
     fn handle_tab_action(&mut self) {
@@ -216,6 +228,7 @@ impl LanzaderaApp {
         match action {
             lanzadera_ui::view::TabAction::Select(i) => self.switch_to_tab(i),
             lanzadera_ui::view::TabAction::Close(i) => self.close_tab(i),
+            lanzadera_ui::view::TabAction::CloseDiscard(i) => self.close_tab_discard(i),
             lanzadera_ui::view::TabAction::New => self.new_tab(),
             lanzadera_ui::view::TabAction::Open => {
                 // reutiliza el diálogo de abrir existente

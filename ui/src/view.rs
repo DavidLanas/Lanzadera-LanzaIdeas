@@ -575,6 +575,7 @@ pub struct ProjectTabUi {
 pub enum TabAction {
     Select(usize),
     Close(usize),
+    CloseDiscard(usize),
     New,
     Open,
     OpenPath(String),
@@ -718,6 +719,10 @@ pub struct SessionView {
     pub project_tabs: Vec<ProjectTabUi>,
     pub active_project_tab: usize,
     pub pending_tab_action: Option<TabAction>,
+    /// Cerrar esta pestaña (índice) tras confirmar guardado/descartar.
+    pub pending_close_tab: Option<usize>,
+    /// Cerrar pestaña después de guardar con éxito.
+    pub after_close_tab: Option<usize>,
     /// Diálogo de archivo nativo en curso (corre en un hilo aparte para no congelar la UI).
     pub dialog_rx: Option<std::sync::mpsc::Receiver<(DialogKind, Option<std::path::PathBuf>)>>,
     /// Alternativa por ruta escrita, por si el sistema no tiene diálogos nativos.
@@ -895,6 +900,8 @@ impl Default for SessionView {
             project_tabs: vec![ProjectTabUi { name: "sin_titulo".into(), dirty: false, engine_on: false }],
             active_project_tab: 0,
             pending_tab_action: None,
+            pending_close_tab: None,
+            after_close_tab: None,
             dialog_rx: None,
             path_prompt: None,
             show_shortcuts: false,
@@ -1352,6 +1359,7 @@ impl SessionView {
             self.poll_folder_dialog();
             self.prefs_window(ctx, shared);
             self.confirm_window(ctx, shared);
+            self.close_tab_confirm_window(ctx, shared);
             self.recover_window(ctx, shared);
             self.poll_dialog(shared);
             self.path_prompt_window(ctx, shared);

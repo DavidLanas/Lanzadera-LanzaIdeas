@@ -711,6 +711,42 @@ impl SessionView {
         }
     }
 
+    pub(super) fn close_tab_confirm_window(&mut self, ctx: &egui::Context, shared: &SessionShared) {
+        let Some(tab_idx) = self.pending_close_tab else { return; };
+        let mut choice: Option<u8> = None;
+        egui::Window::new("Cambios sin guardar")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.label(format!("«{}» tiene cambios sin guardar.", self.project_name()));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Guardar").clicked() { choice = Some(0); }
+                    if ui.button("No guardar").clicked() { choice = Some(1); }
+                    if ui.button("Cancelar").clicked() { choice = Some(2); }
+                });
+            });
+        match choice {
+            Some(0) => {
+                self.pending_close_tab = None;
+                self.after_close_tab = Some(tab_idx);
+                if self.needs_save_as() {
+                    self.spawn_file_dialog(DialogKind::Save);
+                } else {
+                    self.project_save(shared);
+                }
+            }
+            Some(1) => {
+                self.pending_close_tab = None;
+                self.pending_tab_action = Some(crate::view::TabAction::CloseDiscard(tab_idx));
+            }
+            Some(2) => { self.pending_close_tab = None; }
+            _ => {}
+        }
+    }
+
     pub(super) fn confirm_window(&mut self, ctx: &egui::Context, shared: &SessionShared) {
         let Some(action) = self.confirm.clone() else {
             return;
@@ -787,6 +823,11 @@ impl SessionView {
             if let Some(a) = self.after_save.take() {
                 if ok {
                     self.run_action(shared, a);
+                }
+            }
+            if let Some(idx) = self.after_close_tab.take() {
+                if ok {
+                    self.pending_tab_action = Some(crate::view::TabAction::CloseDiscard(idx));
                 }
             }
         }
