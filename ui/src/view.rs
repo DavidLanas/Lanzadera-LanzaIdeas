@@ -562,6 +562,10 @@ pub struct TrackClipboard {
     pub track: lanzadera_core::Track,
     pub scene_notes: Vec<Option<std::sync::Arc<lanzadera_engine::midi::MidiNoteData>>>,
     pub scene_samples: Vec<Option<std::sync::Arc<lanzadera_engine::shared::SampleData>>>,
+    /// Clips de arranger de esta pista (con sus sources), para pegar también en timeline.
+    pub arrange_clips: Vec<lanzadera_core::ArrangeClip>,
+    pub arrange_sources: Vec<lanzadera_core::ClipSource>,
+    pub arrange_audio: Vec<(u64, std::sync::Arc<lanzadera_engine::shared::SampleData>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -969,15 +973,41 @@ impl SessionView {
     pub fn copy_track(&mut self, shared: &SessionShared, t: usize) {
         let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(track) = st.tracks.get(t).cloned() else { return; };
+        let track_id = track.id;
         let mut scene_notes = Vec::with_capacity(lanzadera_core::MAX_SCENES);
         let mut scene_samples = Vec::with_capacity(lanzadera_core::MAX_SCENES);
         for s in 0..lanzadera_core::MAX_SCENES {
             scene_notes.push(shared.notes.load(t, s));
             scene_samples.push(shared.samples.load(t, s));
         }
+        // Clips de arranger de esta pista (arrangement activo).
+        let arrange_clips: Vec<lanzadera_core::ArrangeClip> = st
+            .arrangement
+            .clips
+            .iter()
+            .filter(|c| c.track_id == track_id)
+            .cloned()
+            .collect();
+        let mut used_sources = std::collections::HashSet::new();
+        for c in &arrange_clips { used_sources.insert(c.source_id); }
+        let arrange_sources: Vec<lanzadera_core::ClipSource> = st
+            .arrangement
+            .sources
+            .iter()
+            .filter(|s| used_sources.contains(&s.id))
+            .cloned()
+            .collect();
+        let mut arrange_audio = Vec::new();
+        for src in &arrange_sources {
+            if let lanzadera_core::ClipSourceKind::Audio { .. } = &src.kind {
+                if let Some(sd) = shared.arrange_samples.load(src.id) {
+                    arrange_audio.push((src.id, sd));
+                }
+            }
+        }
         drop(st);
-        self.track_clipboard = Some(TrackClipboard { track, scene_notes, scene_samples });
-        self.msg = "Pista copiada".into();
+        self.track_clipboard = Some(TrackClipboard { track, scene_notes, scene_samples, arrange_clips, arrange_sources, arrange_audio });
+        self.msg = "Pista copiada (config + clips)".into();
     }
 
     pub fn paste_track(&mut self, shared: &SessionShared) {
@@ -1007,14 +1037,35 @@ impl SessionView {
         for sl in track.note_fx_chain.iter_mut() { sl.slot_uid = remap(sl.slot_uid); }
         for sl in track.fx_chain.iter_mut() { sl.slot_uid = remap(sl.slot_uid); }
         track.ensure_plugin_slot_uids();
-        // Reconstruir remote controls para los nuevos slot_uids (evita referencias viejas).
         track.remote_controls = Default::default();
         track.sync_remote_controls();
         for c in track.clips.iter_mut().flatten() { c.state = lanzadera_core::ClipState::Empty; }
-        let new_idx = shared.edit(|st| {
+
+        let arrange_srcs = cb.arrange_sources.clone();
+        let arrange_clips = cb.arrange_clips.clone();
+        let had_arrange = !arrange_srcs.is_empty() || !arrange_clips.is_empty();
+        let (new_idx, src_map): (Option<usize>, std::collections::HashMap<u64, u64>) = shared.edit(|st| {
             let idx = st.tracks.len();
-            if !st.push_track(track) { return None; }
-            Some(idx)
+            if !st.push_track(track) { return (None, std::collections::HashMap::new()); }
+            let tid = st.tracks[idx].id;
+            let mut src_map: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+            for mut src in arrange_srcs {
+                let old = src.id;
+                let new = st.arrangement.alloc_id();
+                src.id = new;
+                st.arrangement.sources.push(src);
+                src_map.insert(old, new);
+            }
+            for mut c in arrange_clips {
+                c.id = st.arrangement.alloc_id();
+                c.track_id = tid;
+                if let Some(&ns) = src_map.get(&c.source_id) { c.source_id = ns; }
+                st.arrangement.clips.push(c);
+            }
+            if had_arrange {
+                st.sync_active_arrangement();
+            }
+            (Some(idx), src_map)
         });
         let Some(new_idx) = new_idx else {
             self.msg = "No se pudo pegar la pista (límite de pistas)".into();
@@ -1028,7 +1079,12 @@ impl SessionView {
                 shared.samples.store(new_idx, s, sa.clone());
             }
         }
-        self.msg = "Pista pegada".into();
+        for (old_sid, sample) in &cb.arrange_audio {
+            if let Some(&new_sid) = src_map.get(old_sid) {
+                shared.arrange_samples.store(new_sid, sample.clone());
+            }
+        }
+        self.msg = "Pista pegada (config + clips)".into();
     }
     pub fn is_dirty(&self) -> bool { self.dirty }
     pub fn save_pending(&self) -> bool { self.save_pending }
