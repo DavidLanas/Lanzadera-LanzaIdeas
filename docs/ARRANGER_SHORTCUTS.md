@@ -37,6 +37,19 @@
 
 | Tecla | Acción |
 |---|---|
+| `Ctrl/Cmd+Alt+←` | Versión de arrange anterior |
+| `Ctrl/Cmd+Alt+→` | Versión de arrange siguiente |
+| `Ctrl/Cmd+Alt+N` | Nueva versión de arrange |
+| `Ctrl/Cmd+Alt+D` | Duplicar versión de arrange activa |
+| `Alt+1` | Ir a versión de arrange 1-9 |
+| `Alt+2` | Ir a versión de arrange 1-9 |
+| `Alt+3` | Ir a versión de arrange 1-9 |
+| `Alt+4` | Ir a versión de arrange 1-9 |
+| `Alt+5` | Ir a versión de arrange 1-9 |
+| `Alt+6` | Ir a versión de arrange 1-9 |
+| `Alt+7` | Ir a versión de arrange 1-9 |
+| `Alt+8` | Ir a versión de arrange 1-9 |
+| `Alt+9` | Ir a versión de arrange 1-9 |
 | `Ctrl/Cmd+C` | Copiar clip(s) del arranger |
 | `Ctrl/Cmd+X` | Cortar clip(s) del arranger |
 | `Ctrl/Cmd+V` | Pegar clip(s) del arranger |

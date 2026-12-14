@@ -589,6 +589,9 @@ pub struct SessionView {
     pub arr_auto_tracks: std::collections::HashSet<u64>,
     /// Arrastre de punto de automatización de pista en timeline.
     pub arr_auto_drag: Option<crate::arranger::ArrangerAutoDrag>,
+    /// Versión de arrange en renombrado inline (índice de slot) y texto en edición.
+    pub arrange_rename: Option<usize>,
+    pub arrange_rename_buf: String,
     pub groove_tab: GrooveScreenTab,
     pub groove_detail_tab: GrooveDetailTab,
     pub groove_main_focus: GrooveMainFocus,
@@ -773,6 +776,8 @@ impl Default for SessionView {
             arranger_clipboard: Vec::new(),
             arr_auto_tracks: std::collections::HashSet::new(),
             arr_auto_drag: None,
+            arrange_rename: None,
+            arrange_rename_buf: String::new(),
             groove_tab: GrooveScreenTab::default(),
             groove_detail_tab: GrooveDetailTab::default(),
             groove_main_focus: GrooveMainFocus::default(),

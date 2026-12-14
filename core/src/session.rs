@@ -253,6 +253,14 @@ pub struct SessionState {
     pub groove_pattern_bank: crate::groove::GroovePatternBank,
     #[serde(default)]
     pub arrangement: crate::arrangement::Arrangement,
+    /// Versiones del arrange al estilo FL Studio (Arrange 1, 2, 3…). La versión
+    /// activa vive en `arrangement`; su slot se sincroniza al cambiar de versión
+    /// y al cargar/migrar el proyecto (`ensure_arrangement_slots`).
+    #[serde(default)]
+    pub arrangements: Vec<crate::arrange_versions::ArrangementSlot>,
+    /// Índice de la versión activa dentro de `arrangements`.
+    #[serde(default)]
+    pub active_arrangement: usize,
     /// Siguiente id estable para pistas.
     #[serde(default = "default_next_track_id")]
     pub next_track_id: u64,
@@ -350,6 +358,11 @@ impl Default for SessionState {
             rec_seq: 0,
             groove_pattern_bank: crate::groove::GroovePatternBank::default(),
             arrangement: crate::arrangement::Arrangement::default(),
+            arrangements: vec![crate::arrange_versions::ArrangementSlot {
+                name: "Arrange 1".into(),
+                arrangement: crate::arrangement::Arrangement::default(),
+            }],
+            active_arrangement: 0,
             next_track_id: 9,
             groove_samples_root: String::new(),
             groove_pad_tone: default_groove_pad_tone(),

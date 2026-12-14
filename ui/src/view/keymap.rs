@@ -176,6 +176,11 @@ pub enum Action {
     ArrCopy, ArrCut, ArrPaste, ArrDuplicate, ArrDelete,
     Nudge(i32),
     LoopNudge(i32),
+    // Versiones de arrange (Arrange 1, 2, 3…)
+    ArrangeVersionDelta(i8),
+    ArrangeVersionSelect(u8),
+    ArrangeVersionNew,
+    ArrangeVersionDuplicate,
     // Piano Roll
     RollDraw, RollSelect, RollCutMode, RollKnife,
     RollSelectAll, RollCopy, RollCut, RollPaste, RollDuplicate, RollDelete,
@@ -218,6 +223,11 @@ impl Action {
             Self::Nudge(_) => "Nudge derecha (grid / ×barra con Shift/Ctrl)",
             Self::LoopNudge(d) if d < 0 => "Mover loop izquierda (1 compás)",
             Self::LoopNudge(_) => "Mover loop derecha (1 compás)",
+            Self::ArrangeVersionDelta(d) if d < 0 => "Versión de arrange anterior",
+            Self::ArrangeVersionDelta(_) => "Versión de arrange siguiente",
+            Self::ArrangeVersionSelect(_) => "Ir a versión de arrange 1-9",
+            Self::ArrangeVersionNew => "Nueva versión de arrange",
+            Self::ArrangeVersionDuplicate => "Duplicar versión de arrange activa",
             Self::RollDraw => "Modo Dibujo",
             Self::RollSelect => "Modo Selección",
             Self::RollCutMode => "Modo Cortar",
@@ -257,6 +267,7 @@ const COMMAND: Modifiers = Modifiers::COMMAND;
 const SHIFT: Modifiers = Modifiers::SHIFT;
 const ALT: Modifiers = Modifiers::ALT;
 const CMD_SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, mac_cmd: false, command: true };
+const CMD_ALT: Modifiers = Modifiers { alt: true, ctrl: false, shift: false, mac_cmd: false, command: true };
 
 /// Fuente única de verdad de atajos. El orden importa: dentro de un mismo
 /// contexto los atajos más específicos (más modificadores) van primero porque
@@ -286,6 +297,20 @@ pub fn default_bindings() -> &'static [Binding] {
         Binding::new(ShortcutCtx::Launcher, NONE, Key::ArrowUp, Action::SelectSceneDelta(-1), "↑"),
         Binding::new(ShortcutCtx::Launcher, NONE, Key::ArrowDown, Action::SelectSceneDelta(1), "↓"),
         // ---- Arranger ----
+        // Versiones de arrange: Ctrl/Cmd+Alt antes que el resto (matches_logically permite extras).
+        Binding::new(ShortcutCtx::Arranger, CMD_ALT, Key::ArrowLeft, Action::ArrangeVersionDelta(-1), "Ctrl/Cmd+Alt+←"),
+        Binding::new(ShortcutCtx::Arranger, CMD_ALT, Key::ArrowRight, Action::ArrangeVersionDelta(1), "Ctrl/Cmd+Alt+→"),
+        Binding::new(ShortcutCtx::Arranger, CMD_ALT, Key::N, Action::ArrangeVersionNew, "Ctrl/Cmd+Alt+N"),
+        Binding::new(ShortcutCtx::Arranger, CMD_ALT, Key::D, Action::ArrangeVersionDuplicate, "Ctrl/Cmd+Alt+D"),
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::Num1, Action::ArrangeVersionSelect(0), "Alt+1"),
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::Num2, Action::ArrangeVersionSelect(1), "Alt+2"),
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::Num3, Action::ArrangeVersionSelect(2), "Alt+3"),
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::Num4, Action::ArrangeVersionSelect(3), "Alt+4"),
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::Num5, Action::ArrangeVersionSelect(4), "Alt+5"),
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::Num6, Action::ArrangeVersionSelect(5), "Alt+6"),
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::Num7, Action::ArrangeVersionSelect(6), "Alt+7"),
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::Num8, Action::ArrangeVersionSelect(7), "Alt+8"),
+        Binding::new(ShortcutCtx::Arranger, ALT, Key::Num9, Action::ArrangeVersionSelect(8), "Alt+9"),
         Binding::new(ShortcutCtx::Arranger, COMMAND, Key::C, Action::ArrCopy, "Ctrl/Cmd+C"),
         Binding::new(ShortcutCtx::Arranger, COMMAND, Key::X, Action::ArrCut, "Ctrl/Cmd+X"),
         Binding::new(ShortcutCtx::Arranger, COMMAND, Key::V, Action::ArrPaste, "Ctrl/Cmd+V"),
@@ -528,7 +553,9 @@ impl SessionView {
 
             Action::ToolSelect | Action::ToolPencil | Action::ToolBlade | Action::ToolEraser | Action::ToolMute
             | Action::ArrCopy | Action::ArrCut | Action::ArrPaste | Action::ArrDuplicate | Action::ArrDelete
-            | Action::Nudge(_) | Action::LoopNudge(_) => {
+            | Action::Nudge(_) | Action::LoopNudge(_)
+            | Action::ArrangeVersionDelta(_) | Action::ArrangeVersionSelect(_)
+            | Action::ArrangeVersionNew | Action::ArrangeVersionDuplicate => {
                 arranger::run_shortcut(shared, self, _ctx, action);
             }
 

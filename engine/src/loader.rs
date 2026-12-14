@@ -39,21 +39,29 @@ pub fn spawn(shared: Arc<SessionShared>, target_rate: u32) -> std::thread::JoinH
                             let sr = sd.sample_rate;
                             let ch = sd.channels.max(1);
                             let frames = (sd.data.len() / ch.max(1) as usize) as u64;
-                            shared.arrange_samples.store(sid, Arc::new(sd));
+                            let sd = Arc::new(sd);
+                            // Versiones de arrange: la activa pudo cambiar mientras
+                            // decodificábamos y los `source_id` se repiten entre
+                            // versiones. Solo se publica si la fuente sigue siendo
+                            // el mismo archivo; el chequeo y el `store` van bajo el
+                            // lock del estado (el cambio de versión también lo usa).
                             shared.edit(|st| {
                                 if let Some(src) =
                                     st.arrangement.sources.iter_mut().find(|s| s.id == sid)
                                 {
                                     if let lanzadera_core::ClipSourceKind::Audio {
+                                        path,
                                         sample_rate,
                                         channels,
                                         frames: fr,
-                                        ..
                                     } = &mut src.kind
                                     {
-                                        *sample_rate = sr;
-                                        *channels = ch;
-                                        *fr = frames;
+                                        if *path == req.path {
+                                            shared.arrange_samples.store(sid, sd.clone());
+                                            *sample_rate = sr;
+                                            *channels = ch;
+                                            *fr = frames;
+                                        }
                                     }
                                 }
                             });

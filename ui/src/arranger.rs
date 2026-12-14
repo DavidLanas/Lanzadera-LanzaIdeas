@@ -496,6 +496,227 @@ fn render_toolbar(
         ui.label(RichText::new(format!("{} BPM", snap.tempo.round() as i64)).size(11.0).color(theme().text_dim));
         let sh = ui.button("Atajos"); if sh.clicked() { view.show_shortcuts = true; } if sh.hovered() { view.hover_hint = crate::view::HoverHint::simple("Mostrar atajos de teclado del arranger"); }
     });
+    ui.add_space(2.0);
+    render_version_strip(ui, shared, view);
+}
+
+// ── Versiones de arrange (Arrange 1, 2, 3… estilo FL Studio) ─────────────────
+
+fn arrange_versions_info(shared: &SessionShared) -> (Vec<String>, usize) {
+    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    (
+        st.arrangements.iter().map(|v| v.name.clone()).collect(),
+        st.active_arrangement,
+    )
+}
+
+/// Tras cambiar de versión: selección/draggers/scroll son transitorios y los ids
+/// de clip son por versión; el scroll se reinicia desde la vista de la versión.
+fn reset_arranger_transient(view: &mut SessionView) {
+    view.arranger_selected.clear();
+    view.arranger_drag = None;
+    view.arr_band = None;
+    view.arr_auto_drag = None;
+    view.arr_menu_clip = None;
+    view.arr_scroll_init = false;
+}
+
+/// Antes de cambiar de versión: si la captura de launcher está armada, cierra los
+/// clips abiertos en la versión actual (sus ids pertenecen a esa versión y el
+/// `CAPTURE_STOP` posterior ya no sabría cerrarlos tras el cambio).
+fn finish_capture_before_version_change(shared: &SessionShared) {
+    if shared.arranger_capture.load(Ordering::Relaxed) {
+        shared.finish_arranger_capture();
+    }
+}
+
+fn switch_arrangement_ui(shared: &SessionShared, view: &mut SessionView, idx: usize) {
+    finish_capture_before_version_change(shared);
+    shared.history_push_req.store(true, Ordering::Relaxed);
+    if shared.edit(|st| st.switch_arrangement(idx)) {
+        reset_arranger_transient(view);
+        view.arrange_rename = None;
+        let name = shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .arrangement_name(idx)
+            .to_string();
+        view.msg = format!("Arrange: {}", name);
+    }
+}
+
+fn add_arrangement_ui(shared: &SessionShared, view: &mut SessionView) {
+    finish_capture_before_version_change(shared);
+    shared.history_push_req.store(true, Ordering::Relaxed);
+    if shared.edit(|st| st.add_arrangement()).is_some() {
+        reset_arranger_transient(view);
+        view.arrange_rename = None;
+        view.msg = "Nueva versión de arrange".into();
+    } else {
+        view.msg = format!(
+            "Máximo {} versiones de arrange",
+            lanzadera_core::ARRANGE_VERSIONS_MAX
+        );
+    }
+}
+
+fn duplicate_arrangement_ui(shared: &SessionShared, view: &mut SessionView, idx: usize) {
+    finish_capture_before_version_change(shared);
+    shared.history_push_req.store(true, Ordering::Relaxed);
+    let new_idx = shared.edit(|st| {
+        let n = st.duplicate_arrangement(idx);
+        if let Some(n) = n {
+            st.switch_arrangement(n);
+        }
+        n
+    });
+    if new_idx.is_some() {
+        reset_arranger_transient(view);
+        view.arrange_rename = None;
+        view.msg = "Arrange duplicada (editando la copia)".into();
+    }
+}
+
+fn remove_arrangement_ui(shared: &SessionShared, view: &mut SessionView, idx: usize) {
+    finish_capture_before_version_change(shared);
+    shared.history_push_req.store(true, Ordering::Relaxed);
+    if shared.edit(|st| st.remove_arrangement(idx)) {
+        reset_arranger_transient(view);
+        view.arrange_rename = None;
+        view.msg = "Versión de arrange eliminada".into();
+    }
+}
+
+/// Tira de versiones bajo la toolbar: pestañas con nombre, +, duplicar, borrar,
+/// flechas anterior/siguiente. Doble clic renombra; clic derecho da el menú.
+fn render_version_strip(ui: &mut egui::Ui, shared: &SessionShared, view: &mut SessionView) {
+    let (names, active) = arrange_versions_info(shared);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Arrange:").size(11.0).color(theme().text_dim));
+        let prev = crate::icons::small_icon_button(
+            ui,
+            crate::icons::Icon::ChevronLeft,
+            "Versión de arrange anterior (Ctrl/Cmd+Alt+←)",
+        );
+        if prev.clicked() && active > 0 {
+            switch_arrangement_ui(shared, view, active - 1);
+        }
+        let next = crate::icons::small_icon_button(
+            ui,
+            crate::icons::Icon::ChevronRight,
+            "Versión de arrange siguiente (Ctrl/Cmd+Alt+→)",
+        );
+        if next.clicked() && active + 1 < names.len() {
+            switch_arrangement_ui(shared, view, active + 1);
+        }
+        ui.separator();
+        let mut rename_commit: Option<(usize, String)> = None;
+        let mut rename_cancel = false;
+        for (i, name) in names.iter().enumerate() {
+            if view.arrange_rename == Some(i) {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut view.arrange_rename_buf)
+                        .desired_width(96.0)
+                        .font(egui::FontId::proportional(11.5)),
+                );
+                if !r.has_focus() && !r.lost_focus() {
+                    r.request_focus();
+                }
+                let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
+                let esc = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
+                if esc {
+                    rename_cancel = true;
+                } else if enter || r.lost_focus() {
+                    rename_commit = Some((i, view.arrange_rename_buf.clone()));
+                }
+                continue;
+            }
+            let selected = i == active;
+            let label = RichText::new(format!("{}·{}", i + 1, name))
+                .size(11.5)
+                .color(if selected { theme().text_bright } else { theme().text_secondary });
+            let fill = if selected {
+                theme().accent.gamma_multiply(0.35)
+            } else {
+                theme().panel_raised
+            };
+            let r = ui.add(
+                egui::Button::new(label)
+                    .fill(fill)
+                    .stroke(Stroke::new(1.0, theme().border)),
+            );
+            if r.clicked() && !selected {
+                switch_arrangement_ui(shared, view, i);
+            }
+            if r.double_clicked() {
+                view.arrange_rename = Some(i);
+                view.arrange_rename_buf = name.clone();
+            }
+            r.context_menu(|ui| {
+                if ui.button("Renombrar…").clicked() {
+                    view.arrange_rename = Some(i);
+                    view.arrange_rename_buf = name.clone();
+                    ui.close_menu();
+                }
+                if ui.button("Duplicar").clicked() {
+                    duplicate_arrangement_ui(shared, view, i);
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(names.len() > 1, egui::Button::new("Eliminar"))
+                    .clicked()
+                {
+                    remove_arrangement_ui(shared, view, i);
+                    ui.close_menu();
+                }
+            });
+            if r.hovered() {
+                view.hover_hint = crate::view::HoverHint::simple(
+                    "Versión de arrange: clic cambia · doble clic renombra · clic derecho: más opciones",
+                );
+            }
+        }
+        if rename_cancel {
+            view.arrange_rename = None;
+        }
+        if let Some((i, text)) = rename_commit {
+            view.arrange_rename = None;
+            shared.history_push_req.store(true, Ordering::Relaxed);
+            shared.edit(|st| st.rename_arrangement(i, &text));
+        }
+        ui.separator();
+        if ui
+            .small_button("+")
+            .on_hover_text("Nueva versión de arrange vacía (Ctrl/Cmd+Alt+N)")
+            .clicked()
+        {
+            add_arrangement_ui(shared, view);
+        }
+        let dup = crate::icons::small_icon_button(
+            ui,
+            crate::icons::Icon::Duplicate,
+            "Duplicar la versión activa y editar la copia (Ctrl/Cmd+Alt+D)",
+        );
+        if dup.clicked() {
+            duplicate_arrangement_ui(shared, view, active);
+        }
+        let del = crate::icons::icon_button_ex(
+            ui,
+            crate::icons::Icon::Close,
+            false,
+            names.len() > 1,
+            "Eliminar la versión de arrange activa",
+        );
+        if del.clicked() {
+            remove_arrangement_ui(shared, view, active);
+        }
+        ui.label(
+            RichText::new(format!("{}/{}", active + 1, names.len()))
+                .size(11.0)
+                .color(theme().text_dim),
+        );
+    });
 }
 
 fn apply_zoom(ctx: &egui::Context, shared: &SessionShared, view: &mut SessionView, zoom: f32) {
@@ -4893,6 +5114,20 @@ pub(crate) fn run_shortcut(
                 st.arrangement.loop_region.start_tick = stt;
                 st.arrangement.loop_region.end_tick = end;
             });
+        }
+        Action::ArrangeVersionDelta(d) => {
+            let (active, count) = {
+                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                (st.active_arrangement, st.arrangements.len().max(1))
+            };
+            let target = (active as i64 + d as i64).clamp(0, count as i64 - 1) as usize;
+            switch_arrangement_ui(shared, view, target);
+        }
+        Action::ArrangeVersionSelect(n) => { switch_arrangement_ui(shared, view, n as usize); }
+        Action::ArrangeVersionNew => { add_arrangement_ui(shared, view); }
+        Action::ArrangeVersionDuplicate => {
+            let active = shared.state.lock().unwrap_or_else(|e| e.into_inner()).active_arrangement;
+            duplicate_arrangement_ui(shared, view, active);
         }
         _ => {}
     }

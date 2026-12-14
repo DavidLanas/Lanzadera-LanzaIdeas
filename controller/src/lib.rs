@@ -46,6 +46,41 @@ fn feed_mod_cc(shared: &lanzadera_engine::shared::SessionShared, status: u8, d1:
     }
 }
 
+/// Enruta un comando emitido por un bridge MIDI.
+///
+/// Interpretación en vivo (notas, pitch bend, modulación, sustain y pads) va
+/// DIRECTA al hilo de audio (`live_rx`) con la pista armada ya resuelta: así no
+/// espera al siguiente frame de la UI (hasta 250 ms con el transporte parado).
+/// El resto (transporte, botones, knobs) sigue por `ctrl_rx` hacia la UI.
+#[inline]
+fn emit_cmd(
+    shared: &lanzadera_engine::shared::SessionShared,
+    sink: &Spsc,
+    cmd: ControlCmd,
+) {
+    use ControlCmd::*;
+    let t = shared.live_armed_track();
+    let live = match cmd {
+        LiveNoteOn { note, vel, .. } => Some(LiveNoteOn {
+            track: t,
+            note,
+            vel,
+        }),
+        LiveNoteOff { note, .. } => Some(LiveNoteOff { track: t, note }),
+        LivePitchBend { value, .. } => Some(LivePitchBend { track: t, value }),
+        LiveModWheel { value, .. } => Some(LiveModWheel { track: t, value }),
+        LiveSustain { value, .. } => Some(LiveSustain { track: t, value }),
+        LivePadOn { .. } | LivePadOff { .. } => Some(cmd),
+        _ => None,
+    };
+    match live {
+        Some(c) => shared.push_live(c),
+        None => {
+            let _ = sink.push(cmd.encode());
+        }
+    }
+}
+
 /// Teclado / controlador cualquiera: notas, pitch bend, rueda de modulación (CC 1) y pedal
 /// de sustain (CC 64) hacia la pista seleccionada. `port_name` es el nombre del puerto de
 /// entrada (o un fragmento de él).
@@ -71,9 +106,7 @@ pub fn connect_generic(
                 let (st, d1) = (msg[0], msg[1]);
                 let d2 = *msg.get(2).unwrap_or(&0);
                 feed_mod_cc(&shared, st, d1, d2);
-                let emit = |c: ControlCmd| {
-                    let _ = s.push(c.encode());
-                };
+                let emit = |c: ControlCmd| emit_cmd(&shared, &s, c);
                 match st & 0xF0 {
                     0x90 if d2 > 0 => emit(ControlCmd::LiveNoteOn {
                         track: TRACK_CURSOR,
@@ -132,9 +165,7 @@ pub fn connect(
                     }
                     let (status, d1, d2) = (msg[0], msg[1], msg[2]);
                     feed_mod_cc(&shared, status, d1, d2);
-                    let mut emit = |cmd: ControlCmd| {
-                        let _ = sink.push(cmd.encode());
-                    };
+                    let mut emit = |cmd: ControlCmd| emit_cmd(&shared, &sink, cmd);
                     match status & 0xF0 {
                         0xB0 => b.handle_cc(d1, d2, &mut emit),
                         0x90 if d2 > 0 => {
@@ -159,7 +190,7 @@ pub fn connect(
                     if msg.len() >= 3 {
                         feed_mod_cc(&shared, msg[0], msg[1], msg[2]);
                         b.feed(msg[0], msg[1], msg[2], &mut |cmd| {
-                            let _ = sink.push(cmd.encode());
+                            emit_cmd(&shared, &sink, cmd);
                         });
                     }
                 },
@@ -227,7 +258,7 @@ pub fn connect_keylab(
                         if let Ok(mut b) = b.lock() {
                             // El pickup vive en el bridge: aquí solo se encola.
                             let emit = &mut |cmd: ControlCmd| {
-                                let _ = s.push(cmd.encode());
+                                emit_cmd(&cc_shared, &s, cmd);
                             };
                             if user_port {
                                 b.feed_user(msg[0], msg[1], msg[2], emit);
@@ -456,9 +487,7 @@ pub fn connect_mk3(
                             shared.kit.set_pan(pad, next);
                             return;
                         }
-                        let emit = |cmd: ControlCmd| {
-                            let _ = sink.push(cmd.encode());
-                        };
+                        let emit = |cmd: ControlCmd| emit_cmd(&shared, &sink, cmd);
                         emit(ControlCmd::SelectTrack {
                             delta: inc.signum() as i8,
                         });
@@ -779,9 +808,7 @@ pub fn connect_mk3(
                         }
                         33 if chords => {
                             // "Todos golpe": suenan las 25 celdas.
-                            let emit = |cmd: ControlCmd| {
-                                let _ = sink.push(cmd.encode());
-                            };
+                            let emit = |cmd: ControlCmd| emit_cmd(&shared, &sink, cmd);
                             for p in 0..lanzadera_engine::groove_kit::NUM_CELLS as u8 {
                                 emit(ControlCmd::LivePadOn { pad: p, vel: 100 });
                             }
@@ -876,9 +903,7 @@ pub fn connect_mk3(
                                 }
                             } else {
                                 shared.chords_roll(pad);
-                                let emit = |cmd: ControlCmd| {
-                                    let _ = sink.push(cmd.encode());
-                                };
+                                let emit = |cmd: ControlCmd| emit_cmd(&shared, &sink, cmd);
                                 emit(ControlCmd::LivePadOn {
                                     pad: pad as u8,
                                     vel: 100,
@@ -907,9 +932,7 @@ pub fn connect_mk3(
                     }
                 }
 
-                let mut emit = |cmd: ControlCmd| {
-                    let _ = sink.push(cmd.encode());
-                };
+                let mut emit = |cmd: ControlCmd| emit_cmd(&shared, &sink, cmd);
                 match kind {
                     0xB0 => b.handle_cc(d1, d2, &mut emit),
                     0x90 if d2 > 0 => {
@@ -926,4 +949,96 @@ pub fn connect_mk3(
         .map_err(|e| e.to_string())?;
 
     Ok(MidiConn(conn))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lanzadera_core::control::TRACK_CURSOR;
+
+    #[test]
+    fn notas_en_vivo_van_directas_al_motor_con_la_pista_armada() {
+        let shared = lanzadera_engine::shared::SessionShared::new();
+        shared.edit(|st| {
+            for t in st.tracks.iter_mut() {
+                t.arm = false;
+            }
+            st.tracks[1].arm = true;
+        });
+        let sink = Spsc::default();
+        emit_cmd(
+            &shared,
+            &sink,
+            ControlCmd::LiveNoteOn {
+                track: TRACK_CURSOR,
+                note: 60,
+                vel: 100,
+            },
+        );
+        let raw = shared.live_rx.pop().expect("la nota debe ir a live_rx");
+        match ControlCmd::decode(raw) {
+            Some(ControlCmd::LiveNoteOn { track, note, vel }) => {
+                assert_eq!((track, note, vel), (1, 60, 100));
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+        assert!(sink.pop().is_none(), "la nota no debe pasar por la UI");
+        assert!(shared.live_rx.pop().is_none());
+    }
+
+    #[test]
+    fn cambiar_la_pista_armada_redirige_las_notas_sin_esperar_a_la_ui() {
+        let shared = lanzadera_engine::shared::SessionShared::new();
+        shared.edit(|st| {
+            for t in st.tracks.iter_mut() {
+                t.arm = false;
+            }
+            st.tracks[2].arm = true;
+        });
+        let sink = Spsc::default();
+        emit_cmd(
+            &shared,
+            &sink,
+            ControlCmd::LiveNoteOn {
+                track: TRACK_CURSOR,
+                note: 64,
+                vel: 90,
+            },
+        );
+        let raw = shared.live_rx.pop().expect("la nota debe ir a live_rx");
+        match ControlCmd::decode(raw) {
+            Some(ControlCmd::LiveNoteOn { track, .. }) => assert_eq!(track, 2),
+            other => panic!("comando inesperado: {other:?}"),
+        }
+        // Sin pista armada el comando viaja igual (0xFF) y el motor lo descarta:
+        // así el callback MIDI nunca bloquea ni adivina una pista.
+        shared.edit(|st| {
+            for t in st.tracks.iter_mut() {
+                t.arm = false;
+            }
+        });
+        emit_cmd(
+            &shared,
+            &sink,
+            ControlCmd::LiveNoteOff {
+                track: TRACK_CURSOR,
+                note: 64,
+            },
+        );
+        let raw = shared.live_rx.pop().expect("la nota off debe ir a live_rx");
+        match ControlCmd::decode(raw) {
+            Some(ControlCmd::LiveNoteOff { track, .. }) => assert_eq!(track, u8::MAX),
+            other => panic!("comando inesperado: {other:?}"),
+        }
+        assert!(sink.pop().is_none());
+    }
+
+    #[test]
+    fn los_comandos_de_ui_siguen_por_ctrl_rx() {
+        let shared = lanzadera_engine::shared::SessionShared::new();
+        let sink = Spsc::default();
+        emit_cmd(&shared, &sink, ControlCmd::ToggleMetronome);
+        assert!(sink.pop().is_some());
+        assert!(shared.live_rx.pop().is_none());
+    }
 }

@@ -5,6 +5,7 @@
 //! (TripleBuffer / Spsc) portadas textualmente de caja-core.
 
 pub mod arrangement;
+pub mod arrange_versions;
 pub mod audio_state;
 pub mod b64;
 pub mod clip;
@@ -30,6 +31,7 @@ pub use arrangement::{
     AutomationTarget, ClipSource, ClipSourceKind, DockTab, Fade, GridSettings, LoopRegion, Marker,
     Snap, TimeSignature, TrackSourceMode, ARRANGER_MAX_CLIPS,
 };
+pub use arrange_versions::{ArrangementSlot, ARRANGE_VERSIONS_MAX};
 pub use audio_state::{ClipAudioRef, ClipMeta, SessionAudio, TrackAudio};
 pub use clip::{Clip, ClipState, FollowAction, LaunchMode, MidiNote, Quantize};
 pub use loop_steps::LoopSteps;

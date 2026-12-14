@@ -123,6 +123,12 @@ pub struct SessionShared {
     /// Notas en vivo (teclado) UI → audio: cola propia, independiente
     /// del transporte y de los triggers de clip.
     pub live_rx: Spsc,
+    /// Pista armada publicada para los callbacks MIDI: permite enrutar notas
+    /// en vivo directo al motor sin pasar por la UI. 0xFF = sin pista armada.
+    pub live_track: AtomicU8,
+    /// Serializa los productores de `live_rx` (UI + callbacks MIDI). El hilo
+    /// de audio sigue consumiendo con `pop()`, sin locks ni esperas.
+    live_push_lock: Mutex<()>,
     /// Notas grabadas: audio → UI (anillo POD lock-free).
     pub rec_rx: RecRing,
     /// Launcher → arranger capture ring.
@@ -301,6 +307,9 @@ pub struct SessionShared {
     pub track_fx_sidechain_supported: [AtomicBool; MAX_TRACKS],
     /// UI pide snapshot inmediato de undo antes de una edición batch.
     pub history_push_req: AtomicBool,
+    /// Última versión de arrange vista por `edit`: al cambiar, los source_id de
+    /// audio (por versión, pueden repetirse) se recargan en `arrange_samples`.
+    arrange_active_seen: AtomicUsize,
     /// Ring buffer SPSC para master rec (i16 interleaved stereo).
     pub master_rec_rb: MasterRecRing,
     /// Undo/redo global (snapshots de SessionState).
@@ -367,6 +376,7 @@ static GROOVE_DEFAULT_JSON: std::sync::OnceLock<String> = std::sync::OnceLock::n
 impl SessionShared {
     pub fn new() -> Arc<Self> {
         let state = SessionState::default();
+        let initial_live_track = state.armed_track().map(|x| x as u8).unwrap_or(u8::MAX);
         let audio = TripleBuffer::new(|| SessionAudio::from_state(&state));
         let groove_kit = GrooveKit::new();
         let groove_sched = Arc::new(CajaSchedulerShared::default());
@@ -387,6 +397,8 @@ impl SessionShared {
             ctrl_rx: Arc::new(Spsc::default()),
             trig_rx: Spsc::default(),
             live_rx: Spsc::default(),
+            live_track: AtomicU8::new(initial_live_track),
+            live_push_lock: Mutex::new(()),
             rec_rx: RecRing::new(),
             capture_rx: crate::capture::CaptureRing::new(),
             arranger_capture: AtomicBool::new(false),
@@ -479,6 +491,7 @@ impl SessionShared {
             track_fx_sidechain_error: std::array::from_fn(|_| AtomicBool::new(false)),
             track_fx_sidechain_supported: std::array::from_fn(|_| AtomicBool::new(false)),
             history_push_req: AtomicBool::new(false),
+            arrange_active_seen: AtomicUsize::new(0),
             master_rec_rb: MasterRecRing::new(48000 * 2 * 60),
             undo_stack: Mutex::new(Vec::new()),
             redo_stack: Mutex::new(Vec::new()),
@@ -510,6 +523,38 @@ impl SessionShared {
     pub fn edit<R>(&self, f: impl FnOnce(&mut SessionState) -> R) -> R {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let r = f(&mut s);
+        // Versiones de arrange: si cambió la activa, sus muestras de audio deben
+        // recargarse (los source_id son por versión y pueden colisionar). Se vacía
+        // ANTES de publicar el nuevo `ArrangementRt`: para el hilo de audio es
+        // preferible silencio momentáneo que oír el sample de otra versión.
+        let arrange_reload: Option<Vec<(u64, String)>> = {
+            let active = s.active_arrangement;
+            let prev = self.arrange_active_seen.swap(active, Ordering::Relaxed);
+            if prev != active {
+                for sid in 0..MAX_ARRANGE_SAMPLES {
+                    self.arrange_samples.clear(sid as u64);
+                }
+                Some(
+                    s.arrangement
+                        .sources
+                        .iter()
+                        .filter_map(|src| match &src.kind {
+                            lanzadera_core::ClipSourceKind::Audio { path, .. } => {
+                                Some((src.id, path.clone()))
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            }
+        };
+        // Pista armada para los callbacks MIDI (notas en vivo sin pasar por la UI).
+        self.live_track.store(
+            s.armed_track().map(|x| x as u8).unwrap_or(u8::MAX),
+            Ordering::Relaxed,
+        );
         // GM4: publicar calendario Caja por ranura (UI-side; ArcSwap no lock).
         self.caja_sched.publish_slot_schedules(&s);
         let mut snapshot = SessionAudio::from_state(&s);
@@ -533,6 +578,11 @@ impl SessionShared {
         self.resync.store(true, Ordering::Relaxed);
         self.edit_rev
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(loads) = arrange_reload {
+            for (sid, p) in loads {
+                self.request_arrange_load(sid, p);
+            }
+        }
         r
     }
 
@@ -696,6 +746,21 @@ impl SessionShared {
         self.groove.sync_bank(&mut bank);
         self.edit(|st| st.groove_pattern_bank = bank);
         self.groove_bank_rev.store(rev, Ordering::Relaxed);
+    }
+
+    /// Pista armada actual (0xFF = ninguna). Pensado para callbacks MIDI:
+    /// se publica en cada `edit()` y se lee sin locks.
+    pub fn live_armed_track(&self) -> u8 {
+        self.live_track.load(Ordering::Relaxed)
+    }
+
+    /// Encola un comando de interpretación en vivo (notas, pads, pitch bend,
+    /// sustain) hacia el hilo de audio, sin pasar por la UI. Seguro desde
+    /// varios hilos: los productores se serializan con un mutex corto y el
+    /// hilo de audio sigue consumiendo con `pop()` (sin locks).
+    pub fn push_live(&self, cmd: ControlCmd) {
+        let _g = self.live_push_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.live_rx.push(cmd.encode());
     }
 
     pub fn apply_control(&self, cmd: ControlCmd) {
@@ -863,7 +928,7 @@ impl SessionShared {
                 | ControlCmd::LivePadOn { .. }
                 | ControlCmd::LivePadOff { .. }
         ) {
-            let _ = self.live_rx.push(resolved.encode());
+            self.push_live(resolved);
         }
     }
 
@@ -1849,7 +1914,7 @@ impl SessionShared {
         let mut out = s.clone();
         out.format_version = lanzadera_core::FORMAT_VERSION;
         let mut moved: Vec<(usize, usize, String)> = Vec::new();
-        let mut moved_arr: Vec<(usize, String)> = Vec::new();
+        let mut moved_arr: Vec<(usize, usize, String)> = Vec::new();
         if final_save {
             for (t, tr) in out.tracks.iter_mut().enumerate() {
                 for (sc, slot) in tr.clips.iter_mut().enumerate() {
@@ -1891,43 +1956,53 @@ impl SessionShared {
                     moved.push((t, sc, dest.to_string_lossy().into_owned()));
                 }
             }
-            // Arranger ClipSource::Audio: copiar y relativizar como el launcher.
-            for (idx, src_clip) in out.arrangement.sources.iter_mut().enumerate() {
-                let lanzadera_core::ClipSourceKind::Audio { path, .. } = &mut src_clip.kind else {
-                    continue;
-                };
-                let p = path.clone();
-                let src_path = std::path::PathBuf::from(&p);
-                let src_abs = if src_path.is_absolute() {
-                    src_path
-                } else {
-                    dir.join(&src_path)
-                };
-                if src_abs.starts_with(&audio_dir) {
-                    if let Ok(rel) = src_abs.strip_prefix(&dir) {
-                        *path = rel.to_string_lossy().into_owned();
+            // Arranger ClipSource::Audio: copiar y relativizar como el launcher,
+            // en TODAS las versiones de arrange (la activa se sincroniza en su slot).
+            out.ensure_arrangement_slots();
+            for (vi, version) in out.arrangements.iter_mut().enumerate() {
+                for (idx, src_clip) in version.arrangement.sources.iter_mut().enumerate() {
+                    let lanzadera_core::ClipSourceKind::Audio { path, .. } = &mut src_clip.kind else {
+                        continue;
+                    };
+                    let p = path.clone();
+                    let src_path = std::path::PathBuf::from(&p);
+                    let src_abs = if src_path.is_absolute() {
+                        src_path
+                    } else {
+                        dir.join(&src_path)
+                    };
+                    if src_abs.starts_with(&audio_dir) {
+                        // Ya vive en la carpeta del proyecto: solo se relativiza.
+                        if let Ok(rel) = src_abs.strip_prefix(&dir) {
+                            *path = rel.to_string_lossy().into_owned();
+                        }
+                        continue;
                     }
-                    continue;
+                    if !src_abs.is_file() {
+                        eprintln!(
+                            "[proyecto] audio arranger no encontrado, se guarda la ruta tal cual: {}",
+                            p
+                        );
+                        continue;
+                    }
+                    std::fs::create_dir_all(&audio_dir).map_err(|e| {
+                        format!("No se pudo crear {}: {}", audio_dir.display(), e)
+                    })?;
+                    let base = src_abs
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("audio.wav");
+                    let dest_name = format!("arr{}_{}_{}", vi + 1, src_clip.id, base);
+                    let dest = audio_dir.join(&dest_name);
+                    std::fs::copy(&src_abs, &dest)
+                        .map_err(|e| format!("No se pudo copiar {}: {}", src_abs.display(), e))?;
+                    *path = format!("{}/{}", audio_dir_name, dest_name);
+                    moved_arr.push((vi, idx, dest.to_string_lossy().into_owned()));
                 }
-                if !src_abs.is_file() {
-                    eprintln!(
-                        "[proyecto] audio arranger no encontrado, se guarda la ruta tal cual: {}",
-                        p
-                    );
-                    continue;
-                }
-                std::fs::create_dir_all(&audio_dir)
-                    .map_err(|e| format!("No se pudo crear {}: {}", audio_dir.display(), e))?;
-                let base = src_abs
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("audio.wav");
-                let dest_name = format!("arr{}_{}", src_clip.id, base);
-                let dest = audio_dir.join(&dest_name);
-                std::fs::copy(&src_abs, &dest)
-                    .map_err(|e| format!("No se pudo copiar {}: {}", src_abs.display(), e))?;
-                *path = format!("{}/{}", audio_dir_name, dest_name);
-                moved_arr.push((idx, dest.to_string_lossy().into_owned()));
+            }
+            // El campo vivo `arrangement` lleva la versión activa ya procesada.
+            if let Some(v) = out.arrangements.get(out.active_arrangement) {
+                out.arrangement = v.arrangement.clone();
             }
         }
 
@@ -1945,13 +2020,27 @@ impl SessionShared {
                     c.audio_path = Some(p);
                 }
             }
-            for (idx, p) in moved_arr {
-                if let Some(src) = s.arrangement.sources.get_mut(idx) {
+            for (vi, idx, p) in moved_arr {
+                if let Some(src) = s
+                    .arrangements
+                    .get_mut(vi)
+                    .and_then(|v| v.arrangement.sources.get_mut(idx))
+                {
                     if let lanzadera_core::ClipSourceKind::Audio { path, .. } = &mut src.kind {
-                        *path = p;
+                        *path = p.clone();
+                    }
+                }
+                if vi == s.active_arrangement {
+                    if let Some(src) = s.arrangement.sources.get_mut(idx) {
+                        if let lanzadera_core::ClipSourceKind::Audio { path, .. } = &mut src.kind {
+                            *path = p;
+                        }
                     }
                 }
             }
+            // Deja el slot activo igual que el `arrangement` vivo ya con rutas
+            // definitivas (antes podía quedar con la copia previa a esta edición).
+            s.sync_active_arrangement();
             Ok(())
         } else {
             std::fs::write(path, &json).map_err(|e| e.to_string())
@@ -1979,8 +2068,12 @@ impl SessionShared {
         s.groove_sel_pad = 0;
         s.groove_event_mode = false;
         s.window_layout = Default::default();
-        // Vista/zoom del arranger se guarda pero no marca dirty.
+        // Vista/zoom del arranger se guarda pero no marca dirty (en todas las versiones).
         s.arrangement.view = Default::default();
+        s.sync_active_arrangement();
+        for v in s.arrangements.iter_mut() {
+            v.arrangement.view = Default::default();
+        }
         for tr in s.tracks.iter_mut() {
             for slot in tr.clips.iter_mut() {
                 if let Some(c) = slot {
@@ -2010,6 +2103,9 @@ impl SessionShared {
                 self.samples.clear(t, sc);
                 self.notes.clear(t, sc);
             }
+        }
+        for sid in 0..MAX_ARRANGE_SAMPLES {
+            self.arrange_samples.clear(sid as u64);
         }
     }
 
@@ -2120,19 +2216,29 @@ impl SessionShared {
                 }
             }
         }
-        // Resolver rutas de audio del arranger y encolarlas para decodificar.
+        // Resolver rutas de audio del arranger en TODAS las versiones; solo la
+        // activa se decodifica ahora (las demás se cargan al cambiar de versión).
         let mut arrange_loads: Vec<(u64, String)> = Vec::new();
-        for src in s.arrangement.sources.iter_mut() {
-            if let lanzadera_core::ClipSourceKind::Audio { path, .. } = &mut src.kind {
-                let abs = if std::path::Path::new(path).is_absolute() {
-                    path.clone()
-                } else {
-                    base_dir.join(&*path).to_string_lossy().into_owned()
-                };
-                *path = abs.clone();
-                arrange_loads.push((src.id, abs));
+        for (vi, version) in s.arrangements.iter_mut().enumerate() {
+            for src in version.arrangement.sources.iter_mut() {
+                if let lanzadera_core::ClipSourceKind::Audio { path, .. } = &mut src.kind {
+                    let abs = if std::path::Path::new(path).is_absolute() {
+                        path.clone()
+                    } else {
+                        base_dir.join(&*path).to_string_lossy().into_owned()
+                    };
+                    *path = abs.clone();
+                    if vi == s.active_arrangement {
+                        arrange_loads.push((src.id, abs));
+                    }
+                }
             }
         }
+        if let Some(v) = s.arrangements.get(s.active_arrangement) {
+            s.arrangement = v.arrangement.clone();
+        }
+        self.arrange_active_seen
+            .store(s.active_arrangement, Ordering::Relaxed);
         self.clear_all_slot_stores();
         self.edit(|st| *st = s);
         for (t, sc) in midi {
@@ -2509,7 +2615,7 @@ impl SessionShared {
             param_idx: param_idx as u8,
             value,
         };
-        let _ = self.live_rx.push(cmd.encode());
+        self.push_live(cmd);
     }
 
     /// Encola un comando estructural de remote controls (aplicar desde UI/control thread).
@@ -3461,5 +3567,105 @@ mod gm6_origin_tests {
         );
         assert_eq!(seq.blocks[0].start_tick, 0);
         assert_eq!(seq.blocks[0].length_ticks, 8 * TICKS_PER_BAR);
+    }
+}
+
+#[cfg(test)]
+mod arrange_versions_shared_tests {
+    use super::*;
+
+    #[test]
+    fn cambiar_de_version_sincroniza_el_slot_y_publica_la_activa() {
+        let shared = SessionShared::new();
+        shared.edit(|st| {
+            let id = st.arrangement.alloc_id();
+            st.arrangement.markers.push(lanzadera_core::Marker {
+                id,
+                tick: 960,
+                name: "M1".into(),
+                color: [200, 165, 80],
+            });
+        });
+        let idx = shared.edit(|st| st.add_arrangement()).unwrap();
+        assert_eq!(idx, 1);
+        {
+            let st = shared.state.lock().unwrap();
+            // La versión que dejamos conserva su contenido…
+            assert_eq!(st.arrangements[0].arrangement.markers.len(), 1);
+            // …y la nueva arranca vacía y activa.
+            assert!(st.arrangement.markers.is_empty());
+            assert_eq!(st.active_arrangement, 1);
+        }
+        assert!(shared.edit(|st| st.switch_arrangement(0)));
+        let st = shared.state.lock().unwrap();
+        assert_eq!(st.arrangement.markers.len(), 1);
+        assert_eq!(st.active_arrangement, 0);
+    }
+
+    #[test]
+    fn cambiar_de_version_encola_el_audio_de_la_entrante() {
+        let shared = SessionShared::new();
+        let src_id = shared.edit(|st| {
+            let id = st.arrangement.alloc_id();
+            st.arrangement.sources.push(lanzadera_core::ClipSource {
+                id,
+                kind: lanzadera_core::ClipSourceKind::Audio {
+                    path: "/audio/verso.wav".into(),
+                    sample_rate: 0,
+                    channels: 0,
+                    frames: 0,
+                },
+                automation: Vec::new(),
+            });
+            id
+        });
+        shared.edit(|st| st.add_arrangement());
+        // La versión nueva está vacía: no debe pedir audio.
+        shared.load_queue.lock().unwrap().clear();
+        assert!(shared.edit(|st| st.switch_arrangement(0)));
+        let q = shared.load_queue.lock().unwrap();
+        assert_eq!(q.len(), 1, "una carga para la fuente de audio entrante");
+        assert_eq!(q[0].track, usize::MAX);
+        assert_eq!(q[0].scene as u64, src_id);
+        assert_eq!(q[0].path, "/audio/verso.wav");
+    }
+
+    #[test]
+    fn guardar_y_cargar_conserva_las_versiones() {
+        let dir = std::env::temp_dir().join(format!(
+            "lanzadera-arrange-versions-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("proyecto.lanzadera");
+        let path_s = path.to_string_lossy().into_owned();
+
+        let shared = SessionShared::new();
+        shared.edit(|st| st.arrangement.view.cursor_tick = 123);
+        shared.edit(|st| st.add_arrangement());
+        shared.edit(|st| {
+            st.arrangement.view.cursor_tick = 456;
+            st.rename_arrangement(1, "Directo");
+        });
+        shared.save_to_file(&path_s).unwrap();
+
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert!(json.contains("\"arrangements\""));
+
+        let other = SessionShared::new();
+        other.load_from_file(&path_s).unwrap();
+        {
+            let st = other.state.lock().unwrap();
+            assert_eq!(st.arrangements.len(), 2);
+            assert_eq!(st.active_arrangement, 1);
+            assert_eq!(st.arrangement.view.cursor_tick, 456);
+            assert_eq!(st.arrangements[0].arrangement.view.cursor_tick, 123);
+            assert_eq!(st.arrangements[1].name, "Directo");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

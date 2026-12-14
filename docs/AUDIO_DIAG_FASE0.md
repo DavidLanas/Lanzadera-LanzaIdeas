@@ -75,3 +75,17 @@ Casos: (a) vacío, (b) Groove samples 25 celdas, (c) Groove synth interno (sin c
 | vacío+Groove samples | 1024 | on | | | | | | |
 
 Criterio de aceptación (fase 6 del plan): el menor quantum estable en ese caso baja de 1024 a 512 como mínimo, sin cambios de sonido, sin regresiones en tests y sin nuevos usos de locks/alloc/E/S en el callback.
+
+## 7) Latencia MIDI de interpretación (notas en vivo)
+
+Antes, las notas del teclado MIDI pasaban por `ctrl_rx` y se drenaban en el frame de la UI: con el transporte parado la UI repinta cada 120–250 ms, así que una tecla podía esperar hasta eso antes de sonar (pitch bend y sustain incluidos).
+
+Ahora los comandos de interpretación (`LiveNoteOn/Off`, `LivePitchBend`, `LiveModWheel`, `LiveSustain`, `LivePadOn/Off`) van **directos** de los callbacks de `midir` a `live_rx` del motor, con la pista armada ya resuelta desde un atómico (`SessionShared::live_track`, publicado en `edit()`). El resto de comandos (transporte, botones, knobs) sigue por la UI.
+
+Latencia esperada tras el cambio ≈ 1 bloque de audio + el quantum del servidor:
+
+- quantum 256 (~5,3 ms), 512 (~10,7 ms), 1024 (~21,3 ms) a 48 kHz.
+- Forzar el quantum de PipeWire: `pw-metadata -n settings 0 clock.force-quantum 256`
+  (o `PIPEWIRE_LATENCY=256/48000` al lanzar).
+- En Preferencias → Audio, el buffer de la app es una petición; en PipeWire/JACK manda el servidor.
+

@@ -66,6 +66,9 @@ impl SessionState {
             self.arrangement.next_id = 1;
         }
         self.arrangement.normalize();
+        // Versiones de arrange: siembra "Arrange 1" en proyectos antiguos y
+        // sincroniza el slot activo con el `arrangement` vivo (fuente de verdad).
+        self.ensure_arrangement_slots();
         self.format_version = FORMAT_VERSION;
         self.sync_remote_controls();
         Ok(())
