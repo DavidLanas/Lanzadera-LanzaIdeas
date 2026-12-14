@@ -9,6 +9,7 @@ impl SessionView {
         egui::Window::new("Preferencias")
             .open(&mut open)
             .default_size([580.0, 440.0])
+            .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.prefs_tab, PrefsTab::Plugins, "Plugins");
@@ -556,6 +557,7 @@ impl SessionView {
                 .collapsible(false)
                 .resizable(true)
                 .default_width(560.0)
+                .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Buscar:");
@@ -604,6 +606,7 @@ impl SessionView {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
+                .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     ui.label(
                         egui::RichText::new("LANZADERA")

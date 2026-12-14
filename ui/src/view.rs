@@ -126,6 +126,21 @@ fn q_label(q: Quantize) -> &'static str {
         .unwrap_or("1 compás")
 }
 
+fn q_label_compact(q: Quantize) -> &'static str {
+    match q {
+        Quantize::Immediate => "Inm",
+        Quantize::ThirtySecond => "Q1/32",
+        Quantize::Sixteenth => "Q1/16",
+        Quantize::Eighth => "Q1/8",
+        Quantize::Quarter => "Q1/4",
+        Quantize::Half => "Q1/2",
+        Quantize::One => "Q1",
+        Quantize::Two => "Q2",
+        Quantize::Four => "Q4",
+        Quantize::Eight => "Q8",
+    }
+}
+
 fn trunc(s: &str, n: usize) -> String {
     if s.chars().count() > n {
         s.chars().take(n.saturating_sub(1)).collect::<String>() + "…"
@@ -1093,6 +1108,7 @@ impl SessionView {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, shared: &Arc<SessionShared>, audio_on: bool) {
+        self.dispatch_shortcuts(ctx, shared);
         // Notificación tipo showPopupNotification (solo controladores MIDI: cambios de modo)
         {
             let popup_on = lanzadera_core::config::get().popup_notifications;
@@ -1792,7 +1808,18 @@ impl SessionView {
 
     fn delete_clip_at(&mut self, shared: &SessionShared, t: usize, s: usize) {
         self.history_push_now(shared);
-        shared.apply_control(ControlCmd::StopClip { track: t as u8 });
+        let playing = matches!(
+            shared.rt.clip_state(t, s),
+            lanzadera_core::ClipState::Playing
+                | lanzadera_core::ClipState::Recording
+                | lanzadera_core::ClipState::Overdubbing
+                | lanzadera_core::ClipState::Triggered
+                | lanzadera_core::ClipState::Stopping
+                | lanzadera_core::ClipState::RecQueued
+        );
+        if playing {
+            shared.apply_control(ControlCmd::StopClip { track: t as u8 });
+        }
         shared.edit(|st| {
             if let Some(tr) = st.tracks.get_mut(t) {
                 if let Some(slot) = tr.clips.get_mut(s) {
@@ -1818,7 +1845,18 @@ impl SessionView {
         stop_target: bool,
     ) {
         if stop_target {
-            shared.apply_control(ControlCmd::StopClip { track: t as u8 });
+            let playing = matches!(
+                shared.rt.clip_state(t, s),
+                lanzadera_core::ClipState::Playing
+                    | lanzadera_core::ClipState::Recording
+                    | lanzadera_core::ClipState::Overdubbing
+                    | lanzadera_core::ClipState::Triggered
+                    | lanzadera_core::ClipState::Stopping
+                    | lanzadera_core::ClipState::RecQueued
+            );
+            if playing {
+                shared.apply_control(ControlCmd::StopClip { track: t as u8 });
+            }
         }
         clip.state = lanzadera_core::ClipState::Empty;
         shared.edit(|st| {

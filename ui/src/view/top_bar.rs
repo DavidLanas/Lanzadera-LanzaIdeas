@@ -583,14 +583,21 @@ impl SessionView {
         }
 
         // Metrónomo
+        let (metro_mode_cur, metro_sub_cur) = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            (st.metronome_mode, st.metronome_subdiv)
+        };
+        let metro_sfx = match metro_sub_cur { 2 => "1/16", 3 => "1/32", 1 => "1/8", _ => "1/4" };
+        let metro_mfx = match metro_mode_cur { 1 => "REC", 2 => "OFF", _ => "ON" };
+        let metro_label = if metronome { format!("{} {}", metro_mfx, metro_sfx) } else { "♪".to_string() };
         let metro_resp = ui.add(
-            egui::Button::new(egui::RichText::new("MET").size(13.0))
+            egui::Button::new(egui::RichText::new(metro_label).size(12.0))
                 .fill(if metronome {
                     theme().accent_gold.gamma_multiply(0.55)
                 } else {
                     theme().panel_raised
                 })
-                .min_size(vec2(36.0, 26.0)),
+                .min_size(vec2(if metronome { 58.0 } else { 30.0 }, 26.0)),
         );
         if metro_resp.clicked() {
             cmds.push(ControlCmd::ToggleMetronome);
@@ -627,28 +634,7 @@ impl SessionView {
         if metro_resp.hovered() {
             self.hover_hint = HoverHint::simple("Metrónomo: clic izq on/off, clic der opciones");
         }
-        if metronome {
-            let (mode, subdiv) = {
-                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                (st.metronome_mode, st.metronome_subdiv)
-            };
-            let sfx = match subdiv {
-                2 => "1/16",
-                3 => "1/32",
-                1 => "1/8",
-                _ => "1/4",
-            };
-            let mfx = match mode {
-                1 => "REC",
-                2 => "OFF",
-                _ => "ON",
-            };
-            ui.label(
-                egui::RichText::new(format!("{} {}", mfx, sfx))
-                    .size(9.0)
-                    .color(theme().accent_gold),
-            );
-        }
+
 
         ui.add_space(2.0);
         // Tempo
@@ -658,8 +644,8 @@ impl SessionView {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(egui::RichText::new("BPM").size(10.0).color(theme().text_dim));
-                if widgets::knob(ui, &mut bpm_f, 20.0, 666.0, 120.0, "BPM") {
+                ui.label(egui::RichText::new("BPM").size(10.0).color(theme().accent_gold));
+                if widgets::knob_compact(ui, &mut bpm_f, 20.0, 666.0, 120.0, "BPM") {
                     cmds.push(ControlCmd::SetTempo { bpm: bpm_f });
                 }
                 let bpm_text = format!("{:05.1}", bpm_f.clamp(20.0, 666.0));
@@ -703,118 +689,73 @@ impl SessionView {
             .arranger_capture
             .load(std::sync::atomic::Ordering::Relaxed);
         let rec_active = if arranger { master_rec } else { arrange_armed };
-        let rec_label = egui::RichText::new(if !arranger && arrange_armed {
-            "REC●"
-        } else {
-            "REC"
-        })
-        .size(12.0)
-        .strong()
-        .color(if rec_active {
-            Color32::WHITE
-        } else {
-            theme().text_dim
-        });
-        let rec_btn = ui.add(
-            egui::Button::new(rec_label)
-                .fill(if rec_active {
-                    theme().clip_rec.gamma_multiply(0.72)
+        let section_label = if arranger { "Live Jam" } else { "Rec Arrange" };
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(egui::RichText::new(section_label).size(8.5).color(theme().accent_gold));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let rec_label = egui::RichText::new(if !arranger && arrange_armed {
+                    "●"
                 } else {
-                    theme().panel_raised
+                    "REC"
                 })
-                .min_size(vec2(46.0, 26.0)),
-        );
-        if rec_btn.clicked() {
-            if arranger {
-                if master_rec {
-                    shared
-                        .master_rec_stop
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                } else {
-                    let path = self.master_rec_target();
-                    if let Ok(mut p) = shared.master_rec_path.lock() {
-                        *p = path.clone();
-                    }
-                    shared
-                        .master_rec_start
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    self.master_rec_started_at = self.now;
-                    self.master_rec_path = path;
-                }
-            } else if arrange_armed {
-                shared.finish_arranger_capture();
-                shared
-                    .arranger_capture
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
-                self.msg = "Captura al arranger desarmada".into();
-            } else {
-                shared
-                    .arranger_capture
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                let now_tick = shared
-                    .capture_tick
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                let n_tracks = { shared.state.lock().unwrap().tracks.len() };
-                for t in 0..n_tracks {
-                    let scene = shared.rt.active_scene(t);
-                    if let Some(sc) = scene {
-                        let playing_now = matches!(
-                            shared.rt.clip_state(t, sc as usize),
-                            lanzadera_core::ClipState::Playing
-                        );
-                        if playing_now {
-                            shared.apply_arranger_capture(
-                                lanzadera_engine::capture::CaptureEvent {
-                                    track: t as u8,
-                                    scene: sc as u8,
-                                    at_tick: now_tick,
-                                    kind: lanzadera_engine::capture::CAPTURE_START,
-                                },
-                            );
+                .size(11.0)
+                .strong()
+                .color(if rec_active { Color32::WHITE } else { theme().text_dim });
+                let rec_btn = ui.add(
+                    egui::Button::new(rec_label)
+                        .fill(if rec_active { theme().clip_rec.gamma_multiply(0.72) } else { theme().panel_raised })
+                        .min_size(vec2(34.0, 22.0)),
+                );
+                if rec_btn.clicked() {
+                    if arranger {
+                        if master_rec {
+                            shared.master_rec_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            let path = self.master_rec_target();
+                            if let Ok(mut p) = shared.master_rec_path.lock() { *p = path.clone(); }
+                            shared.master_rec_start.store(true, std::sync::atomic::Ordering::Relaxed);
+                            self.master_rec_started_at = self.now;
+                            self.master_rec_path = path;
                         }
+                    } else if arrange_armed {
+                        shared.finish_arranger_capture();
+                        shared.arranger_capture.store(false, std::sync::atomic::Ordering::Relaxed);
+                        self.msg = "Captura al arranger desarmada".into();
+                    } else {
+                        shared.arranger_capture.store(true, std::sync::atomic::Ordering::Relaxed);
+                        let now_tick = shared.capture_tick.load(std::sync::atomic::Ordering::Relaxed);
+                        let n_tracks = { shared.state.lock().unwrap().tracks.len() };
+                        for t in 0..n_tracks {
+                            let scene = shared.rt.active_scene(t);
+                            if let Some(sc) = scene {
+                                let playing_now = matches!(shared.rt.clip_state(t, sc as usize), lanzadera_core::ClipState::Playing);
+                                if playing_now {
+                                    shared.apply_arranger_capture(lanzadera_engine::capture::CaptureEvent {
+                                        track: t as u8, scene: sc as u8, at_tick: now_tick, kind: lanzadera_engine::capture::CAPTURE_START,
+                                    });
+                                }
+                            }
+                        }
+                        self.msg = if playing { "Captura al arranger armada (grabando lo que ya suena)".into() } else { "Captura al arranger armada (inicia con Play o lanzando escena)".into() };
                     }
                 }
-                self.msg = if playing {
-                    "Captura al arranger armada (grabando lo que ya suena)".into()
-                } else {
-                    "Captura al arranger armada (inicia con Play o lanzando escena)".into()
-                };
-            }
-        }
-        let rec_tip = if arranger {
-            if master_rec {
-                "Detener y guardar la captura en WAV estéreo"
-            } else {
-                "REC global: graba la mezcla en vivo (estéreo) a un archivo WAV"
-            }
-        } else if arrange_armed {
-            "Desarmar captura de improvisación al arranger"
-        } else {
-            "Armar captura: grabará lanzamientos de escenas de Clip Launch en el Arranger (inicia con Play o al lanzar escena)"
-        };
-        if rec_btn.hovered() {
-            self.hover_hint = HoverHint::simple(rec_tip);
-        }
-        rec_btn.on_hover_text(rec_tip);
+                let rec_tip = if arranger {
+                    if master_rec { "Detener y guardar la captura en WAV estéreo" } else { "REC global: graba la mezcla en vivo (estéreo) a un archivo WAV" }
+                } else if arrange_armed { "Desarmar captura de improvisación al arranger" } else { "Armar captura: grabará lanzamientos de escenas de Clip Launch en el Arranger (inicia con Play o al lanzar escena)" };
+                if rec_btn.hovered() { self.hover_hint = HoverHint::simple(rec_tip); }
+                rec_btn.on_hover_text(rec_tip);
 
-        let to_arr = ui
-            .add(
-                egui::Button::new(egui::RichText::new("→A").size(12.0))
-                    .fill(theme().panel_raised)
-                    .min_size(vec2(32.0, 26.0)),
-            )
-            .on_hover_text("Cambiar la reproducción de todas las pistas al Arranger");
-        if to_arr.clicked() {
-            shared.edit(|st| {
-                for tr in st.tracks.iter_mut() {
-                    tr.source_mode = lanzadera_core::TrackSourceMode::Arranger;
+                let to_arr = ui.add(egui::Button::new(egui::RichText::new("→A").size(11.0)).fill(theme().panel_raised).min_size(vec2(28.0, 22.0)))
+                    .on_hover_text("Cambiar la reproducción de todas las pistas al Arranger");
+                if to_arr.clicked() {
+                    shared.edit(|st| { for tr in st.tracks.iter_mut() { tr.source_mode = lanzadera_core::TrackSourceMode::Arranger; } });
+                    self.msg = "Reproducción devuelta al Arranger".into();
                 }
+                if to_arr.hovered() { self.hover_hint = HoverHint::simple("Switch playback to Arranger (todas las pistas)"); }
             });
-            self.msg = "Reproducción devuelta al Arranger".into();
-        }
-        if to_arr.hovered() {
-            self.hover_hint = HoverHint::simple("Switch playback to Arranger (todas las pistas)");
-        }
+        });
         if arranger && master_rec {
             let secs = (self.now - self.master_rec_started_at).max(0.0);
             ui.label(
@@ -850,11 +791,10 @@ impl SessionView {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(egui::RichText::new("Q").size(10.0).color(theme().text_dim));
                 let mut q_mut = q;
                 egui::ComboBox::from_id_source("quantize_global")
-                    .width(90.0)
-                    .selected_text(q_label(q))
+                    .width(58.0)
+                    .selected_text(q_label_compact(q))
                     .show_ui(ui, |ui| {
                         for (qq, lbl) in Q_LIST {
                             ui.selectable_value(&mut q_mut, qq, lbl);
@@ -863,6 +803,23 @@ impl SessionView {
                 if q_mut != q {
                     *new_q = Some(q_mut);
                 }
+                ui.add_space(4.0);
+                ui.separator();
+                let (tempo, playing) = {
+                    let st = shared.state.lock().unwrap();
+                    (st.tempo.max(1.0), st.playing)
+                };
+                let ticks = shared.transport_ticks.load(std::sync::atomic::Ordering::Relaxed);
+                let secs_total = (ticks as f64 / lanzadera_core::PPQ as f64) * (60.0 / tempo as f64);
+                let mm = (secs_total as u64) / 60;
+                let ss = (secs_total as u64) % 60;
+                let ms = ((secs_total * 10.0) as u64) % 10;
+                let time_text = format!("{:02}:{:02}.{}", mm, ss, ms);
+                let (tr, _) = ui.allocate_exact_size(vec2(62.0, 22.0), Sense::hover());
+                ui.painter().rect_filled(tr, Rounding::same(3.0), Color32::from_rgb(18, 24, 30));
+                ui.painter().rect_stroke(tr, Rounding::same(3.0), Stroke::new(1.0, Color32::from_rgb(55, 70, 85)));
+                let col = if playing { Color32::from_rgb(140, 220, 255) } else { Color32::from_rgb(120, 150, 170) };
+                ui.painter().text(tr.center(), Align2::CENTER_CENTER, time_text, FontId::monospace(13.0), col);
             },
         );
     }
@@ -1152,24 +1109,6 @@ impl SessionView {
             )
             .on_hover_text(format!("Ruta WAV: {}", self.master_rec_path));
         }
-        let peak = shared.rt.peak(lanzadera_core::MAX_TRACKS);
-        let db = if peak <= 0.00001 {
-            -60.0
-        } else {
-            (20.0 * peak.max(1e-6).log10()).max(-60.0)
-        };
-        let col = if db > -1.0 {
-            theme().clip_rec
-        } else if db > -6.0 {
-            theme().accent_gold
-        } else {
-            theme().text_dim
-        };
-        ui.label(
-            egui::RichText::new(format!("OUT {db:+.1} dB"))
-                .size(9.0)
-                .color(col),
-        )
-        .on_hover_text("Nivel de salida máster (pico)");
+
     }
 }
