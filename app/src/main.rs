@@ -24,6 +24,11 @@ struct MidiEntry {
     leds: Option<lanzadera_controller::leds::LedHandle>,
 }
 
+struct ProjectTab {
+    view: SessionView,
+    state_json: String,
+}
+
 struct LanzaderaApp {
     midi_entries: Vec<MidiEntry>,
     last_midi_scan: Instant,
@@ -31,12 +36,188 @@ struct LanzaderaApp {
     legacy_midi: bool,
     shared: Arc<SessionShared>,
     view: SessionView,
+    tabs: Vec<ProjectTab>,
+    active_tab: usize,
     _audio: Option<AudioHandle>,
     _conns: Vec<lanzadera_controller::MidiConn>,
     _leds: Option<lanzadera_controller::leds::LedHandle>,
     _kl_leds: Option<lanzadera_controller::keylab_leds::KeylabLedHandle>,
     #[allow(dead_code)] // El hilo vive hasta que el programa termina
     taps: Vec<Instant>,
+}
+
+impl LanzaderaApp {
+    fn sync_tabs_ui(&mut self) {
+        let active = self.active_tab;
+        let audio_on = self._audio.is_some();
+        let infos: Vec<lanzadera_ui::view::ProjectTabUi> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let (name, dirty) = if i == active {
+                    (self.view.project_name(), self.view.is_dirty())
+                } else {
+                    (t.view.project_name(), t.view.is_dirty())
+                };
+                lanzadera_ui::view::ProjectTabUi { name, dirty, engine_on: audio_on && i == active }
+            })
+            .collect();
+        self.view.project_tabs = infos;
+        self.view.active_project_tab = active;
+    }
+
+    fn stop_engine(&mut self) {
+        if let Some(a) = self._audio.as_mut() {
+            a.capture_plugin_states(&self.shared);
+        }
+        self._audio = None;
+    }
+
+    fn snapshot_active_to_tab(&mut self) {
+        let json = self.shared.snapshot_json().unwrap_or_else(|_| "{}".into());
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.state_json = json;
+            // view activo se guarda al cambiar de pestaña (swap); aquí solo refresca json.
+        }
+    }
+
+    fn store_active_view(&mut self) {
+        let json = self.shared.snapshot_json().unwrap_or_else(|_| "{}".into());
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.state_json = json;
+            tab.view = std::mem::take(&mut self.view);
+        }
+    }
+
+    fn switch_to_tab(&mut self, idx: usize) {
+        if idx == self.active_tab || idx >= self.tabs.len() { return; }
+        if self.view.save_pending() {
+            self.view.msg = "Espera a que termine el guardado antes de cambiar de pestaña".into();
+            return;
+        }
+        let clip_cb = self.view.clip_clipboard.clone();
+        let arr_cb = self.view.arranger_clipboard.clone();
+        self.stop_engine();
+        self.store_active_view();
+        self.active_tab = idx;
+        let json = self.tabs[idx].state_json.clone();
+        let mut view = std::mem::take(&mut self.tabs[idx].view);
+        view.clip_clipboard = clip_cb;
+        view.arranger_clipboard = arr_cb;
+        match self.shared.load_state_json(&json) {
+            Ok(()) => {
+                view.window_layout_apply_frames = 3;
+                view.apply_window_layout_from_state(&self.shared);
+                view.apply_groove_samples_root_from_state(&self.shared);
+                view.reset_dirty_baseline();
+                view.msg = "Proyecto listo (motor desactivado)".into();
+            }
+            Err(e) => view.msg = format!("⚠ No se pudo cargar la pestaña: {}", e),
+        }
+        lanzadera_engine::state_ctl::skip_capture_on_next_restart();
+        self.shared.audio_restart.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.view = view;
+    }
+
+    fn new_tab(&mut self) {
+        if self.view.save_pending() { self.view.msg = "Espera a que termine el guardado".into(); return; }
+        let clip_cb = self.view.clip_clipboard.clone();
+        let arr_cb = self.view.arranger_clipboard.clone();
+        self.stop_engine();
+        self.store_active_view();
+        self.shared.new_project();
+        lanzadera_engine::state_ctl::skip_capture_on_next_restart();
+        self.shared.audio_restart.store(false, std::sync::atomic::Ordering::Relaxed);
+        let mut view = SessionView::default();
+        view.recent_projects = SessionView::load_recent_projects();
+        view.window_layout_apply_frames = 3;
+        view.apply_window_layout_from_state(&self.shared);
+        view.reset_dirty_baseline();
+        view.clip_clipboard = clip_cb;
+        view.arranger_clipboard = arr_cb;
+        view.msg = "Proyecto nuevo (motor desactivado)".into();
+        self.tabs.push(ProjectTab { view: SessionView::default(), state_json: String::new() });
+        self.active_tab = self.tabs.len() - 1;
+        self.view = view;
+        self.snapshot_active_to_tab();
+    }
+
+    fn open_path_new_tab(&mut self, path: String) {
+        if self.view.save_pending() { self.view.msg = "Espera a que termine el guardado".into(); return; }
+        let clip_cb = self.view.clip_clipboard.clone();
+        let arr_cb = self.view.arranger_clipboard.clone();
+        self.stop_engine();
+        self.store_active_view();
+        let mut view = SessionView::default();
+        view.recent_projects = SessionView::load_recent_projects();
+        view.project_open(&self.shared, path);
+        // project_open pide reinicio de audio; en pestañas el motor queda apagado.
+        self.shared.audio_restart.store(false, std::sync::atomic::Ordering::Relaxed);
+        lanzadera_engine::state_ctl::skip_capture_on_next_restart();
+        view.clip_clipboard = clip_cb;
+        view.arranger_clipboard = arr_cb;
+        view.msg = format!("{} (motor desactivado)", view.msg);
+        let json = self.shared.snapshot_json().unwrap_or_else(|_| "{}".into());
+        self.tabs.push(ProjectTab { view: SessionView::default(), state_json: json });
+        self.active_tab = self.tabs.len() - 1;
+        self.view = view;
+    }
+
+    fn close_tab(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 || idx >= self.tabs.len() {
+            if self.tabs.len() <= 1 { self.view.msg = "No se puede cerrar la única pestaña".into(); }
+            return;
+        }
+        if idx == self.active_tab {
+            if self.view.is_dirty() {
+                self.view.msg = "Guarda o descarta cambios antes de cerrar esta pestaña".into();
+                return;
+            }
+            let clip_cb = self.view.clip_clipboard.clone();
+            let arr_cb = self.view.arranger_clipboard.clone();
+            self.stop_engine();
+            self.tabs.remove(idx);
+            self.active_tab = idx.saturating_sub(1).min(self.tabs.len().saturating_sub(1));
+            let json = self.tabs[self.active_tab].state_json.clone();
+            let mut view = std::mem::take(&mut self.tabs[self.active_tab].view);
+            view.clip_clipboard = clip_cb;
+            view.arranger_clipboard = arr_cb;
+            match self.shared.load_state_json(&json) {
+                Ok(()) => {
+                    view.window_layout_apply_frames = 3;
+                    view.apply_window_layout_from_state(&self.shared);
+                    view.apply_groove_samples_root_from_state(&self.shared);
+                    view.msg = "Proyecto listo (motor desactivado)".into();
+                }
+                Err(e) => view.msg = format!("⚠ No se pudo cargar la pestaña: {}", e),
+            }
+            lanzadera_engine::state_ctl::skip_capture_on_next_restart();
+            self.shared.audio_restart.store(false, std::sync::atomic::Ordering::Relaxed);
+            self.view = view;
+        } else {
+            if self.tabs[idx].view.is_dirty() {
+                self.view.msg = "Guarda o descarta cambios antes de cerrar esa pestaña".into();
+                return;
+            }
+            self.tabs.remove(idx);
+            if self.active_tab > idx { self.active_tab -= 1; }
+        }
+    }
+
+    fn handle_tab_action(&mut self) {
+        let Some(action) = self.view.pending_tab_action.take() else { return; };
+        match action {
+            lanzadera_ui::view::TabAction::Select(i) => self.switch_to_tab(i),
+            lanzadera_ui::view::TabAction::Close(i) => self.close_tab(i),
+            lanzadera_ui::view::TabAction::New => self.new_tab(),
+            lanzadera_ui::view::TabAction::Open => {
+                // reutiliza el diálogo de abrir existente
+                self.view.request_project_open_dialog();
+            }
+            lanzadera_ui::view::TabAction::OpenPath(p) => self.open_path_new_tab(p),
+        }
+    }
 }
 
 impl LanzaderaApp {
@@ -480,7 +661,9 @@ impl eframe::App for LanzaderaApp {
         // Mantener el banco global de patrones al día para que editar un patrón
         // actualice todos los clips Groove que lo comparten (una vez por frame).
         self.shared.sync_groove_bank();
+        self.sync_tabs_ui();
         self.view.show(ctx, &self.shared, self._audio.is_some());
+        self.handle_tab_action();
         // Cerrar automatización `Touch` al soltar mouse/control. `Latch` no se cancela.
         if ctx.input(|i| i.pointer.any_released()) {
             self.shared.apply_control(ControlCmd::AutomationTouchEnd);
@@ -646,6 +829,8 @@ fn main() {
                 lanzadera_engine::clap_services::mark_main_thread();
             }
 
+            let initial_json = app_shared.snapshot_json().unwrap_or_else(|_| "{}".into());
+            let initial_tab = ProjectTab { view: SessionView::default(), state_json: initial_json };
             Ok(Box::new(LanzaderaApp {
                 midi_entries: Vec::new(),
                 last_midi_scan: Instant::now()
@@ -654,6 +839,8 @@ fn main() {
                 legacy_midi: midi,
                 shared: app_shared,
                 view,
+                tabs: vec![initial_tab],
+                active_tab: 0,
                 _audio: audio,
                 _conns: conns,
                 _leds: leds,

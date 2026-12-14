@@ -556,6 +556,22 @@ pub struct ClipClipboard {
     pub sample: Option<std::sync::Arc<lanzadera_engine::shared::SampleData>>,
 }
 
+#[derive(Clone, Debug)]
+pub struct ProjectTabUi {
+    pub name: String,
+    pub dirty: bool,
+    pub engine_on: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum TabAction {
+    Select(usize),
+    Close(usize),
+    New,
+    Open,
+    OpenPath(String),
+}
+
 pub struct SessionView {
     pub windows: WindowState,
     /// Modo de pantalla: Launcher (floating windows) o Arranger (timeline docked).
@@ -690,6 +706,10 @@ pub struct SessionView {
     pub project_path: String,
     /// Proyectos recientes (más nuevo primero, máx. 10). Se guardan en ~/.config/lanzadera/recent.txt
     pub recent_projects: Vec<String>,
+    /// Pestañas de proyecto (UI). La app es la fuente de verdad.
+    pub project_tabs: Vec<ProjectTabUi>,
+    pub active_project_tab: usize,
+    pub pending_tab_action: Option<TabAction>,
     /// Diálogo de archivo nativo en curso (corre en un hilo aparte para no congelar la UI).
     pub dialog_rx: Option<std::sync::mpsc::Receiver<(DialogKind, Option<std::path::PathBuf>)>>,
     /// Alternativa por ruta escrita, por si el sistema no tiene diálogos nativos.
@@ -863,6 +883,9 @@ impl Default for SessionView {
             },
             project_path: "proyecto.lanzadera".into(),
             recent_projects: Self::load_recent_projects(),
+            project_tabs: vec![ProjectTabUi { name: "sin_titulo".into(), dirty: false, engine_on: false }],
+            active_project_tab: 0,
+            pending_tab_action: None,
             dialog_rx: None,
             path_prompt: None,
             show_shortcuts: false,
@@ -924,6 +947,11 @@ impl Default for SessionView {
 impl SessionView {
     pub fn take_native_gui_requests(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.pending_native_gui)
+    }
+    pub fn is_dirty(&self) -> bool { self.dirty }
+    pub fn save_pending(&self) -> bool { self.save_pending }
+    pub fn request_project_open_dialog(&mut self) {
+        self.spawn_file_dialog(DialogKind::Open);
     }
 
     pub fn show(&mut self, ctx: &egui::Context, shared: &Arc<SessionShared>, audio_on: bool) {

@@ -832,6 +832,13 @@ impl SessionView {
                         if ui.add_enabled(has_gui, egui::Button::new(label)).clicked() {
                             lanzadera_engine::clap_gui::request_toggle(t);
                         }
+                        if ui
+                            .add_enabled(cur.is_some(), egui::Button::new("⚙ Parámetros"))
+                            .on_hover_text("Ver y editar parámetros del plugin y guardar presets de parámetros")
+                            .clicked()
+                        {
+                            self.plugin_windows.open(crate::plugin_window::PluginWindowTarget::Instrument { track: t });
+                        }
                         if lanzadera_engine::CLAP_ENABLED
                             && ui
                                 .button("🔍 CLAP")
@@ -1009,6 +1016,18 @@ impl SessionView {
                                                 .clicked()
                                             {
                                                 lanzadera_engine::clap_gui::request_toggle(gui_id);
+                                            }
+                                            if ui
+                                                .button("⚙")
+                                                .on_hover_text("Parámetros y presets de parámetros")
+                                                .clicked()
+                                            {
+                                                let tgt = if target == BrowserTarget::NoteFx {
+                                                    crate::plugin_window::PluginWindowTarget::NoteFx { track: t, slot: i }
+                                                } else {
+                                                    crate::plugin_window::PluginWindowTarget::Fx { track: t, slot: i }
+                                                };
+                                                self.plugin_windows.open(tgt);
                                             }
                                             let mut by = slot.bypass;
                                             if ui

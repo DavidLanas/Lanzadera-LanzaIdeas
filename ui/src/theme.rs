@@ -617,7 +617,7 @@ pub const LNX_OCEAN: Theme = Theme {
     piano_note: Color32::from_rgb(110, 168, 254),
     piano_head: Color32::from_rgb(130, 180, 255),
     accent_gold: Color32::from_rgb(200, 165, 80),
-    accent_green: Color32::from_rgb(229, 56, 59),
+    accent_green: Color32::from_rgb(63, 212, 90),
     bg: Color32::from_rgb(14, 15, 18),
     panel: Color32::from_rgb(21, 22, 26),
     panel_raised: Color32::from_rgb(27, 29, 34),

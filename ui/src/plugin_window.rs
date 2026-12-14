@@ -1,65 +1,109 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 David Lanas
-//! Ventana flotante de plugin (Fase 3H).
+//! Ventana flotante de plugin con parámetros genéricos + presets.
 //!
-//! Muestra los parámetros de un plugin CLAP/VST3 en una ventana egui independiente
-//! por pista, con buscador y botón para abrir la GUI nativa del plugin.
-//!
-//! # Atribución
-//! Lógica de señalización de GUI nativa inspirada en el patrón de ventanas
-//! flotantes de LMMS (GPL-2+) y Lemon Studio (MIT). Los widgets egui son propios.
-//!
-//! La GUI nativa CLAP usa la extensión `clap_plugin_gui` vía `clack-extensions 0.2`
-//! (MIT/Apache-2.0). En modo flotante (`is_floating = true`), el plugin crea su
-//! propia ventana OS sin necesitar un XID de padre — compatible con X11 y Wayland.
+//! Muestra parámetros (nombre, valor 0..1) de un plugin de instrumento o de
+//! cadena (Note FX / FX) y permite guardar/cargar presets de parámetros. El
+//! preset de parámetros es una instantánea de valores (no depende de getState),
+//! útil para plugins cuyo estado no se guarda bien (p. ej. algunos VST3 bajo Wine).
 
 use crate::theme::theme;
 use egui::{Color32, FontId, RichText, Slider, Stroke};
+use lanzadera_core::remote::DeviceRef;
 use lanzadera_engine::shared::SessionShared;
 
-/// Estado de la ventana de plugin para una pista concreta.
-#[derive(Default)]
-pub struct PluginParamWindow {
-    pub track: usize,
-    pub open: bool,
-    pub search: String,
-    pub native_requested: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginWindowTarget {
+    Instrument { track: usize },
+    NoteFx { track: usize, slot: usize },
+    Fx { track: usize, slot: usize },
 }
 
-impl PluginParamWindow {
-    pub fn new(track: usize) -> Self {
-        Self {
-            track,
-            open: false,
-            search: String::new(),
-            native_requested: false,
+impl PluginWindowTarget {
+    fn track(self) -> usize {
+        match self {
+            Self::Instrument { track } | Self::NoteFx { track, .. } | Self::Fx { track, .. } => {
+                track
+            }
+        }
+    }
+    fn kind_slot(self) -> (u8, usize) {
+        match self {
+            Self::Instrument { .. } => (0, 0),
+            Self::NoteFx { slot, .. } => (1, slot),
+            Self::Fx { slot, .. } => (2, slot),
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Instrument { .. } => "Instrumento",
+            Self::NoteFx { .. } => "Note FX",
+            Self::Fx { .. } => "FX",
         }
     }
 }
 
-/// Conjunto de ventanas de plugin (una por pista, se expande bajo demanda).
+#[derive(Clone, Debug)]
+struct ParamRow {
+    id: String,
+    name: String,
+    value: f32,
+}
+
+#[derive(Clone, Debug)]
+struct WindowSnapshot {
+    plugin_name: String,
+    plugin_path: String,
+    plugin_id: String,
+    format: String,
+    params: Vec<ParamRow>,
+    device: DeviceRef,
+    gui_id: Option<usize>,
+    has_gui: bool,
+    gui_open: bool,
+    missing: bool,
+}
+
+/// Estado de una ventana de plugin.
+pub struct PluginParamWindow {
+    pub target: PluginWindowTarget,
+    pub open: bool,
+    pub search: String,
+    pub preset_name: String,
+    pub selected_preset: Option<String>,
+    preset_status: String,
+}
+
+impl PluginParamWindow {
+    pub fn new(target: PluginWindowTarget) -> Self {
+        Self {
+            target,
+            open: false,
+            search: String::new(),
+            preset_name: String::new(),
+            selected_preset: None,
+            preset_status: String::new(),
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct PluginWindows {
     pub windows: Vec<PluginParamWindow>,
 }
 
-impl Default for PluginWindows {
-    fn default() -> Self {
-        Self {
-            windows: Vec::new(),
-        }
-    }
-}
-
 impl PluginWindows {
-    pub fn open(&mut self, t: usize) {
-        while self.windows.len() <= t {
-            self.windows
-                .push(PluginParamWindow::new(self.windows.len()));
+    pub fn open(&mut self, target: PluginWindowTarget) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.target == target) {
+            w.open = true;
+            return;
         }
-        self.windows[t].open = true;
-        self.windows[t].native_requested = false;
+        let mut w = PluginParamWindow::new(target);
+        w.open = true;
+        self.windows.push(w);
     }
 
+    /// Devuelve los gui_id de plugins nativos CLAP cuya GUI se pidió abrir/cerrar.
     pub fn show(&mut self, ctx: &egui::Context, shared: &SessionShared) -> Vec<usize> {
         let mut native_requests = Vec::new();
         for w in self.windows.iter_mut() {
@@ -74,57 +118,159 @@ impl PluginWindows {
     }
 }
 
+fn plugin_name_from_path(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path)
+        .trim_end_matches(".clap")
+        .trim_end_matches(".vst3")
+        .to_string()
+}
+
+fn format_from_path(path: &str) -> String {
+    let ext = path.rsplit('.').next().unwrap_or("").to_lowercase();
+    match ext.as_str() {
+        "clap" => "clap".into(),
+        "vst3" => "vst3".into(),
+        _ => ext,
+    }
+}
+
+fn snapshot_for(shared: &SessionShared, target: PluginWindowTarget) -> Option<WindowSnapshot> {
+    let st = shared.state.lock().ok()?;
+    let t = target.track();
+    let tr = st.tracks.get(t)?;
+    match target {
+        PluginWindowTarget::Instrument { track } => {
+            let path = tr.plugin_path.clone().unwrap_or_default();
+            if path.is_empty() {
+                return Some(WindowSnapshot {
+                    plugin_name: "Instrumento".into(),
+                    plugin_path: String::new(),
+                    plugin_id: String::new(),
+                    format: String::new(),
+                    params: Vec::new(),
+                    device: DeviceRef::Instrument,
+                    gui_id: Some(track),
+                    has_gui: false,
+                    gui_open: false,
+                    missing: true,
+                });
+            }
+            let plugin_id = tr.plugin_id.clone().unwrap_or_else(|| plugin_name_from_path(&path));
+            let (has_gui, gui_open) = lanzadera_engine::clap_gui::state(track);
+            let params = tr
+                .plugin_params
+                .iter()
+                .map(|(id, name, value)| ParamRow {
+                    id: id.clone(),
+                    name: name.clone(),
+                    value: *value,
+                })
+                .collect();
+            Some(WindowSnapshot {
+                plugin_name: plugin_name_from_path(&path),
+                plugin_path: path.clone(),
+                plugin_id,
+                format: format_from_path(&path),
+                params,
+                device: DeviceRef::Instrument,
+                gui_id: Some(track),
+                has_gui,
+                gui_open,
+                missing: false,
+            })
+        }
+        PluginWindowTarget::NoteFx { track, slot } | PluginWindowTarget::Fx { track, slot } => {
+            let is_note = matches!(target, PluginWindowTarget::NoteFx { .. });
+            let chain = if is_note { &tr.note_fx_chain } else { &tr.fx_chain };
+            let sl = chain.get(slot)?;
+            let path = sl.path.clone();
+            let slot_uid = sl.slot_uid;
+            let device = if is_note {
+                DeviceRef::NoteFx { slot_uid }
+            } else {
+                DeviceRef::Fx { slot_uid }
+            };
+            let params = tr
+                .remote_controls
+                .container_ref(device)
+                .map(|c| {
+                    c.params
+                        .iter()
+                        .map(|(id, name, value)| ParamRow {
+                            id: id.clone(),
+                            name: name.clone(),
+                            value: *value,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let gui_id = if is_note {
+                lanzadera_engine::clap_gui::nfx_gui_id(track, slot)
+            } else {
+                lanzadera_engine::clap_gui::fx_gui_id(track, slot)
+            };
+            let (has_gui, gui_open) = lanzadera_engine::clap_gui::state(gui_id);
+            let plugin_id = sl.id.clone().unwrap_or_else(|| plugin_name_from_path(&path));
+            Some(WindowSnapshot {
+                plugin_name: plugin_name_from_path(&path),
+                plugin_path: path.clone(),
+                plugin_id,
+                format: format_from_path(&path),
+                params,
+                device,
+                gui_id: Some(gui_id),
+                has_gui,
+                gui_open,
+                missing: false,
+            })
+        }
+    }
+}
+
 fn show_one(
     ctx: &egui::Context,
     w: &mut PluginParamWindow,
     shared: &SessionShared,
 ) -> Option<usize> {
-    let t = w.track;
-
-    let (plugin_name, plugin_path, params) = {
-        let st = shared.state.lock().unwrap();
-        let tr = st.tracks.get(t)?;
-        let name = tr
-            .plugin_path
-            .as_deref()
-            .and_then(|p| p.rsplit('/').next())
-            .unwrap_or("Plugin")
-            .trim_end_matches(".clap")
-            .trim_end_matches(".vst3")
-            .to_string();
-        let path = tr.plugin_path.clone().unwrap_or_default();
-        let params = tr.plugin_params.clone();
-        (name, path, params)
+    let Some(snap) = snapshot_for(shared, w.target) else {
+        w.open = false;
+        return None;
     };
-
-    if plugin_path.is_empty() {
+    if snap.missing {
         w.open = false;
         return None;
     }
 
-    let title = format!("{} — Pista {}", plugin_name, t + 1);
+    let t = w.target.track();
+    let title = format!("{} — {} · P{}", snap.plugin_name, w.target.label(), t + 1);
     let mut native_requested = None;
     let mut open = w.open;
+    let mut apply_param_preset: Option<std::path::PathBuf> = None;
+    let mut save_params = false;
 
     egui::Window::new(&title)
-        .id(egui::Id::new(("plugin_window", t)))
+        .id(egui::Id::new(("plugin_window", w.target.kind_slot(), t)))
         .open(&mut open)
-        .default_size([340.0, 480.0])
-        .min_size([260.0, 200.0])
+        .default_size([380.0, 520.0])
+        .min_size([280.0, 220.0])
         .resizable(true)
         .collapsible(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(&plugin_name)
+                    RichText::new(&snap.plugin_name)
                         .strong()
                         .size(13.0)
                         .color(theme().accent),
                 )
-                .on_hover_text(&plugin_path);
+                .on_hover_text(&snap.plugin_path);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if lanzadera_engine::CLAP_ENABLED {
-                        let btn = egui::Button::new("🖥 GUI nativa")
+                    if let Some(gui_id) = snap.gui_id {
+                        let label = if snap.gui_open { "🖥 Cerrar GUI" } else { "🖥 GUI nativa" };
+                        let btn = egui::Button::new(label)
                             .fill(Color32::from_rgb(
                                 theme().panel.r().saturating_add(20),
                                 theme().panel.g().saturating_add(20),
@@ -132,142 +278,163 @@ fn show_one(
                             ))
                             .stroke(Stroke::new(1.0, theme().accent.gamma_multiply(0.6)));
                         if ui
-                            .add(btn)
-                            .on_hover_text(
-                                "Abre la interfaz gráfica propia del plugin (ventana flotante).\n\
-                             Requiere que el plugin soporte el modo flotante CLAP GUI.",
-                            )
+                            .add_enabled(snap.has_gui || snap.gui_open, btn)
+                            .on_hover_text("Abre/cierra la interfaz nativa del plugin (si el plugin la ofrece).")
                             .clicked()
                         {
-                            native_requested = Some(t);
+                            native_requested = Some(gui_id);
                         }
                     }
                 });
             });
+
+            ui.separator();
+            ui.label(RichText::new("Preset de parámetros").size(10.0).color(theme().text_dim));
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut w.preset_name).desired_width(140.0).hint_text("nombre preset"));
+                if ui.button("Guardar").on_hover_text("Guarda los valores actuales de los parámetros (no depende del estado interno del plugin).").clicked() {
+                    save_params = true;
+                }
+            });
+            let presets = lanzadera_engine::plugin_param_preset_list(&snap.format, &snap.plugin_id);
+            ui.horizontal(|ui| {
+                let selected = w.selected_preset.clone().unwrap_or_else(|| "(ninguno)".into());
+                egui::ComboBox::from_id_source(("param_preset", w.target.kind_slot(), t))
+                    .selected_text(trunc(&selected, 24))
+                    .show_ui(ui, |ui| {
+                        for p in &presets {
+                            ui.selectable_value(&mut w.selected_preset, Some(p.name.clone()), &p.name);
+                        }
+                    });
+                if ui.button("Cargar").on_hover_text("Aplica el preset de parámetros seleccionado.").clicked() {
+                    if let Some(name) = &w.selected_preset {
+                        let dir = {
+                            let base = std::env::var_os("XDG_CONFIG_HOME")
+                                .map(std::path::PathBuf::from)
+                                .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+                                .unwrap_or_else(|| std::path::PathBuf::from(".lanzadera"));
+                            base.join("lanzadera/presets")
+                                .join(sanitize(&snap.format))
+                                .join(sanitize(&snap.plugin_id))
+                                .join("__params")
+                                .join(format!("{}.json", sanitize(name)))
+                        };
+                        apply_param_preset = Some(dir);
+                    }
+                }
+            });
+            if !w.preset_status.is_empty() {
+                ui.label(RichText::new(&w.preset_status).size(9.0).color(theme().text_dim));
+            }
             ui.separator();
 
-            if params.is_empty() {
+            if snap.params.is_empty() {
                 ui.label(
                     RichText::new("Sin parámetros expuestos por este plugin.")
                         .size(11.0)
                         .color(theme().text_dim),
                 );
-                return;
-            }
-
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("🔍").size(11.0));
-                ui.text_edit_singleline(&mut w.search);
-                if ui.small_button("✖").on_hover_text("Limpiar").clicked() {
-                    w.search.clear();
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let visible = if w.search.is_empty() {
-                        params.len()
-                    } else {
-                        params
-                            .iter()
-                            .filter(|(_, n, _)| filter_match(n, &w.search))
-                            .count()
-                    };
-                    ui.label(
-                        RichText::new(format!("{}/{}", visible, params.len()))
-                            .size(9.0)
-                            .color(theme().text_dim),
-                    );
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("🔍").size(11.0));
+                    ui.text_edit_singleline(&mut w.search);
+                    if ui.small_button("✖").clicked() {
+                        w.search.clear();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let visible = if w.search.is_empty() {
+                            snap.params.len()
+                        } else {
+                            snap.params.iter().filter(|p| filter_match(&p.name, &w.search)).count()
+                        };
+                        ui.label(RichText::new(format!("{}/{}", visible, snap.params.len())).size(9.0).color(theme().text_dim));
+                    });
                 });
-            });
-            ui.add_space(2.0);
-
-            let filter = w.search.to_lowercase();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false; 2])
-                .max_height(360.0)
-                .show(ui, |ui| {
-                    egui::Grid::new(("plugin_params_grid", t))
+                ui.add_space(2.0);
+                let filter = w.search.to_lowercase();
+                egui::ScrollArea::vertical().auto_shrink([false; 2]).max_height(340.0).show(ui, |ui| {
+                    egui::Grid::new(("plugin_params_grid", w.target.kind_slot(), t))
                         .num_columns(3)
                         .spacing([6.0, 3.0])
                         .min_col_width(0.0)
                         .show(ui, |ui| {
-                            for (_idx, (_id, name, value)) in params.iter().enumerate() {
-                                if !filter.is_empty() && !filter_match(name, &filter) {
+                            for p in &snap.params {
+                                if !filter.is_empty() && !filter_match(&p.name, &filter) {
                                     continue;
                                 }
-                                ui.label(
-                                    RichText::new(trunc(name, 18)).size(10.0).color(theme().text_dim),
-                                );
-                                let mut v = *value;
+                                ui.label(RichText::new(trunc(&p.name, 20)).size(10.0).color(theme().text_dim));
+                                let mut v = p.value;
                                 let slider = Slider::new(&mut v, 0.0_f32..=1.0).show_value(false);
-
-                                if ui.add_sized([160.0, 16.0], slider).changed() {
-                                    let pid = _id.clone();
-                                    shared.set_remote_param_value(
-                                        t,
-                                        lanzadera_core::remote::DeviceRef::Instrument,
-                                        pid,
-                                        v,
-                                    );
+                                if ui.add_sized([170.0, 16.0], slider).changed() {
+                                    shared.set_remote_param_value(t, snap.device, p.id.clone(), v);
                                 }
-                                ui.label(
-                                    RichText::new(format!("{:.3}", v))
-                                        .size(9.0)
-                                        .color(theme().text_dim)
-                                        .font(FontId::monospace(9.0)),
-                                );
-                                if ui.small_button("↺").on_hover_text("Resetear").clicked() {
-                                    let pid = _id.clone();
-                                    shared.set_remote_param_value(
-                                        t,
-                                        lanzadera_core::remote::DeviceRef::Instrument,
-                                        pid,
-                                        0.5,
-                                    );
+                                ui.label(RichText::new(format!("{:.3}", v)).size(9.0).color(theme().text_dim).font(FontId::monospace(9.0)));
+                                if ui.small_button("↺").on_hover_text("Resetear a 0.5").clicked() {
+                                    shared.set_remote_param_value(t, snap.device, p.id.clone(), 0.5);
                                 }
                                 ui.end_row();
                             }
                         });
                 });
-            ui.separator();
+            }
 
+            ui.separator();
             ui.horizontal(|ui| {
-                let ext = plugin_path.rsplit('.').next().unwrap_or("");
-                let (badge_text, badge_color) = match ext {
+                let (badge_text, badge_color) = match snap.format.as_str() {
                     "clap" => ("CLAP", Color32::from_rgb(80, 160, 230)),
                     "vst3" => ("VST3", Color32::from_rgb(200, 120, 60)),
                     _ => ("PLUGIN", theme().text_dim),
                 };
-                let badge = RichText::new(badge_text)
-                    .size(9.0)
-                    .color(badge_color)
-                    .background_color(badge_color.gamma_multiply(0.18));
-                ui.label(badge);
-                ui.label(
-                    RichText::new(format!("{} parámetros", params.len()))
-                        .size(9.0)
-                        .color(theme().text_dim),
-                );
+                ui.label(RichText::new(badge_text).size(9.0).color(badge_color).background_color(badge_color.gamma_multiply(0.18)));
+                ui.label(RichText::new(format!("{} parámetros", snap.params.len())).size(9.0).color(theme().text_dim));
             });
         });
 
     w.open = open;
+
+    if save_params {
+        let name = if w.preset_name.trim().is_empty() { "preset".to_string() } else { w.preset_name.trim().to_string() };
+        let params: Vec<(String, f32)> = snap.params.iter().map(|p| (p.id.clone(), p.value)).collect();
+        match lanzadera_engine::plugin_param_preset_save(&snap.format, &snap.plugin_id, &name, &params) {
+            Ok(path) => {
+                w.selected_preset = Some(name.clone());
+                w.preset_status = format!("Guardado: {}", path.file_name().and_then(|s| s.to_str()).unwrap_or("preset"));
+            }
+            Err(e) => w.preset_status = format!("⚠ No se pudo guardar: {}", e),
+        }
+    }
+    if let Some(path) = apply_param_preset {
+        match lanzadera_engine::plugin_param_preset_load(&path) {
+            Ok(preset) => {
+                for (pid, v) in preset.params {
+                    shared.set_remote_param_value(t, snap.device, pid, v.clamp(0.0, 1.0));
+                }
+                w.preset_status = format!("Preset cargado: {}", preset.name);
+            }
+            Err(e) => w.preset_status = format!("⚠ No se pudo cargar: {}", e),
+        }
+    }
+
     native_requested
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string()
 }
 
 fn trunc(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
-        format!(
-            "{}…",
-            &s[..s
-                .char_indices()
-                .nth(max.saturating_sub(1))
-                .map(|(i, _)| i)
-                .unwrap_or(s.len())]
-        )
+        let end = s.char_indices().nth(max.saturating_sub(1)).map(|(i, _)| i).unwrap_or(s.len());
+        format!("{}…", &s[..end])
     }
 }
 
 fn filter_match(name: &str, filter: &str) -> bool {
-    name.to_lowercase().contains(filter)
+    name.to_lowercase().contains(&filter.to_lowercase())
 }

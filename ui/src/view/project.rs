@@ -36,7 +36,7 @@ impl SessionView {
         }
     }
 
-    pub(super) fn project_name(&self) -> String {
+    pub fn project_name(&self) -> String {
         std::path::Path::new(&self.project_path)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -88,7 +88,7 @@ impl SessionView {
         }
     }
 
-    pub(super) fn project_open(&mut self, shared: &SessionShared, path: String) {
+    pub fn project_open(&mut self, shared: &SessionShared, path: String) {
         self.msg = match shared.load_from_file(&path) {
             Ok(()) => {
                 self.project_path = path.clone();
@@ -220,7 +220,7 @@ impl SessionView {
 
     /// Tras abrir o crear un proyecto: la «huella limpia» se toma 2 s después, cuando
     /// ya terminaron las cargas asíncronas de audio y plugins.
-    pub(super) fn reset_dirty_baseline(&mut self) {
+    pub fn reset_dirty_baseline(&mut self) {
         self.force_dirty = false;
         self.dirty = false;
         self.saved_fp = None;
@@ -376,11 +376,15 @@ impl SessionView {
         }
     }
 
-    pub(super) fn run_action(&mut self, shared: &SessionShared, a: PendingAction) {
+    pub(super) fn run_action(&mut self, _shared: &SessionShared, a: PendingAction) {
         match a {
-            PendingAction::New => self.project_new(shared),
+            PendingAction::New => {
+                self.pending_tab_action = Some(crate::view::TabAction::New);
+            }
             PendingAction::Open => self.spawn_file_dialog(DialogKind::Open),
-            PendingAction::OpenPath(p) => self.project_open(shared, p),
+            PendingAction::OpenPath(p) => {
+                self.pending_tab_action = Some(crate::view::TabAction::OpenPath(p));
+            }
             PendingAction::Quit => {
                 Self::clear_autosave();
                 self.force_close = true;

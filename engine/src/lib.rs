@@ -171,3 +171,24 @@ pub fn plugin_preset_queue_apply(track: usize, kind: u8, slot_index: usize, stat
 pub fn plugin_preset_take_pending_applies() -> Vec<plugin_presets::PendingApply> {
     plugin_presets::take_pending_applies()
 }
+
+pub fn plugin_param_preset_save(
+    format: &str,
+    plugin_id: &str,
+    name: &str,
+    params: &[(String, f32)],
+) -> Result<std::path::PathBuf, String> {
+    plugin_presets::save_param_preset(format, plugin_id, name, params)
+}
+pub fn plugin_param_preset_list(
+    format: &str,
+    plugin_id: &str,
+) -> Vec<plugin_presets::ParamPreset> {
+    plugin_presets::list_param_presets(format, plugin_id)
+}
+pub fn plugin_param_preset_load(
+    path: &std::path::Path,
+) -> Result<plugin_presets::ParamPreset, String> {
+    plugin_presets::load_param_preset(path)
+}
+

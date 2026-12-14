@@ -80,8 +80,39 @@ impl SessionView {
                 let sp = self.density.spacing();
                 ui.spacing_mut().item_spacing = egui::vec2(sp.sm, sp.xs * 0.5);
 
-                // ── Fila 1: menú + barra de ayuda (hint) ──
+                // ── Fila 1: pestañas de proyecto + menú + barra de ayuda (hint) ──
                 ui.horizontal(|ui| {
+                    // Pestañas de proyecto (estilo Bitwig): solo la activa puede tener motor.
+                    let tabs = self.project_tabs.clone();
+                    for (i, tab) in tabs.iter().enumerate() {
+                        let active = i == self.active_project_tab;
+                        let name = if tab.dirty { format!("{} *", tab.name) } else { tab.name.clone() };
+                        let label = if active && tab.engine_on {
+                            format!("{}  ●", name)
+                        } else {
+                            name
+                        };
+                        let fill = if active { theme().panel_raised } else { theme().transport_bg };
+                        let text = egui::RichText::new(label).size(11.0).color(if active { theme().text_bright } else { theme().text_dim });
+                        let btn = ui.add(egui::Button::new(text).fill(fill).min_size(vec2(0.0, 20.0)));
+                        if btn.clicked() {
+                            self.pending_tab_action = Some(crate::view::TabAction::Select(i));
+                        }
+                        if btn.middle_clicked() && tabs.len() > 1 {
+                            self.pending_tab_action = Some(crate::view::TabAction::Close(i));
+                        }
+                        btn.context_menu(|ui| {
+                            if ui.button("Cerrar proyecto").clicked() {
+                                self.pending_tab_action = Some(crate::view::TabAction::Close(i));
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                    if ui.small_button("+").on_hover_text("Nuevo proyecto (pestaña)").clicked() {
+                        self.pending_tab_action = Some(crate::view::TabAction::New);
+                    }
+                    ui.separator();
+
                     // Menú (izquierda, fijo)
                     self.menu_bar(ui, ctx, shared);
 
@@ -319,7 +350,7 @@ impl SessionView {
                             match e.group {
                                 lanzadera_core::ToolbarGroup::Transport => {
                                     self.toolbar_group_transport(
-                                        ui, ctx, shared, &mut cmds, &mut new_q,
+                                        ui, ctx, shared, audio_on, &mut cmds, &mut new_q,
                                     );
                                 }
                                 lanzadera_core::ToolbarGroup::Master => {
@@ -397,6 +428,7 @@ impl SessionView {
         ui: &mut egui::Ui,
         _ctx: &egui::Context,
         shared: &SessionShared,
+        audio_on: bool,
         cmds: &mut Vec<ControlCmd>,
         _new_q: &mut Option<Quantize>,
     ) {
@@ -426,6 +458,25 @@ impl SessionView {
         }
 
         ui.add_space(4.0);
+
+        if !audio_on {
+            let activate = ui.add(
+                egui::Button::new(egui::RichText::new("▶ Activar motor de audio").size(12.0).strong())
+                    .fill(theme().accent_gold.gamma_multiply(0.35))
+                    .min_size(vec2(170.0, 26.0)),
+            );
+            if activate.clicked() {
+                lanzadera_engine::state_ctl::skip_capture_on_next_restart();
+                shared
+                    .audio_restart
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                self.msg = "Activando motor de audio…".into();
+            }
+            if activate.hovered() {
+                self.hover_hint = HoverHint::simple("Activar el motor de audio de este proyecto");
+            }
+            return;
+        }
 
         let (tempo, playing, recording, _q, rec_armed, metronome) = {
             let st = shared.state.lock().unwrap();

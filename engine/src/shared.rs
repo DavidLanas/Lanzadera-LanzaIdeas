@@ -2133,16 +2133,23 @@ impl SessionShared {
         self.edit(|st| *st = s);
     }
 
-    pub fn load_from_file(&self, path: &str) -> Result<(), String> {
-        let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let mut s = SessionState::from_json(&json)?;
-        // Las rutas de audio relativas se resuelven contra la carpeta del proyecto.
-        let base_dir = std::path::Path::new(path)
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .map(|d| d.to_path_buf())
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
+    pub fn snapshot_json(&self) -> Result<String, String> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Ok(st.to_json())
+    }
 
+    pub fn load_state_json(&self, json: &str) -> Result<(), String> {
+        let s = SessionState::from_json(json)?;
+        // Snapshot en memoria: las rutas ya están tal cual; base = cwd por si acaso.
+        let base_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        self.install_loaded_state(s, base_dir)
+    }
+
+    fn install_loaded_state(
+        &self,
+        mut s: SessionState,
+        base_dir: std::path::PathBuf,
+    ) -> Result<(), String> {
         // Cargar el patrón antes de cambiar el resto de la sesión: si el JSON
         // del Groove está corrupto, devolver el error sin sustituir el proyecto.
         if !s.groove_json.is_empty() {
@@ -2251,6 +2258,18 @@ impl SessionShared {
             self.request_arrange_load(source_id, p);
         }
         Ok(())
+    }
+
+    pub fn load_from_file(&self, path: &str) -> Result<(), String> {
+        let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let s = SessionState::from_json(&json)?;
+        // Las rutas de audio relativas se resuelven contra la carpeta del proyecto.
+        let base_dir = std::path::Path::new(path)
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| d.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        self.install_loaded_state(s, base_dir)
     }
 }
 

@@ -2211,8 +2211,16 @@ impl Renderer {
                                 let loop_len = info.loop_frames.max(1.0).min(df as f64).max(1.0);
                                 let p = info.start_frame as f64 + info.phase_frames;
                                 let gain = info.gain * info.fade;
-                                if info.preserve_pitch && !info.reverse {
-                                    let (sl, sr) = self.wsola[t].next(&sd.data, ch, df, p, 1.0);
+                                // WSOLA solo cuando hay estiramiento real (rate != 1), igual que el
+                                // launcher. A velocidad original se lee directo con interpolación
+                                // lineal: es bit-exacto y no pasa por granos/ventanas.
+                                if info.preserve_pitch
+                                    && !info.reverse
+                                    && (info.playback_rate as f64 - 1.0).abs() > 0.01
+                                {
+                                    let ratio = (info.sample_rate as f64 / self.sample_rate.max(1) as f64)
+                                        * (info.playback_rate as f64).clamp(0.25, 4.0);
+                                    let (sl, sr) = self.wsola[t].next(&sd.data, ch, df, p, ratio);
                                     l += sl * gain;
                                     r += sr * gain;
                                 } else {
@@ -2299,7 +2307,8 @@ impl Renderer {
                             let p = start_f as f64 + (src_frames % eff);
                             if a.preserve_pitch && (rate - 1.0).abs() > 0.01 {
                                 let data = &self.voices[t].audio.as_ref().unwrap().data;
-                                let (sl, sr) = self.wsola[t].next(data, ch, df, p, rate);
+                                let ratio = rate * (sd.sample_rate as f64 / self.sample_rate.max(1) as f64);
+                                let (sl, sr) = self.wsola[t].next(data, ch, df, p, ratio);
                                 l += sl;
                                 r += sr;
                             } else {

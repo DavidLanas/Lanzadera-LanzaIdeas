@@ -9,6 +9,18 @@ pub struct PluginPreset {
     pub state_b64: String,
 }
 
+/// Preset de parámetros (instantánea de valores normalizados 0..1).
+/// No depende de `getState()` del plugin: útil para plugins cuyo estado no
+/// se guarda bien (p. ej. algunos VST3 bajo Wine).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ParamPreset {
+    pub name: String,
+    pub plugin_id: String,
+    pub format: String, // clap/vst3
+    /// (param_id, value_0_1)
+    pub params: Vec<(String, f32)>,
+}
+
 fn presets_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
         return PathBuf::from(xdg).join("lanzadera/presets");
@@ -37,6 +49,13 @@ fn plugin_dir(format: &str, plugin_id: &str) -> PathBuf {
     presets_dir()
         .join(sanitize(format))
         .join(sanitize(plugin_id))
+}
+
+fn plugin_params_dir(format: &str, plugin_id: &str) -> PathBuf {
+    presets_dir()
+        .join(sanitize(format))
+        .join(sanitize(plugin_id))
+        .join("__params")
 }
 
 pub fn save_preset(
@@ -81,6 +100,52 @@ pub fn list_presets(format: &str, plugin_id: &str) -> Vec<PluginPreset> {
 }
 
 pub fn load_preset(path: &std::path::Path) -> Result<PluginPreset, String> {
+    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&b).map_err(|e| e.to_string())
+}
+
+pub fn save_param_preset(
+    format: &str,
+    plugin_id: &str,
+    name: &str,
+    params: &[(String, f32)],
+) -> Result<PathBuf, String> {
+    let dir = plugin_params_dir(format, plugin_id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let preset = ParamPreset {
+        name: name.to_string(),
+        plugin_id: plugin_id.to_string(),
+        format: format.to_string(),
+        params: params.to_vec(),
+    };
+    let path = dir.join(format!("{}.json", sanitize(name)));
+    let data = serde_json::to_vec_pretty(&preset).map_err(|e| e.to_string())?;
+    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+pub fn list_param_presets(format: &str, plugin_id: &str) -> Vec<ParamPreset> {
+    let dir = plugin_params_dir(format, plugin_id);
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(b) = std::fs::read(&p) {
+            if let Ok(preset) = serde_json::from_slice::<ParamPreset>(&b) {
+                out.push(preset);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+pub fn load_param_preset(path: &std::path::Path) -> Result<ParamPreset, String> {
     let b = std::fs::read(path).map_err(|e| e.to_string())?;
     serde_json::from_slice(&b).map_err(|e| e.to_string())
 }
