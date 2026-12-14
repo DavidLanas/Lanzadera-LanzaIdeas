@@ -98,6 +98,7 @@ impl LanzaderaApp {
         }
         let clip_cb = self.view.clip_clipboard.clone();
         let arr_cb = self.view.arranger_clipboard.clone();
+        let tr_cb = self.view.track_clipboard.clone();
         self.stop_engine();
         self.store_active_view();
         self.active_tab = idx;
@@ -105,6 +106,7 @@ impl LanzaderaApp {
         let mut view = std::mem::take(&mut self.tabs[idx].view);
         view.clip_clipboard = clip_cb;
         view.arranger_clipboard = arr_cb;
+        view.track_clipboard = tr_cb;
         match self.shared.load_state_json(&json) {
             Ok(()) => {
                 view.window_layout_apply_frames = 3;
@@ -124,6 +126,7 @@ impl LanzaderaApp {
         if self.view.save_pending() { self.view.msg = "Espera a que termine el guardado".into(); return; }
         let clip_cb = self.view.clip_clipboard.clone();
         let arr_cb = self.view.arranger_clipboard.clone();
+        let tr_cb = self.view.track_clipboard.clone();
         self.stop_engine();
         self.store_active_view();
         self.shared.new_project();
@@ -136,6 +139,7 @@ impl LanzaderaApp {
         view.reset_dirty_baseline();
         view.clip_clipboard = clip_cb;
         view.arranger_clipboard = arr_cb;
+        view.track_clipboard = tr_cb;
         view.msg = "Proyecto nuevo (motor desactivado)".into();
         self.tabs.push(ProjectTab { view: SessionView::default(), state_json: String::new() });
         self.active_tab = self.tabs.len() - 1;
@@ -147,6 +151,7 @@ impl LanzaderaApp {
         if self.view.save_pending() { self.view.msg = "Espera a que termine el guardado".into(); return; }
         let clip_cb = self.view.clip_clipboard.clone();
         let arr_cb = self.view.arranger_clipboard.clone();
+        let tr_cb = self.view.track_clipboard.clone();
         self.stop_engine();
         self.store_active_view();
         let mut view = SessionView::default();
@@ -157,6 +162,7 @@ impl LanzaderaApp {
         lanzadera_engine::state_ctl::skip_capture_on_next_restart();
         view.clip_clipboard = clip_cb;
         view.arranger_clipboard = arr_cb;
+        view.track_clipboard = tr_cb;
         view.msg = format!("{} (motor desactivado)", view.msg);
         let json = self.shared.snapshot_json().unwrap_or_else(|_| "{}".into());
         self.tabs.push(ProjectTab { view: SessionView::default(), state_json: json });

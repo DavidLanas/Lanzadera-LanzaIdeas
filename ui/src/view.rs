@@ -556,6 +556,14 @@ pub struct ClipClipboard {
     pub sample: Option<std::sync::Arc<lanzadera_engine::shared::SampleData>>,
 }
 
+/// Portapapeles de pista (configuración + clips) para copiar/pegar entre proyectos.
+#[derive(Clone)]
+pub struct TrackClipboard {
+    pub track: lanzadera_core::Track,
+    pub scene_notes: Vec<Option<std::sync::Arc<lanzadera_engine::midi::MidiNoteData>>>,
+    pub scene_samples: Vec<Option<std::sync::Arc<lanzadera_engine::shared::SampleData>>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ProjectTabUi {
     pub name: String,
@@ -764,6 +772,7 @@ pub struct SessionView {
     pub groove_sequencer_open: bool,
     /// Portapapeles interno de clips (copiar/pegar/cortar).
     pub clip_clipboard: Option<ClipClipboard>,
+    pub track_clipboard: Option<TrackClipboard>,
     /// Frames restantes para forzar posición de ventanas tras cargar layout.
     pub window_layout_apply_frames: u8,
     /// Historial de deshacer/rehacer (snapshots JSON de SessionState).
@@ -934,6 +943,7 @@ impl Default for SessionView {
             pending_native_gui: Vec::new(),
             groove_sequencer_open: false,
             clip_clipboard: None,
+            track_clipboard: None,
             window_layout_apply_frames: 0,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -947,6 +957,71 @@ impl Default for SessionView {
 impl SessionView {
     pub fn take_native_gui_requests(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.pending_native_gui)
+    }
+
+    pub fn copy_track(&mut self, shared: &SessionShared, t: usize) {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(track) = st.tracks.get(t).cloned() else { return; };
+        let mut scene_notes = Vec::with_capacity(lanzadera_core::MAX_SCENES);
+        let mut scene_samples = Vec::with_capacity(lanzadera_core::MAX_SCENES);
+        for s in 0..lanzadera_core::MAX_SCENES {
+            scene_notes.push(shared.notes.load(t, s));
+            scene_samples.push(shared.samples.load(t, s));
+        }
+        drop(st);
+        self.track_clipboard = Some(TrackClipboard { track, scene_notes, scene_samples });
+        self.msg = "Pista copiada".into();
+    }
+
+    pub fn paste_track(&mut self, shared: &SessionShared) {
+        let Some(cb) = self.track_clipboard.clone() else {
+            self.msg = "No hay pista copiada".into();
+            return;
+        };
+        let mut track = cb.track.clone();
+        track.id = 0;
+        // Reasignar slot_uids para no colisionar con pistas existentes.
+        let mut used: std::collections::HashSet<u64> = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut u = std::collections::HashSet::new();
+            for tr in &st.tracks {
+                for sl in &tr.note_fx_chain { u.insert(sl.slot_uid); }
+                for sl in &tr.fx_chain { u.insert(sl.slot_uid); }
+            }
+            u
+        };
+        let mut next_uid = used.iter().copied().max().unwrap_or(0).saturating_add(1).max(1);
+        let mut remap = |old: u64| -> u64 {
+            if old == 0 || used.contains(&old) {
+                while used.contains(&next_uid) { next_uid = next_uid.saturating_add(1); }
+                let v = next_uid; used.insert(v); next_uid = next_uid.saturating_add(1); v
+            } else { used.insert(old); old }
+        };
+        for sl in track.note_fx_chain.iter_mut() { sl.slot_uid = remap(sl.slot_uid); }
+        for sl in track.fx_chain.iter_mut() { sl.slot_uid = remap(sl.slot_uid); }
+        track.ensure_plugin_slot_uids();
+        // Reconstruir remote controls para los nuevos slot_uids (evita referencias viejas).
+        track.remote_controls = Default::default();
+        track.sync_remote_controls();
+        for c in track.clips.iter_mut().flatten() { c.state = lanzadera_core::ClipState::Empty; }
+        let new_idx = shared.edit(|st| {
+            let idx = st.tracks.len();
+            if !st.push_track(track) { return None; }
+            Some(idx)
+        });
+        let Some(new_idx) = new_idx else {
+            self.msg = "No se pudo pegar la pista (límite de pistas)".into();
+            return;
+        };
+        for s in 0..lanzadera_core::MAX_SCENES {
+            if let Some(n) = cb.scene_notes.get(s).and_then(|x| x.clone()) {
+                shared.notes.store(new_idx, s, n.clone());
+            }
+            if let Some(sa) = cb.scene_samples.get(s).and_then(|x| x.clone()) {
+                shared.samples.store(new_idx, s, sa.clone());
+            }
+        }
+        self.msg = "Pista pegada".into();
     }
     pub fn is_dirty(&self) -> bool { self.dirty }
     pub fn save_pending(&self) -> bool { self.save_pending }
@@ -2649,6 +2724,16 @@ impl SessionView {
             }
             if clip.is_some() && ui.button("🗑 Borrar").clicked() {
                 deletes.push((t, s));
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Copiar pista").clicked() {
+                self.copy_track(shared, t);
+                ui.close_menu();
+            }
+            let can_paste_track = self.track_clipboard.is_some();
+            if ui.add_enabled(can_paste_track, egui::Button::new("Pegar pista")).clicked() {
+                self.paste_track(shared);
                 ui.close_menu();
             }
         });
