@@ -55,8 +55,9 @@ pub use spsc::Spsc;
 pub use track::{PluginKind, PluginSlot, Track, TrackKind};
 
 pub use meter_scale::{
-    db_to_gain, db_to_norm, format_db_mark, gain_to_db, norm_to_db, scale_marks_for_law,
-    MeterScaleLaw, DB_MAX as METER_DB_MAX, DB_MIN as METER_DB_MIN,
+    db_to_gain, db_to_norm, format_db_mark, gain_to_db, is_major_mark, norm_to_db,
+    scale_marks_detailed, scale_marks_for_law, MeterScaleLaw, DB_MAX as METER_DB_MAX,
+    DB_MIN as METER_DB_MIN, SCALE_MARKS_DETAILED as METER_SCALE_MARKS_DETAILED,
     SCALE_MARKS_PRIORITY as METER_SCALE_MARKS_PRIORITY,
 };
 pub use mixer_layout::{MixerLayout, MixerLayoutSpec, ALL_MIXER_LAYOUTS};

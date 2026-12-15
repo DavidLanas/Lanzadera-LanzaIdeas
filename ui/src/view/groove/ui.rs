@@ -750,7 +750,7 @@ impl SessionView {
                                     trunc(nm, 10)
                                 }
                             } else {
-                                trunc(PIECES[pc].name, 11)
+                                trunc(groove_pad_name(i), 11)
                             };
 
                             let (rect, resp) =
@@ -989,7 +989,7 @@ impl SessionView {
                     .color(theme().accent_gold),
             );
             ui.label(
-                egui::RichText::new(format!("{} · slot {}/8", PIECES[pc].name, slot + 1))
+                egui::RichText::new(format!("{} · slot {}/8", groove_pad_name(pad), slot + 1))
                     .size(10.0)
                     .color(theme().text_dim),
             );
@@ -1222,7 +1222,7 @@ impl SessionView {
         ui: &mut egui::Ui,
         shared: &Arc<SessionShared>,
     ) {
-        use caja_core::pattern::STEPS_PER_BAR;
+        use lanzadera_core::groove::GROOVE_STEPS_PER_BAR;
         use caja_core::pieces::{PAD_ORDER, PIECES};
         let (pattern, notes, active, bars) = match &self.groove_snap {
             Some(s) => (s.pattern.clone(), s.notes, s.active, s.pattern.bars.max(1)),
@@ -1238,10 +1238,10 @@ impl SessionView {
             .load(std::sync::atomic::Ordering::Relaxed);
         let playing = groove_head(shared) != 255;
         if self.groove_follow_playhead && playing && abs_step_now != u32::MAX {
-            self.groove_bar = (abs_step_now as usize / STEPS_PER_BAR).min(pages.saturating_sub(1));
+            self.groove_bar = (abs_step_now as usize / GROOVE_STEPS_PER_BAR).min(pages.saturating_sub(1));
         }
-        let first = (self.groove_bar * per_page * STEPS_PER_BAR).min(total_steps.saturating_sub(1));
-        let cols = STEPS_PER_BAR.min(total_steps.saturating_sub(first));
+        let first = (self.groove_bar * per_page * GROOVE_STEPS_PER_BAR).min(total_steps.saturating_sub(1));
+        let cols = GROOVE_STEPS_PER_BAR.min(total_steps.saturating_sub(first));
 
         self.groove_bar = self.groove_bar.min(pages.saturating_sub(1));
         shared
@@ -1318,7 +1318,7 @@ impl SessionView {
                     .load(std::sync::atomic::Ordering::Relaxed);
                 if abs_step_now != u32::MAX {
                     self.groove_bar =
-                        (abs_step_now as usize / STEPS_PER_BAR).min(pages.saturating_sub(1));
+                        (abs_step_now as usize / GROOVE_STEPS_PER_BAR).min(pages.saturating_sub(1));
                     shared
                         .groove_bar
                         .store(self.groove_bar, std::sync::atomic::Ordering::Relaxed);
@@ -1327,7 +1327,7 @@ impl SessionView {
             ui.separator();
             let sel_pad = self.groove_sel_pad.min(PAD_ORDER.len() - 1);
             ui.label(
-                egui::RichText::new(PIECES[PAD_ORDER[sel_pad]].name)
+                egui::RichText::new(groove_pad_name(sel_pad))
                     .size(10.0)
                     .color(PAD_PALETTE[sel_pad % PAD_PALETTE.len()]),
             );
@@ -1354,7 +1354,7 @@ impl SessionView {
         paint.text(
             pos2(outer.min.x + 4.0, y0 + row_h * 0.5),
             Align2::LEFT_CENTER,
-            trunc(PIECES[pc].name, 12),
+            trunc(groove_pad_name(sel_pad), 12),
             FontId::proportional(10.0),
             hue,
         );
@@ -1394,7 +1394,7 @@ impl SessionView {
                     paint.rect_filled(bar, 2.0, hue);
                 }
             }
-            if st % STEPS_PER_BAR == 0 {
+            if st % GROOVE_STEPS_PER_BAR == 0 {
                 paint.rect_filled(
                     Rect::from_min_size(pos2(x0 + c as f32 * cw - 1.0, y0), vec2(2.0, row_h)),
                     0.0,
@@ -1471,7 +1471,7 @@ impl SessionView {
                                     ui.set_width(56.0);
 
                                     // Nombre de la celda (click = seleccionar)
-                                    let name = trunc(PIECES[pc].name, 7);
+                                    let name = trunc(groove_pad_name(i.min(PAD_ORDER.len() - 1)), 7);
                                     let col = if sel { theme().accent_gold } else { theme().text_bright };
                                     let head = ui.add(
                                         egui::Label::new(
@@ -1576,7 +1576,7 @@ impl SessionView {
         ui: &mut egui::Ui,
         shared: &Arc<SessionShared>,
     ) {
-        use caja_core::pattern::STEPS_PER_BAR;
+        use lanzadera_core::groove::GROOVE_STEPS_PER_BAR;
         use caja_core::pieces::{PAD_ORDER, PIECES};
 
         // Si está vinculado a un clip Groove, mostrar/reflejar su secuencia y compases.
@@ -1590,8 +1590,17 @@ impl SessionView {
             }
         };
 
-        let bars = pattern.bars.max(1);
-        let total_steps = pattern.steps();
+        // Si hay clip Groove vinculado, mostrar los compases reales del clip (aunque el patrón se repita).
+        let clip_bars_override: Option<usize> = if self.groove_edit_bind_clip {
+            self.groove_edit_clip.and_then(|(track, scene)| {
+                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.tracks.get(track).and_then(|tr| tr.clips.get(scene)).and_then(|c| c.as_ref())
+                    .and_then(|c| c.groove_sequence.as_ref())
+                    .map(|seq| ((seq.length_ticks_total() as f32 / lanzadera_core::TICKS_PER_BAR as f32).ceil().max(1.0) as usize))
+            })
+        } else { None };
+        let bars = clip_bars_override.unwrap_or(pattern.bars.max(1));
+        let total_steps = bars * lanzadera_core::groove::GROOVE_STEPS_PER_BAR;
         let rack_like = self.groove_view == 1 || self.groove_event;
         // EVENT y Rack: 1 compás · Piano Roll: 2 compases por página
         let per_page = if rack_like { 1usize } else { 2usize };
@@ -1608,7 +1617,7 @@ impl SessionView {
             .load(std::sync::atomic::Ordering::Relaxed);
 
         if self.groove_follow_playhead && playing && abs_step_now != u32::MAX {
-            let abs_bar = (abs_step_now as usize / STEPS_PER_BAR).min(bars.saturating_sub(1));
+            let abs_bar = (abs_step_now as usize / GROOVE_STEPS_PER_BAR).min(bars.saturating_sub(1));
 
             if rack_like {
                 self.groove_bar = abs_bar;
@@ -1630,11 +1639,11 @@ impl SessionView {
         self.groove_page = self.groove_page.min(pages - 1);
 
         let first = if rack_like {
-            self.groove_bar * STEPS_PER_BAR
+            self.groove_bar * GROOVE_STEPS_PER_BAR
         } else {
-            self.groove_page * per_page * STEPS_PER_BAR
+            self.groove_page * per_page * GROOVE_STEPS_PER_BAR
         };
-        let cols = (per_page * STEPS_PER_BAR).min(total_steps.saturating_sub(first));
+        let cols = (per_page * GROOVE_STEPS_PER_BAR).min(total_steps.saturating_sub(first));
 
         let abs_step_now = shared
             .caja_sched
@@ -1708,7 +1717,7 @@ impl SessionView {
                         };
                         let pages = bars.div_ceil(per_page).max(1);
                         let abs_bar =
-                            (abs_step_now as usize / STEPS_PER_BAR).min(bars.saturating_sub(1));
+                            (abs_step_now as usize / GROOVE_STEPS_PER_BAR).min(bars.saturating_sub(1));
                         if self.groove_view == 1 || self.groove_event {
                             self.groove_bar = abs_bar;
                         } else {
@@ -1809,7 +1818,7 @@ impl SessionView {
                     .load(std::sync::atomic::Ordering::Relaxed);
                 if abs_step_now != u32::MAX {
                     let abs_bar =
-                        (abs_step_now as usize / STEPS_PER_BAR).min(bars.saturating_sub(1));
+                        (abs_step_now as usize / GROOVE_STEPS_PER_BAR).min(bars.saturating_sub(1));
                     if rack_like {
                         self.groove_bar = abs_bar;
                     } else {
@@ -1828,7 +1837,7 @@ impl SessionView {
             }
         });
         ui.label(egui::RichText::new(
-            "Clic: golpe · Arrastre vertical: velocidad · Clic derecho: ghost · SHIFT+◀▶ en MK3: cambiar vista"
+            "Clic: golpe (repetido) · Rueda central: golpe único (no repetido) · Arrastre vertical: velocidad · Clic derecho: ghost · SHIFT+◀▶ en MK3: cambiar vista"
         ).color(theme().text_dim).size(10.0));
         ui.add_space(4.0);
 
@@ -1866,12 +1875,12 @@ impl SessionView {
 
                 for c in 0..cols {
                     let st = first + c;
-                    let is_bar = st % STEPS_PER_BAR == 0;
+                    let is_bar = st % GROOVE_STEPS_PER_BAR == 0;
                     let is_beat = st % 4 == 0;
                     let lbl = if is_bar {
-                        format!("▸{}", st / STEPS_PER_BAR + 1)
+                        format!("▸{}", st / GROOVE_STEPS_PER_BAR + 1)
                     } else if is_beat {
-                        format!("{}", st % STEPS_PER_BAR + 1)
+                        format!("{}", st % GROOVE_STEPS_PER_BAR + 1)
                     } else {
                         "·".into()
                     };
@@ -1916,7 +1925,7 @@ impl SessionView {
                     paint.text(
                         pos2(outer.min.x + 7.0, ry + rh * 0.5),
                         Align2::LEFT_CENTER,
-                        trunc(PIECES[pc].name, 13),
+                        trunc(groove_pad_name(pad), 13),
                         FontId::proportional(10.0),
                         if sel {
                             theme().accent
@@ -1937,13 +1946,43 @@ impl SessionView {
                         if st >= total_steps {
                             break;
                         }
-                        let cell = pattern.cell[pc][st];
+                        let pat_steps = pattern.steps().max(1);
+                        // Si hay clip vinculado, resolver celda desde la secuencia del clip (refleja únicos/repeticiones reales).
+                        let (cell, is_repeat) = if let (true, Some((tr, sc))) = (self.groove_edit_bind_clip, self.groove_edit_clip) {
+                            let st_state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(seq) = st_state.tracks.get(tr).and_then(|trr| trr.clips.get(sc)).and_then(|c| c.as_ref()).and_then(|c| c.groove_sequence.as_ref()) {
+                                let tick = st as u64 * lanzadera_core::groove::GROOVE_TICKS_PER_STEP;
+                                let mut found: Option<(lanzadera_core::groove::GrooveCell, bool)> = None;
+                                for b in &seq.blocks {
+                                    if b.muted { continue; }
+                                    let span = b.length_ticks_total();
+                                    if tick < b.start_tick || tick >= b.start_tick.saturating_add(span) { continue; }
+                                    if let Some(pat) = st_state.groove_pattern_bank.pattern(b.pattern_id) {
+                                        let pat_len = pat.length_ticks().max(1);
+                                        let repeat = ((tick.saturating_sub(b.start_tick)) / pat_len) as u32;
+                                        let base = b.start_tick + repeat as u64 * pat_len;
+                                        let step_in = (((tick.saturating_sub(base)) / lanzadera_core::groove::GROOVE_TICKS_PER_STEP) % pat.steps().max(1) as u64) as usize;
+                                        found = Some((pat.cell_at(pc, step_in), repeat > 0 || b.repeats > 1));
+                                        break;
+                                    }
+                                }
+                                found.unwrap_or_else(|| {
+                                    let c = pattern.cell[pc][st % pat_steps];
+                                    (lanzadera_core::groove::GrooveCell { vel: c.vel, ghost: c.ghost }, st / pat_steps > 0)
+                                })
+                            } else {
+                                let c = pattern.cell[pc][st % pat_steps];
+                                (lanzadera_core::groove::GrooveCell { vel: c.vel, ghost: c.ghost }, st / pat_steps > 0)
+                            }
+                        } else {
+                            let c = pattern.cell[pc][st % pat_steps];
+                            (lanzadera_core::groove::GrooveCell { vel: c.vel, ghost: c.ghost }, st / pat_steps > 0)
+                        };
                         let slot = Rect::from_min_size(
                             pos2(x0 + c as f32 * cw + 1.0, ry + 1.0),
                             vec2(cw - 2.0, rh - 2.0),
                         );
                         let is_active = playing
-                            && rack_like
                             && abs_step_now != u32::MAX
                             && abs_step_now as usize == st;
                         let slot_fill = if is_active {
@@ -1956,10 +1995,13 @@ impl SessionView {
                             let h = (slot.height() * f32::from(cell.vel) / 127.0).max(3.0);
                             let bar =
                                 Rect::from_min_max(pos2(slot.min.x, slot.max.y - h), slot.max);
+                            // atenuar repeticiones para indicar que son "espejo"
+                            let alpha_mul = if is_repeat { 0.55 } else { 1.0 };
+                            let hue2 = if is_repeat { hue.gamma_multiply(alpha_mul) } else { hue };
                             if cell.ghost {
-                                paint.rect_stroke(bar, 2.0, Stroke::new(1.5, hue));
+                                paint.rect_stroke(bar, 2.0, Stroke::new(1.5, hue2));
                             } else {
-                                paint.rect_filled(bar, 2.0, hue);
+                                paint.rect_filled(bar, 2.0, hue2);
                             }
                         }
                         if is_active {
@@ -1968,7 +2010,7 @@ impl SessionView {
                     }
                     for c in 0..=cols {
                         let st = first + c;
-                        if st % STEPS_PER_BAR == 0 {
+                        if st % GROOVE_STEPS_PER_BAR == 0 {
                             paint.rect_filled(
                                 Rect::from_min_size(
                                     pos2(x0 + c as f32 * cw - 1.0, y0),
@@ -2031,11 +2073,13 @@ impl SessionView {
                         }
                     }
                 }
+                let pat_steps = pattern.steps().max(1);
                 if resp.drag_started_by(egui::PointerButton::Primary) {
                     if let Some((pc, st)) = ui.input(|i| i.pointer.press_origin()).and_then(cell_at)
                     {
-                        let cell = pattern.cell[pc][st];
-                        self.groove_drag = Some((pc, st, i32::from(cell.vel), cell.on()));
+                        let stp = st % pat_steps;
+                        let cell = pattern.cell[pc][stp];
+                        self.groove_drag = Some((pc, stp, i32::from(cell.vel), cell.on()));
                         self.groove_sel_pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
                     }
                 }
@@ -2059,17 +2103,154 @@ impl SessionView {
                 }
                 if resp.clicked_by(egui::PointerButton::Primary) {
                     if let Some((pc, st)) = resp.interact_pointer_pos().and_then(cell_at) {
-                        shared.groove.toggle_cell(pc, st);
+                        shared.groove.toggle_cell(pc, st % pat_steps);
                         self.groove_sel_pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
                     }
                 }
                 if resp.secondary_clicked() {
                     if let Some((pc, st)) = resp.interact_pointer_pos().and_then(cell_at) {
-                        shared.groove.toggle_ghost(pc, st);
+                        shared.groove.toggle_ghost(pc, st % pat_steps);
+                    }
+                }
+                // Clic rueda central: edición única en el clip vinculado (si aplica) sin afectar repeticiones.
+                let mid_id = ui.id().with("groove_mid_drag");
+                if resp.drag_started_by(egui::PointerButton::Middle) {
+                    if let Some((pc, st)) = ui.input(|i| i.pointer.press_origin()).and_then(cell_at) {
+                        let pat_steps = pattern.steps().max(1);
+                        let stp = st % pat_steps;
+                        let cell = pattern.cell[pc][stp];
+                        // Si hay clip groove vinculado, clonar patrón y editar esa ocurrencia.
+                        if let Some((tr, sc)) = self.groove_edit_clip {
+                            let (pid, step) = groove_make_unique_for_clip_step(shared, tr, sc, pc, st);
+                            ui.ctx().data_mut(|d| d.insert_temp(mid_id, (pid, pc, step, i32::from(cell.vel), cell.on(), true)));
+                        } else {
+                            // sin clip vinculado: edición directa sobre el patrón (repetición = mismo patrón)
+                            ui.ctx().data_mut(|d| d.insert_temp(mid_id, (u64::MAX, pc, stp, i32::from(cell.vel), cell.on(), false)));
+                        }
+                        self.groove_sel_pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
+                    }
+                }
+                if resp.dragged_by(egui::PointerButton::Middle) {
+                    let d = ui.ctx().data(|d| d.get_temp::<(u64, usize, usize, i32, bool, bool)>(mid_id));
+                    if let (Some(d), Some(pos), Some(o)) = (d, resp.interact_pointer_pos(), ui.input(|i| i.pointer.press_origin())) {
+                        if d.4 {
+                            if d.5 { set_groove_cell_vel_shared(shared, d.0, d.1, d.2, d.3 + ((o.y - pos.y) * 1.3) as i32); }
+                            else { shared.groove.set_cell_vel(d.1, d.2, d.3 + ((o.y - pos.y) * 1.3) as i32); }
+                        }
+                    }
+                }
+                if resp.drag_stopped_by(egui::PointerButton::Middle) {
+                    let d = ui.ctx().data(|d| d.get_temp::<(u64, usize, usize, i32, bool, bool)>(mid_id));
+                    if let Some(d) = d {
+                        let dragged = ui.input(|i| i.pointer.press_origin().zip(i.pointer.interact_pos()).map(|(a,b)|(a.y-b.y).abs() > 3.0).unwrap_or(false));
+                        if !dragged {
+                            if d.5 { cycle_groove_cell_shared(shared, d.0, d.1, d.2); }
+                            else { shared.groove.toggle_cell(d.1, d.2); }
+                        }
+                        ui.ctx().data_mut(|dm| dm.remove::<(u64, usize, usize, i32, bool, bool)>(mid_id));
                     }
                 }
             });
     }
+}
+
+fn cycle_groove_cell_shared(shared: &SessionShared, pattern_id: u64, pad: usize, step: usize) {
+    if pad >= 25 { return; }
+    let (cur, slot) = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cur = st.groove_pattern_bank.pattern(pattern_id).map(|p| p.cell_at(pad, step)).unwrap_or_default();
+        let slot = st.groove_pattern_bank.caja_slots.iter().position(|&id| id == pattern_id);
+        (cur, slot)
+    };
+    let new_cell = if !cur.on() { lanzadera_core::groove::GrooveCell { vel: 100, ghost: false } }
+        else if !cur.ghost && cur.vel > 80 { lanzadera_core::groove::GrooveCell { vel: 60, ghost: false } }
+        else if !cur.ghost { lanzadera_core::groove::GrooveCell { vel: 35, ghost: true } }
+        else { lanzadera_core::groove::GrooveCell { vel: 0, ghost: false } };
+    shared.edit(|st| { if let Some(p) = st.groove_pattern_bank.pattern_mut(pattern_id) { p.set_cell(pad, step, new_cell); } });
+    if let Some(slot) = slot { shared.groove.edit_caja_cell(slot, pad, step, new_cell.vel, new_cell.ghost); }
+}
+
+fn set_groove_cell_vel_shared(shared: &SessionShared, pattern_id: u64, pad: usize, step: usize, vel: i32) {
+    if pad >= 25 { return; }
+    let vel = vel.clamp(1, 127) as u8;
+    let (slot, ghost, on) = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = st.groove_pattern_bank.caja_slots.iter().position(|&id| id == pattern_id);
+        let cur = st.groove_pattern_bank.pattern(pattern_id).map(|p| p.cell_at(pad, step)).unwrap_or_default();
+        (slot, cur.ghost, cur.on())
+    };
+    if !on { return; }
+    shared.edit(|st| {
+        if let Some(p) = st.groove_pattern_bank.pattern_mut(pattern_id) {
+            let mut c = p.cell_at(pad, step);
+            c.vel = vel;
+            p.set_cell(pad, step, c);
+        }
+    });
+    if let Some(slot) = slot { shared.groove.edit_caja_cell(slot, pad, step, vel, ghost); }
+}
+
+/// Para el editor interno de Groove: si hay clip vinculado, hace única la ocurrencia del patrón
+/// correspondiente al paso `step_abs` (paso absoluto en el patrón) y devuelve (pattern_id, step).
+/// Si no puede determinar ocurrencia, devuelve (pattern_id actual, step_abs).
+fn groove_make_unique_for_clip_step(shared: &SessionShared, track: usize, scene: usize, _pad: usize, step_abs: usize) -> (u64, usize) {
+    let mut out = (0u64, step_abs);
+    shared.edit(|st| {
+        let mut bank = std::mem::take(&mut st.groove_pattern_bank);
+        let Some(seq) = st.tracks.get_mut(track).and_then(|tr| tr.clips.get_mut(scene)).and_then(|c| c.as_mut()).and_then(|c| c.groove_sequence.as_mut()) else {
+            // fallback: use active pattern
+            let pid = bank.caja_slots.get(0).copied().unwrap_or(0);
+            out = (pid, step_abs);
+            st.groove_pattern_bank = bank;
+            return;
+        };
+        // find block that contains this step (by tick)
+        let tick = step_abs as u64 * lanzadera_core::groove::GROOVE_TICKS_PER_STEP;
+        let bi = seq.blocks.iter().position(|b| tick >= b.start_tick && tick < b.start_tick.saturating_add(b.length_ticks_total()));
+        let Some(bi) = bi else {
+            let pid = seq.blocks.first().map(|b| b.pattern_id).unwrap_or(0);
+            out = (pid, step_abs % 16);
+            st.groove_pattern_bank = bank;
+            return;
+        };
+        let b = seq.blocks[bi].clone();
+        let Some(pat) = bank.pattern(b.pattern_id).cloned() else { st.groove_pattern_bank = bank; return; };
+        let pat_len = pat.length_ticks().max(1);
+        let span = b.length_ticks_total();
+        let total_reps = (span / pat_len).max(1) as u32;
+        let repeat = ((tick.saturating_sub(b.start_tick)) / pat_len) as u32;
+        let step_in_pat = (((tick.saturating_sub(b.start_tick)) % pat_len) / lanzadera_core::groove::GROOVE_TICKS_PER_STEP) as usize;
+        if total_reps <= 1 && b.repeats <= 1 {
+            out = (b.pattern_id, step_in_pat);
+            st.groove_pattern_bank = bank;
+            return;
+        }
+        let rep = repeat.min(total_reps.saturating_sub(1));
+        let occ_start = b.start_tick + rep as u64 * pat_len;
+        let occ_len = pat_len.min(span.saturating_sub(rep as u64 * pat_len)).max(1);
+        let new_id = bank.next_id.max(1);
+        bank.next_id = new_id.saturating_add(1);
+        let mut p2 = pat.clone();
+        p2.id = new_id;
+        p2.name = format!("{} unique", p2.name);
+        bank.patterns.push(p2);
+        let mut new_blocks: Vec<lanzadera_core::groove::PatternBlock> = Vec::new();
+        if rep > 0 { let mut before = b.clone(); before.repeats = rep; before.length_ticks = pat_len; new_blocks.push(before); }
+        let mut mid = b.clone(); mid.pattern_id = new_id; mid.start_tick = occ_start; mid.length_ticks = occ_len; mid.repeats = 1; new_blocks.push(mid);
+        let after_reps = total_reps.saturating_sub(rep + 1);
+        if after_reps > 0 { let mut after = b.clone(); after.start_tick = occ_start + occ_len; after.repeats = after_reps; after.length_ticks = pat_len; new_blocks.push(after); }
+        seq.blocks.remove(bi);
+        let insert_at = bi.min(seq.blocks.len());
+        for (i, nb) in new_blocks.into_iter().enumerate() { seq.blocks.insert(insert_at + i, nb); }
+        out = (new_id, step_in_pat);
+        st.groove_pattern_bank = bank;
+    });
+    if out.0 == 0 {
+        // fallback to active pattern
+        let pid = shared.state.lock().unwrap_or_else(|e| e.into_inner()).groove_pattern_bank.caja_slots.get(0).copied().unwrap_or(0);
+        out.0 = pid;
+    }
+    out
 }
 
 impl SessionView {

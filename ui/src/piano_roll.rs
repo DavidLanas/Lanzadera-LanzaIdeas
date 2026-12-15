@@ -828,7 +828,8 @@ impl PianoRoll {
                 }
 
                 // ── Edición (misma lógica que celdas Groove): click ciclo, secundario ghost, arrastre vertical = vel ──
-                let resolve_cell = |pos: egui::Pos2| -> Option<(u64, usize, usize, bool, u8)> {
+                // resolve: (pattern_id, pad, step, on, vel, block_index, repeat)
+                let resolve_cell = |pos: egui::Pos2| -> Option<(u64, usize, usize, bool, u8, usize, u32)> {
                     let gx = pos.x - left; let gy = pos.y - top;
                     if gx < 0.0 || gy < 0.0 || gx >= w || gy >= h { return None; }
                     let pad = ((gy / ROW_H) as usize).min(PADS - 1);
@@ -841,7 +842,7 @@ impl PianoRoll {
                         pos.x >= nx && pos.x < nx + STEP_W && pos.y >= ny && pos.y < ny + ROW_H
                     }) {
                         let cur = bank.pattern(n.pattern_id).map(|p| p.cell_at(n.pad as usize, n.step as usize)).unwrap_or_default();
-                        return Some((n.pattern_id, n.pad as usize, n.step as usize, cur.on(), cur.vel));
+                        return Some((n.pattern_id, n.pad as usize, n.step as usize, cur.on(), cur.vel, n.block_index, n.repeat));
                     }
                     // celda vacía -> mapear a bloque/patrón
                     let bi = block_at(seq, tick)?;
@@ -849,15 +850,15 @@ impl PianoRoll {
                     if b.muted { return None; }
                     let pat = bank.pattern(b.pattern_id)?;
                     let pat_len = pat.length_ticks().max(1);
-                    let repeat = (tick.saturating_sub(b.start_tick)) / pat_len;
-                    let base = b.start_tick + repeat * pat_len;
+                    let repeat = ((tick.saturating_sub(b.start_tick)) / pat_len) as u32;
+                    let base = b.start_tick + repeat as u64 * pat_len;
                     let step = (((tick.saturating_sub(base)) / GROOVE_TICKS_PER_STEP) % pat.steps() as u64) as usize;
                     let cur = pat.cell_at(pad, step);
-                    Some((b.pattern_id, pad, step, cur.on(), cur.vel))
+                    Some((b.pattern_id, pad, step, cur.on(), cur.vel, bi, repeat))
                 };
 
                 if resp.drag_started_by(egui::PointerButton::Primary) {
-                    if let Some((pid, pad, step, on, vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                    if let Some((pid, pad, step, on, vel, _bi, _rep)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
                         self.groove_drag = Some((pid, pad, step, vel as i32, on));
                     }
                 }
@@ -870,17 +871,44 @@ impl PianoRoll {
                 }
                 if resp.drag_stopped() { self.groove_drag = None; }
                 if resp.clicked_by(egui::PointerButton::Primary) {
-                    if let Some((pid, pad, step, _on, _vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                    if let Some((pid, pad, step, _on, _vel, _bi, _rep)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
                         cycle_groove_cell(shared, pid, pad, step);
                     }
                 }
                 if resp.secondary_clicked() {
-                    if let Some((pid, pad, step, _on, _vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                    if let Some((pid, pad, step, _on, _vel, _bi, _rep)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
                         toggle_groove_ghost(shared, pid, pad, step);
                     }
                 }
+                // Clic rueda central: edición única (no repetida en patrón repetido).
+                let mid_drag_id = ui.id().with(("groove_mid_drag", t, s));
+                if resp.drag_started_by(egui::PointerButton::Middle) {
+                    if let Some((pid, pad, step, on, vel, bi, rep)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                        let (pid2, step2) = make_unique_occurrence_clip(shared, t, s, bi, rep, pid, step);
+                        ui.ctx().data_mut(|d| d.insert_temp(mid_drag_id, (pid2, pad, step2, vel as i32, on, true)));
+                    }
+                }
+                if resp.dragged_by(egui::PointerButton::Middle) {
+                    let d = ui.ctx().data(|d| d.get_temp::<(u64, usize, usize, i32, bool, bool)>(mid_drag_id));
+                    if let (Some(d), Some(pos), Some(o)) = (d, resp.interact_pointer_pos(), ui.input(|i| i.pointer.press_origin())) {
+                        if d.4 {
+                            set_groove_cell_vel(shared, d.0, d.1, d.2, d.3 + ((o.y - pos.y) * 1.3) as i32);
+                        }
+                    }
+                }
+                if resp.drag_stopped_by(egui::PointerButton::Middle) {
+                    let d = ui.ctx().data(|d| d.get_temp::<(u64, usize, usize, i32, bool, bool)>(mid_drag_id));
+                    if let Some(d) = d {
+                        // si no hubo arrastre real (vel no cambió mucho), tratar como click: ciclo único
+                        let dragged = ui.input(|i| i.pointer.press_origin().zip(i.pointer.interact_pos()).map(|(a,b)|(a.y-b.y).abs() > 3.0).unwrap_or(false));
+                        if !dragged {
+                            cycle_groove_cell(shared, d.0, d.1, d.2);
+                        }
+                        ui.ctx().data_mut(|dm| dm.remove::<(u64, usize, usize, i32, bool, bool)>(mid_drag_id));
+                    }
+                }
                 if resp.hovered() {
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Groove piano roll: clic ciclo (golpe/suave/ghost/vacío) · clic derecho ghost · arrastrar vertical velocidad".to_string())));
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Groove piano roll: clic ciclo (repetido) · rueda central ciclo único (no repetido) · arrastrar vertical velocidad · clic derecho ghost".to_string())));
                 }
             });
         });
@@ -1111,7 +1139,7 @@ impl PianoRoll {
                     if is_ghost { painter.text(rect.center(), Align2::CENTER_CENTER, "g", FontId::proportional(8.0), theme().text_dim); }
                 }
 
-                let resolve_cell = |pos: egui::Pos2| -> Option<(u64, usize, usize, bool, u8)> {
+                let resolve_cell = |pos: egui::Pos2| -> Option<(u64, usize, usize, bool, u8, usize, u32)> {
                     let gx = pos.x - left; let gy = pos.y - top;
                     if gx < 0.0 || gy < 0.0 || gx >= w || gy >= h { return None; }
                     let pad = ((gy / ROW_H) as usize).min(PADS - 1);
@@ -1123,23 +1151,23 @@ impl PianoRoll {
                         pos.x >= nx && pos.x < nx + STEP_W && pos.y >= ny && pos.y < ny + ROW_H
                     }) {
                         let cur = bank.pattern(n.pattern_id).map(|p| p.cell_at(n.pad as usize, n.step as usize)).unwrap_or_default();
-                        return Some((n.pattern_id, n.pad as usize, n.step as usize, cur.on(), cur.vel));
+                        return Some((n.pattern_id, n.pad as usize, n.step as usize, cur.on(), cur.vel, n.block_index, n.repeat));
                     }
                     let bi = block_at(&seq, tick)?;
                     let b = &seq.blocks[bi];
                     if b.muted { return None; }
                     let pat = bank.pattern(b.pattern_id)?;
                     let pat_len = pat.length_ticks().max(1);
-                    let repeat = (tick.saturating_sub(b.start_tick)) / pat_len;
-                    let base = b.start_tick + repeat * pat_len;
+                    let repeat = ((tick.saturating_sub(b.start_tick)) / pat_len) as u32;
+                    let base = b.start_tick + repeat as u64 * pat_len;
                     let step = (((tick.saturating_sub(base)) / GROOVE_TICKS_PER_STEP) % pat.steps() as u64) as usize;
                     let cur = pat.cell_at(pad, step);
-                    Some((b.pattern_id, pad, step, cur.on(), cur.vel))
+                    Some((b.pattern_id, pad, step, cur.on(), cur.vel, bi, repeat))
                 };
 
                 let drag_id = egui::Id::new(("groove_src_drag", source_id));
                 if resp.drag_started_by(egui::PointerButton::Primary) {
-                    if let Some((pid, pad, step, on, vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                    if let Some((pid, pad, step, on, vel, _bi, _rep)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
                         ui.ctx().data_mut(|d| d.insert_temp(drag_id, (pid, pad, step, vel as i32, on)));
                     }
                 }
@@ -1153,17 +1181,42 @@ impl PianoRoll {
                 }
                 if resp.drag_stopped() { ui.ctx().data_mut(|d| d.remove::<(u64, usize, usize, i32, bool)>(drag_id)); }
                 if resp.clicked_by(egui::PointerButton::Primary) {
-                    if let Some((pid, pad, step, _on, _vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                    if let Some((pid, pad, step, _on, _vel, _bi, _rep)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
                         cycle_groove_cell(shared, pid, pad, step);
                     }
                 }
                 if resp.secondary_clicked() {
-                    if let Some((pid, pad, step, _on, _vel)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                    if let Some((pid, pad, step, _on, _vel, _bi, _rep)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
                         toggle_groove_ghost(shared, pid, pad, step);
                     }
                 }
+                let mid_drag_id = ui.id().with(("groove_src_mid_drag", source_id));
+                if resp.drag_started_by(egui::PointerButton::Middle) {
+                    if let Some((pid, pad, step, on, vel, bi, rep)) = resp.interact_pointer_pos().and_then(|p| resolve_cell(p)) {
+                        let (pid2, step2) = make_unique_occurrence_source(shared, source_id, bi, rep, pid, step);
+                        ui.ctx().data_mut(|d| d.insert_temp(mid_drag_id, (pid2, pad, step2, vel as i32, on, true)));
+                    }
+                }
+                if resp.dragged_by(egui::PointerButton::Middle) {
+                    let d = ui.ctx().data(|d| d.get_temp::<(u64, usize, usize, i32, bool, bool)>(mid_drag_id));
+                    if let (Some(d), Some(pos), Some(o)) = (d, resp.interact_pointer_pos(), ui.input(|i| i.pointer.press_origin())) {
+                        if d.4 {
+                            set_groove_cell_vel(shared, d.0, d.1, d.2, d.3 + ((o.y - pos.y) * 1.3) as i32);
+                        }
+                    }
+                }
+                if resp.drag_stopped_by(egui::PointerButton::Middle) {
+                    let d = ui.ctx().data(|d| d.get_temp::<(u64, usize, usize, i32, bool, bool)>(mid_drag_id));
+                    if let Some(d) = d {
+                        let dragged = ui.input(|i| i.pointer.press_origin().zip(i.pointer.interact_pos()).map(|(a,b)|(a.y-b.y).abs() > 3.0).unwrap_or(false));
+                        if !dragged {
+                            cycle_groove_cell(shared, d.0, d.1, d.2);
+                        }
+                        ui.ctx().data_mut(|dm| dm.remove::<(u64, usize, usize, i32, bool, bool)>(mid_drag_id));
+                    }
+                }
                 if resp.hovered() {
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Groove piano roll: clic ciclo (golpe/suave/ghost/vacío) · clic derecho ghost · arrastrar vertical velocidad".to_string())));
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Groove piano roll: clic ciclo (repetido) · rueda central ciclo único (no repetido) · arrastrar vertical velocidad · clic derecho ghost".to_string())));
                 }
             });
         });
@@ -3246,6 +3299,138 @@ fn quantize_groove_patterns_steps(shared: &SessionShared, t: usize, s: usize) {
             }
         }
     });
+}
+
+/// Clic rueda central: hace única la ocurrencia (repetición) del patrón dentro de un bloque
+/// del clip de secuencia Groove. Devuelve (pattern_id efectivo, step efectivo) para editar.
+/// Si la ocurrencia ya es única (1 compás, repeats==1), no modifica.
+fn make_unique_occurrence_clip(
+    shared: &SessionShared,
+    t: usize,
+    s: usize,
+    block_index: usize,
+    repeat: u32,
+    pattern_id: u64,
+    step: usize,
+) -> (u64, usize) {
+    let mut out = (pattern_id, step);
+    shared.edit(|st| {
+        let mut bank = std::mem::take(&mut st.groove_pattern_bank);
+        let Some(seq) = st
+            .tracks
+            .get_mut(t)
+            .and_then(|tr| tr.clips.get_mut(s))
+            .and_then(|c| c.as_mut())
+            .and_then(|c| c.groove_sequence.as_mut())
+        else {
+            st.groove_pattern_bank = bank;
+            return;
+        };
+        let Some(b) = seq.blocks.get(block_index).cloned() else {
+            st.groove_pattern_bank = bank;
+            return;
+        };
+        if b.pattern_id != pattern_id { st.groove_pattern_bank = bank; return; }
+        let Some(pat) = bank.pattern(pattern_id).cloned() else { st.groove_pattern_bank = bank; return; };
+        let pat_len = pat.length_ticks().max(1);
+        let span = b.length_ticks_total();
+        let total_reps = (span / pat_len).max(1) as u32;
+        // si solo hay una ocurrencia total, ya es única: editar patrón directo
+        if total_reps <= 1 && b.repeats <= 1 {
+            out = (pattern_id, step);
+            st.groove_pattern_bank = bank;
+            return;
+        }
+        let rep = repeat.min(total_reps.saturating_sub(1));
+        let occ_start = b.start_tick + rep as u64 * pat_len;
+        let occ_len = pat_len.min(span.saturating_sub(rep as u64 * pat_len)).max(1);
+        // clonar patrón para esta ocurrencia
+        let new_id = bank.next_id.max(1);
+        bank.next_id = new_id.saturating_add(1);
+        let mut p2 = pat.clone();
+        p2.id = new_id;
+        p2.name = format!("{} unique", p2.name);
+        bank.patterns.push(p2);
+        // reconstruir bloques: antes + ocurrencia única + después
+        let mut new_blocks: Vec<lanzadera_core::groove::PatternBlock> = Vec::new();
+        // antes
+        if rep > 0 {
+            let mut before = b.clone();
+            before.repeats = rep;
+            before.length_ticks = pat_len;
+            new_blocks.push(before);
+        }
+        // ocurrencia única
+        let mut mid = b.clone();
+        mid.pattern_id = new_id;
+        mid.start_tick = occ_start;
+        mid.length_ticks = occ_len;
+        mid.repeats = 1;
+        new_blocks.push(mid);
+        // después
+        let after_reps = total_reps.saturating_sub(rep + 1);
+        if after_reps > 0 {
+            let mut after = b.clone();
+            after.start_tick = occ_start + occ_len;
+            after.repeats = after_reps;
+            after.length_ticks = pat_len;
+            new_blocks.push(after);
+        }
+        // reemplazar bloque original
+        seq.blocks.remove(block_index);
+        let insert_at = block_index.min(seq.blocks.len());
+        for (i, nb) in new_blocks.into_iter().enumerate() {
+            seq.blocks.insert(insert_at + i, nb);
+        }
+        out = (new_id, step);
+        st.groove_pattern_bank = bank;
+    });
+    out
+}
+
+/// Versión para source (arranger).
+fn make_unique_occurrence_source(
+    shared: &SessionShared,
+    source_id: u64,
+    block_index: usize,
+    repeat: u32,
+    pattern_id: u64,
+    step: usize,
+) -> (u64, usize) {
+    let mut out = (pattern_id, step);
+    shared.edit(|st| {
+        let mut bank = std::mem::take(&mut st.groove_pattern_bank);
+        let Some(seq) = groove_seq_source_mut(st, source_id) else {
+            st.groove_pattern_bank = bank; return;
+        };
+        let Some(b) = seq.blocks.get(block_index).cloned() else { st.groove_pattern_bank = bank; return; };
+        if b.pattern_id != pattern_id { st.groove_pattern_bank = bank; return; }
+        let Some(pat) = bank.pattern(pattern_id).cloned() else { st.groove_pattern_bank = bank; return; };
+        let pat_len = pat.length_ticks().max(1);
+        let span = b.length_ticks_total();
+        let total_reps = (span / pat_len).max(1) as u32;
+        if total_reps <= 1 && b.repeats <= 1 { out = (pattern_id, step); st.groove_pattern_bank = bank; return; }
+        let rep = repeat.min(total_reps.saturating_sub(1));
+        let occ_start = b.start_tick + rep as u64 * pat_len;
+        let occ_len = pat_len.min(span.saturating_sub(rep as u64 * pat_len)).max(1);
+        let new_id = bank.next_id.max(1);
+        bank.next_id = new_id.saturating_add(1);
+        let mut p2 = pat.clone();
+        p2.id = new_id;
+        p2.name = format!("{} unique", p2.name);
+        bank.patterns.push(p2);
+        let mut new_blocks: Vec<lanzadera_core::groove::PatternBlock> = Vec::new();
+        if rep > 0 { let mut before = b.clone(); before.repeats = rep; before.length_ticks = pat_len; new_blocks.push(before); }
+        let mut mid = b.clone(); mid.pattern_id = new_id; mid.start_tick = occ_start; mid.length_ticks = occ_len; mid.repeats = 1; new_blocks.push(mid);
+        let after_reps = total_reps.saturating_sub(rep + 1);
+        if after_reps > 0 { let mut after = b.clone(); after.start_tick = occ_start + occ_len; after.repeats = after_reps; after.length_ticks = pat_len; new_blocks.push(after); }
+        seq.blocks.remove(block_index);
+        let insert_at = block_index.min(seq.blocks.len());
+        for (i, nb) in new_blocks.into_iter().enumerate() { seq.blocks.insert(insert_at + i, nb); }
+        out = (new_id, step);
+        st.groove_pattern_bank = bank;
+    });
+    out
 }
 
 fn groove_seq_source_mut(

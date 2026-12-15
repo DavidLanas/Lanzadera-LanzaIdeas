@@ -556,49 +556,174 @@ impl SessionView {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
-                .default_width(560.0)
+                .default_width(760.0)
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
+                    use crate::view::keymap::{self, ShortcutChord, ShortcutCtx};
+
+                    // --- captura por teclado (modo "buscar por atajo" / reasignar) ---
+                    let capture_mode = self.shortcut_capture.is_some();
                     ui.horizontal(|ui| {
                         ui.label("Buscar:");
-                        ui.add(egui::TextEdit::singleline(&mut self.atajos_query).hint_text("filtrar por tecla o acción…"));
+                        let resp = ui.add(egui::TextEdit::singleline(&mut self.atajos_query).hint_text("acción o tecla (ej. Ctrl+X)…"));
                         if ui.small_button("Limpiar").clicked() { self.atajos_query.clear(); }
+                        ui.separator();
+                        let cap_label = if capture_mode { "⏺ Capturando atajo… (pulsa teclas, Esc cancela)" } else { "⌨ Capturar atajo para buscar" };
+                        if ui.toggle_value(&mut self.shortcut_capture_mode, cap_label).changed() {
+                            if self.shortcut_capture_mode {
+                                // modo búsqueda por captura
+                                self.shortcut_capture = Some(("__search__".into(), "__search__".into()));
+                            } else {
+                                self.shortcut_capture = None;
+                            }
+                        }
                     });
+
+                    // Si estamos en modo captura, leer la próxima tecla (snapshot tomado por dispatch_shortcuts).
+                    if let Some((cap_ctx, cap_action)) = self.shortcut_capture.clone() {
+                        let mut captured: Option<ShortcutChord> = None;
+                        let mut cancel = false;
+                        let snapshot: Vec<egui::Event> = ctx.data(|d| d.get_temp::<Vec<egui::Event>>(egui::Id::new("shortcut_capture_snapshot")).unwrap_or_default());
+                        for ev in &snapshot {
+                            if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                                if *key == egui::Key::Escape { cancel = true; break; }
+                                // ignorar modificadores solos (sin Key::Ctrl en egui 0.28)
+                                let name = format!("{:?}", key);
+                                if matches!(name.as_str(), "Ctrl"|"Shift"|"Alt"|"MacCmd"|"Command"|"Meta") { continue; }
+                                captured = Some(keymap::chord_from_event(modifiers, *key));
+                                break;
+                            }
+                        }
+                        if cancel {
+                            self.shortcut_capture = None;
+                            self.shortcut_capture_mode = false;
+                            self.shortcut_captured_chord = None;
+                        } else if let Some(ch) = captured {
+                            self.shortcut_captured_chord = Some(ch.clone());
+                            if cap_ctx == "__search__" {
+                                // buscar por atajo capturado
+                                self.atajos_query = ch.display();
+                                self.shortcut_capture = None;
+                                self.shortcut_capture_mode = false;
+                            } else {
+                                // reasignar acción
+                                let cfg = lanzadera_core::config::get();
+                                let eff = keymap::effective_bindings(&cfg.key_overrides);
+                                if let Some(ctx_id) = ShortcutCtx::from_id(&cap_ctx) {
+                                    if let Some(conflict) = keymap::find_conflict(&eff, ctx_id, &ch, &cap_action) {
+                                        self.shortcut_conflict = Some((cap_ctx.clone(), cap_action.clone(), ch, conflict.1.label().to_string(), conflict.1.id().to_string()));
+                                        self.shortcut_capture = None;
+                                    } else {
+                                        // aplicar
+                                        let mut ov = cfg.key_overrides.clone();
+                                        ov.retain(|o| !(o.ctx == cap_ctx && o.action == cap_action));
+                                        ov.push(lanzadera_core::config::KeyOverride { ctx: cap_ctx.clone(), action: cap_action.clone(), key: ch.key.clone(), command: ch.command, shift: ch.shift, alt: ch.alt });
+                                        lanzadera_core::config::update(|c| c.key_overrides = ov);
+                                        self.shortcut_capture = None;
+                                    }
+                                } else {
+                                    self.shortcut_capture = None;
+                                }
+                            }
+                        }
+                        ui.colored_label(theme().accent_gold, if capture_mode { "Pulsa la combinación deseada… (Esc para cancelar)" } else { "" });
+                    }
+
+                    // Diálogo de conflicto
+                    if let Some((cap_ctx, cap_action, chord, conflict_label, conflict_id)) = self.shortcut_conflict.clone() {
+                        egui::Window::new("Atajo en uso")
+                            .collapsible(false)
+                            .resizable(false)
+                            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                            .order(egui::Order::Foreground)
+                            .show(ctx, |ui| {
+                                ui.label(format!("El atajo '{}' ya está asignado a: {}.", chord.display(), conflict_label));
+                                ui.label("¿Quieres reemplazarlo? (la otra acción quedará sin atajo)");
+                                ui.horizontal(|ui| {
+                                    if ui.button("Reemplazar").clicked() {
+                                        let cfg = lanzadera_core::config::get();
+                                        let mut ov = cfg.key_overrides.clone();
+                                        // quitar atajo de la acción en conflicto
+                                        ov.retain(|o| !(o.ctx == cap_ctx && o.action == conflict_id));
+                                        ov.push(lanzadera_core::config::KeyOverride { ctx: cap_ctx.clone(), action: conflict_id.clone(), key: String::new(), command: false, shift: false, alt: false });
+                                        // asignar a la nueva
+                                        ov.retain(|o| !(o.ctx == cap_ctx && o.action == cap_action));
+                                        ov.push(lanzadera_core::config::KeyOverride { ctx: cap_ctx.clone(), action: cap_action.clone(), key: chord.key.clone(), command: chord.command, shift: chord.shift, alt: chord.alt });
+                                        lanzadera_core::config::update(|c| c.key_overrides = ov);
+                                        self.shortcut_conflict = None;
+                                    }
+                                    if ui.button("Cancelar").clicked() {
+                                        self.shortcut_conflict = None;
+                                    }
+                                });
+                            });
+                    }
+
                     ui.separator();
                     let q = self.atajos_query.to_lowercase();
-                    let bindings = crate::view::keymap::default_bindings();
-                    let groups: &[(crate::view::keymap::ShortcutCtx, &str)] = &[
-                        (crate::view::keymap::ShortcutCtx::Global, "Global"),
-                        (crate::view::keymap::ShortcutCtx::Launcher, "Launcher (Session / clips)"),
-                        (crate::view::keymap::ShortcutCtx::Arranger, "Arranger (timeline)"),
-                        (crate::view::keymap::ShortcutCtx::PianoRoll, "Piano Roll / Editor de notas"),
-                        (crate::view::keymap::ShortcutCtx::SampleEditor, "Sample Editor"),
-                        (crate::view::keymap::ShortcutCtx::GrooveEditor, "Groove / Step Sequencer"),
+                    let cfg = lanzadera_core::config::get();
+                    let bindings = keymap::effective_bindings(&cfg.key_overrides);
+                    let groups: &[(ShortcutCtx, &str)] = &[
+                        (ShortcutCtx::Global, "Global"),
+                        (ShortcutCtx::Launcher, "Launcher (Session / clips)"),
+                        (ShortcutCtx::Arranger, "Arranger (timeline)"),
+                        (ShortcutCtx::PianoRoll, "Piano Roll / Editor de notas"),
+                        (ShortcutCtx::SampleEditor, "Sample Editor"),
+                        (ShortcutCtx::GrooveEditor, "Groove / Step Sequencer"),
                     ];
-                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
                         for (ctxg, title) in groups {
-                            let rows: Vec<_> = bindings.iter().filter(|b| b.ctx == *ctxg).filter(|b| {
-                                q.is_empty() || b.display.to_lowercase().contains(&q) || b.action.label().to_lowercase().contains(&q) || title.to_lowercase().contains(&q)
+                            let rows: Vec<_> = bindings.iter().filter(|(c,_,_)| c == ctxg).filter(|(_,a,ch)| {
+                                if q.is_empty() { return true; }
+                                let disp = ch.as_ref().map(|x| x.display()).unwrap_or_default().to_lowercase();
+                                a.label().to_lowercase().contains(&q) || disp.contains(&q) || title.to_lowercase().contains(&q)
                             }).collect();
                             if rows.is_empty() { continue; }
                             ui.label(egui::RichText::new(*title).strong());
-                            egui::Grid::new(format!("sc_{:?}", ctxg)).num_columns(2).spacing([20.0, 4.0]).show(ui, |ui| {
-                                for b in rows {
-                                    ui.monospace(b.display);
-                                    ui.label(b.action.label());
+                            egui::Grid::new(format!("sc_{:?}", ctxg)).num_columns(4).spacing([12.0, 4.0]).striped(true).show(ui, |ui| {
+                                ui.strong("Acción"); ui.strong("Atajo"); ui.strong(""); ui.strong(""); ui.end_row();
+                                for (c, a, ch) in rows {
+                                    ui.label(a.label());
+                                    let disp = ch.as_ref().map(|x| x.display()).unwrap_or_else(|| "(sin atajo)".into());
+                                    if ch.is_some() { ui.monospace(&disp); } else { ui.colored_label(theme().text_dim, &disp); }
+                                    let is_capturing_this = self.shortcut_capture.as_ref().map(|(cc,ca)| cc == c.id() && ca == a.id()).unwrap_or(false);
+                                    let btn = if is_capturing_this { "Pulsa teclas…" } else if ch.is_some() { "Reasignar" } else { "Añadir atajo" };
+                                    if ui.small_button(btn).clicked() {
+                                        self.shortcut_capture = Some((c.id().to_string(), a.id().to_string()));
+                                        self.shortcut_capture_mode = false;
+                                    }
+                                    if ch.is_some() {
+                                        if ui.small_button("Quitar").clicked() {
+                                            let mut ov = cfg.key_overrides.clone();
+                                            ov.retain(|o| !(o.ctx == c.id() && o.action == a.id()));
+                                            ov.push(lanzadera_core::config::KeyOverride { ctx: c.id().to_string(), action: a.id().to_string(), key: String::new(), command: false, shift: false, alt: false });
+                                            lanzadera_core::config::update(|cc| cc.key_overrides = ov);
+                                        }
+                                    } else {
+                                        ui.label("");
+                                    }
                                     ui.end_row();
                                 }
                             });
                             ui.add_space(6.0);
                         }
-                        if !q.is_empty() && !bindings.iter().any(|b| b.display.to_lowercase().contains(&q) || b.action.label().to_lowercase().contains(&q)) {
+                        if !q.is_empty() && !bindings.iter().any(|(_,a,ch)| {
+                            let disp = ch.as_ref().map(|x| x.display()).unwrap_or_default().to_lowercase();
+                            a.label().to_lowercase().contains(&q) || disp.contains(&q)
+                        }) {
                             ui.weak("Sin resultados.");
                         }
                         ui.separator();
-                        ui.weak("Los atajos se ignoran mientras escribes en un campo de texto. Space funciona aunque un botón tenga foco.");
+                        ui.horizontal(|ui| {
+                            if ui.button("Restablecer atajos por defecto").clicked() {
+                                lanzadera_core::config::update(|c| c.key_overrides.clear());
+                            }
+                            ui.weak("Los atajos se ignoran mientras escribes en un campo de texto. Space funciona aunque un botón tenga foco.");
+                        });
                     });
                 });
             self.show_shortcuts = open;
+            if !open { self.shortcut_capture = None; self.shortcut_capture_mode = false; self.shortcut_conflict = None; }
         }
         if self.show_about {
             let mut open = true;

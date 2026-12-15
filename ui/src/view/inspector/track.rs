@@ -38,17 +38,26 @@ impl SessionView {
         ui.label(egui::RichText::new(ruta).size(9.0).color(theme().text_dim));
         ui.separator();
 
+        let peak_idx = if groove {
+            lanzadera_core::MAX_TRACKS + 1
+        } else {
+            lanzadera_core::MAX_TRACKS
+        };
+        let (shown, hold, clip) = self.inspector_meter_state(ui.ctx(), peak_idx, level);
+        let meter_scale = self.meter_scale;
+        let level_db = Self::inspector_db_text(shown);
+        let hold_db = Self::inspector_db_text(hold);
+        let mut clear_clip = false;
         ui.horizontal(|ui| {
-            if widgets::fader_mixer(
+            if widgets::fader_inspector(
                 ui,
                 &mut vol,
-                120.0,
-                level,
+                140.0,
+                shown,
                 eff,
-                !self.mixer_layout.is_compact(),
-                self.meter_scale,
-                level,
-                level >= 0.98,
+                meter_scale,
+                hold,
+                clip,
             ) {
                 shared.apply_control(if groove {
                     ControlCmd::SetGrooveMasterVol { value: vol }
@@ -58,12 +67,32 @@ impl SessionView {
             }
             ui.vertical(|ui| {
                 ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(format!("Nivel {}", level_db))
+                        .monospace()
+                        .size(9.0)
+                        .color(theme().text_bright),
+                );
+                ui.label(
+                    egui::RichText::new(format!("Pico {}", hold_db))
+                        .monospace()
+                        .size(9.0)
+                        .color(theme().accent_gold),
+                );
                 let db = if vol <= 0.0001 {
                     "-inf".to_string()
                 } else {
-                    format!("{:.1} dB", 20.0 * vol.log10())
+                    format!("Fader {:.1} dB", 20.0 * vol.log10())
                 };
-                ui.label(egui::RichText::new(db).size(10.0).color(theme().text_dim));
+                ui.label(egui::RichText::new(db).size(9.0).color(theme().text_dim));
+                if clip
+                    && ui
+                        .small_button("CLIP")
+                        .on_hover_text("Pico recortado: pulsa para limpiar el indicador")
+                        .clicked()
+                {
+                    clear_clip = true;
+                }
                 ui.add_space(6.0);
                 ui.label(
                     egui::RichText::new("Solo inserciones FX")
@@ -72,6 +101,9 @@ impl SessionView {
                 );
             });
         });
+        if clear_clip {
+            self.inspector_clear_clip(peak_idx);
+        }
 
         ui.separator();
         if !groove {

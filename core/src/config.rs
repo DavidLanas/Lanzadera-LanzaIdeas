@@ -22,6 +22,21 @@ pub struct MidiAuto {
     pub port: String,
 }
 
+/// Override de un atajo de teclado. `key` vacío = acción sin atajo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeyOverride {
+    pub ctx: String,
+    pub action: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub command: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub alt: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// Buscar también en las carpetas estándar del sistema.
@@ -93,6 +108,12 @@ pub struct Config {
     /// Sin entrada no se puede grabar audio ni monitorear. La env LANZADERA_NO_AUDIO_IN=1 manda.
     #[serde(default = "yes")]
     pub audio_input_enabled: bool,
+    /// Overrides de atajos de teclado (remapeos/persistencia).
+    #[serde(default)]
+    pub key_overrides: Vec<KeyOverride>,
+    /// Favoritos del browser de archivos (rutas absolutas).
+    #[serde(default)]
+    pub browser_favorites: Vec<String>,
 }
 
 fn default_toolbar_icon_size() -> String {
@@ -137,6 +158,8 @@ impl Default for Config {
             audio_buffer_frames: 1024,
             audio_sample_rate: 0,
             audio_input_enabled: true,
+            key_overrides: Vec::new(),
+            browser_favorites: Vec::new(),
         }
     }
 }

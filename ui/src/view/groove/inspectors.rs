@@ -263,7 +263,7 @@ impl SessionView {
         ui.heading(format!(
             "Pad {} · {}",
             pad_idx + 1,
-            PIECES[PAD_ORDER[pad_idx]].name
+            groove_pad_name(pad_idx)
         ));
         ui.separator();
 
@@ -519,7 +519,7 @@ impl SessionView {
                                     .show_ui(ui, |ui| {
                                         for p in 0..16 {
                                             let lbl =
-                                                format!("{} {}", p + 1, PIECES[PAD_ORDER[p]].name);
+                                                format!("{} {}", p + 1, groove_pad_name(p));
                                             if ui.selectable_label(false, lbl).clicked() {
                                                 action = Some((rel.clone(), p));
                                             }
@@ -619,7 +619,7 @@ impl SessionView {
             .map(|s| s.notes[pc])
             .unwrap_or(36 + pad as u8);
 
-        ui.heading(format!("Pad {} · {}", pad + 1, PIECES[pc].name));
+        ui.heading(format!("Pad {} · {}", pad + 1, groove_pad_name(pad)));
         ui.label(
             egui::RichText::new(format!("Pieza {} · nota MIDI {}", pc, note))
                 .color(theme().text_dim)
@@ -906,7 +906,7 @@ impl SessionView {
 
         ui.heading("SAMPLES · Biblioteca");
         ui.label(
-            egui::RichText::new(format!("Pad {} · {}", pad + 1, PIECES[PAD_ORDER[pad]].name))
+            egui::RichText::new(format!("Pad {} · {}", pad + 1, groove_pad_name(pad)))
                 .color(theme().accent)
                 .size(11.0),
         );

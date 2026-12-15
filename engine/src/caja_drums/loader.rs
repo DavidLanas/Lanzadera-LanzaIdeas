@@ -29,8 +29,8 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 use caja_core::kit::NUM_PADS;
-use caja_core::library::{KeywordTable, Library, MAX_BANK, MIN_BANK};
-use caja_core::pieces::{PAD_ORDER, PIECES};
+use caja_core::library::{pad_of_piece, KeywordTable, Library, MAX_BANK, MIN_BANK};
+use caja_core::pieces::{CH, CH2, KICK, KICK2, OH, OH2, PAD_ORDER, PIECES, SN2, SNARE};
 
 use crate::caja_drums::library_state;
 use crate::caja_drums::sample::Sample;
@@ -82,6 +82,34 @@ fn samples_base() -> PathBuf {
     std::env::var_os("CAJA_SAMPLES")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_SAMPLES_PATH))
+}
+
+/// Los pads de acento (Kick acc., Snare acc., Hat close acc., Hat open acc.)
+/// usan las MISMAS muestras de los pads básicos pero en otro orden (rotado a
+/// mitad del banco), para que el alternador de acentos suene distinto sin
+/// necesitar archivos duplicados en la carpeta. Las muestras que el usuario
+/// asignó/clasificó directamente al pad de acento se conservan primero.
+fn mirror_accent_banks(lib: &mut Library, cap: usize) {
+    for (base, accent) in [
+        (KICK, KICK2),
+        (SNARE, SN2),
+        (CH, CH2),
+        (OH, OH2),
+    ] {
+        let base_pad = pad_of_piece(base);
+        let accent_pad = pad_of_piece(accent);
+        let src = lib.bank(base_pad, cap).to_vec();
+        if src.is_empty() {
+            continue;
+        }
+        let shift = (src.len() / 2).max(1);
+        let dst = &mut lib.cells[accent_pad];
+        for rel in src.iter().skip(shift).chain(src.iter().take(shift)) {
+            if !dst.iter().any(|x| x == rel) {
+                dst.push(rel.clone());
+            }
+        }
+    }
 }
 
 fn is_audio(p: &Path) -> bool {
@@ -203,7 +231,8 @@ impl CajaLoader {
                 });
             }
 
-            let lib = Library::build(&root, &files, &table, &assign);
+            let mut lib = Library::build(&root, &files, &table, &assign);
+            mirror_accent_banks(&mut lib, cap);
             let classified = lib.total_classified();
             let unclass = lib.unclassified.len();
 
@@ -474,4 +503,52 @@ fn probe_duration_ms(path: &Path) -> Option<u32> {
         return None;
     }
     Some((n / sr * 1000.0).round() as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_pads_mirror_base_samples_rotated() {
+        let mut lib = Library::empty();
+        let kick = pad_of_piece(KICK);
+        let kick_acc = pad_of_piece(KICK2);
+        let snare = pad_of_piece(SNARE);
+        let snare_acc = pad_of_piece(SN2);
+        lib.cells[kick] = vec![
+            "kick_a.wav".into(),
+            "kick_b.wav".into(),
+            "kick_c.wav".into(),
+            "kick_d.wav".into(),
+        ];
+        lib.cells[snare] = vec!["snare_a.wav".into(), "snare_b.wav".into()];
+        // Asignación directa del usuario: se conserva delante.
+        lib.cells[snare_acc] = vec!["snare_manual.wav".into()];
+
+        mirror_accent_banks(&mut lib, 32);
+
+        assert_eq!(lib.cells[kick_acc], ["kick_c.wav", "kick_d.wav", "kick_a.wav", "kick_b.wav"]);
+        assert_eq!(
+            lib.cells[snare_acc],
+            ["snare_manual.wav", "snare_b.wav", "snare_a.wav"]
+        );
+        // Los pads originales no se tocan.
+        assert_eq!(lib.cells[kick].len(), 4);
+        assert_eq!(lib.cells[snare].len(), 2);
+    }
+
+    #[test]
+    fn accent_mirror_obeys_bank_cap_and_skips_empty_bases() {
+        let mut lib = Library::empty();
+        let ch = pad_of_piece(CH);
+        let ch_acc = pad_of_piece(CH2);
+        let oh_acc = pad_of_piece(OH2);
+        lib.cells[ch] = (0..10).map(|i| format!("ch_{i:02}.wav")).collect();
+
+        mirror_accent_banks(&mut lib, 8);
+
+        assert!(lib.cells[ch_acc].len() <= 8);
+        assert!(lib.cells[oh_acc].is_empty());
+    }
 }

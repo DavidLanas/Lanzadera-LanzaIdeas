@@ -225,6 +225,35 @@ pub fn fader_with_effective(
         lanzadera_core::MeterScaleLaw::LinearDb,
         0.0,
         false,
+        false,
+    )
+}
+
+/// Fader del inspector: medidor dB ancho, graduación fina y peak hold.
+pub fn fader_inspector(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    height: f32,
+    level: f32,
+    effective: Option<f32>,
+    meter_scale: lanzadera_core::MeterScaleLaw,
+    peak_hold: f32,
+    clip_latch: bool,
+) -> bool {
+    fader_impl(
+        ui,
+        value,
+        height,
+        level,
+        effective,
+        68.0,
+        30.0,
+        22.0,
+        true,
+        meter_scale,
+        peak_hold,
+        clip_latch,
+        true,
     )
 }
 
@@ -255,6 +284,7 @@ pub fn fader_mixer(
             meter_scale,
             peak_hold,
             clip_latch,
+            false,
         )
     } else {
         fader_impl(
@@ -270,6 +300,7 @@ pub fn fader_mixer(
             meter_scale,
             peak_hold,
             clip_latch,
+            false,
         )
     }
 }
@@ -288,6 +319,7 @@ fn fader_impl(
     meter_scale: lanzadera_core::MeterScaleLaw,
     peak_hold: f32,
     clip_latch: bool,
+    fine_scale: bool,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
     let mut changed = false;
@@ -376,21 +408,59 @@ fn fader_impl(
                 p.rect_filled(hr, Rounding::same(2.0), theme().meter_high);
             }
         }
-        for dbm in lanzadera_core::scale_marks_for_law(height, 11.0, meter_scale) {
+        let marks = if fine_scale {
+            lanzadera_core::scale_marks_detailed(height, 8.0, meter_scale)
+        } else {
+            lanzadera_core::scale_marks_for_law(height, 11.0, meter_scale)
+        };
+        // Graduación secundaria (solo Inspector): marcas cada 3 dB que no
+        // colisionen con las etiquetadas, para ganar fineza sin llenar el riel.
+        if fine_scale {
+            for db in (-60..=6).step_by(3) {
+                if marks.contains(&db) {
+                    continue;
+                }
+                let ty = pos_db(db as f32);
+                if ty < m.top() + 2.0 || ty > m.bottom() - 2.0 {
+                    continue;
+                }
+                let too_close = marks.iter().any(|mk| {
+                    (pos_db(*mk as f32) - ty).abs() < 3.0
+                });
+                if too_close {
+                    continue;
+                }
+                p.line_segment(
+                    [pos2(m.left(), ty), pos2(m.left() + m.width() * 0.45, ty)],
+                    Stroke::new(0.6, Color32::from_rgba_unmultiplied(0, 0, 0, 85)),
+                );
+            }
+        }
+        for dbm in marks {
             let ty = pos_db(dbm as f32).clamp(m.top() + 1.0, m.bottom() - 1.0);
+            let major = !fine_scale || lanzadera_core::is_major_mark(dbm);
             p.line_segment(
                 [pos2(m.left(), ty), pos2(m.right(), ty)],
-                Stroke::new(0.8, Color32::from_rgba_unmultiplied(0, 0, 0, 120)),
+                Stroke::new(
+                    if major { 0.9 } else { 0.6 },
+                    Color32::from_rgba_unmultiplied(0, 0, 0, if major { 130 } else { 85 }),
+                ),
             );
-            let label = lanzadera_core::format_db_mark(dbm);
-            let col = if dbm == 0 { theme().text_bright } else { theme().text_dim };
-            p.text(
-                pos2(m.right() + 2.0, ty),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(7.5),
-                col,
-            );
+            if major || !fine_scale {
+                let label = lanzadera_core::format_db_mark(dbm);
+                let col = if dbm == 0 {
+                    theme().text_bright
+                } else {
+                    theme().text_dim
+                };
+                p.text(
+                    pos2(m.right() + 2.0, ty),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(if fine_scale { 7.0 } else { 7.5 }),
+                    col,
+                );
+            }
         }
         // marca 0dB en riel
         let y0 = pos_db(0.0);

@@ -149,6 +149,20 @@ fn trunc(s: &str, n: usize) -> String {
     }
 }
 
+/// Nombre en pantalla de un pad: los cuatro pads de acento comparten muestras
+/// con los básicos pero se muestran con su nombre "acc.".
+pub(crate) fn groove_pad_name(pad: usize) -> &'static str {
+    use caja_core::pieces::{CH2, KICK2, OH2, SN2};
+    match caja_core::pieces::PAD_ORDER.get(pad).copied() {
+        Some(KICK2) => "Kick acc.",
+        Some(SN2) => "Snare acc.",
+        Some(CH2) => "Hat close acc.",
+        Some(OH2) => "Hat open acc.",
+        Some(pc) => caja_core::pieces::PIECES[pc].name,
+        None => "?",
+    }
+}
+
 /// Iconos dibujados a mano para los toggles del panel superior: así no
 /// dependemos de que la fuente del sistema tenga glifos exóticos.
 #[derive(Clone, Copy)]
@@ -715,6 +729,13 @@ pub struct SessionView {
     pub meter_peak_hold: [f32; lanzadera_core::MAX_TRACKS + 1],
     /// Clip latch por pista (+ master).
     pub meter_clip_latch: [bool; lanzadera_core::MAX_TRACKS + 1],
+    /// Balística del medidor del Inspector: pico, tiempo de hold restante,
+    /// latch de clip y último instante (índice MAX_TRACKS+1 = bus Groove).
+    pub inspector_display_level: [f32; lanzadera_core::MAX_TRACKS + 2],
+    pub inspector_peak_hold: [f32; lanzadera_core::MAX_TRACKS + 2],
+    pub inspector_hold_remaining: [f32; lanzadera_core::MAX_TRACKS + 2],
+    pub inspector_clip_latch: [bool; lanzadera_core::MAX_TRACKS + 2],
+    pub inspector_meter_last_t: f64,
     /// Memoria de solos para chip S del mixer.
     pub mixer_solo_mem: Vec<bool>,
     /// Memoria de mutes para chip M del mixer.
@@ -752,6 +773,12 @@ pub struct SessionView {
     pub path_prompt: Option<(DialogKind, String)>,
     pub show_shortcuts: bool,
     pub atajos_query: String,
+    /// (ctx_id, action_id) que se está capturando; ("__search__","__search__") = buscar por atajo
+    pub shortcut_capture: Option<(String, String)>,
+    pub shortcut_capture_mode: bool,
+    pub shortcut_captured_chord: Option<crate::view::keymap::ShortcutChord>,
+    /// (ctx, action, chord, conflict_label, conflict_action_id)
+    pub shortcut_conflict: Option<(String, String, crate::view::keymap::ShortcutChord, String, String)>,
     pub show_about: bool,
     pub last_title: String,
     // ── Fase 2: cambios sin guardar, autoguardado y recuperación ──
@@ -897,6 +924,11 @@ impl Default for SessionView {
             meter_scale: lanzadera_core::MeterScaleLaw::from_id(&cfg.meter_scale),
             meter_peak_hold: [0.0; lanzadera_core::MAX_TRACKS + 1],
             meter_clip_latch: [false; lanzadera_core::MAX_TRACKS + 1],
+            inspector_display_level: [0.0; lanzadera_core::MAX_TRACKS + 2],
+            inspector_peak_hold: [0.0; lanzadera_core::MAX_TRACKS + 2],
+            inspector_hold_remaining: [0.0; lanzadera_core::MAX_TRACKS + 2],
+            inspector_clip_latch: [false; lanzadera_core::MAX_TRACKS + 2],
+            inspector_meter_last_t: 0.0,
             mixer_solo_mem: Vec::new(),
             mixer_mute_mem: Vec::new(),
             master_rec_path: String::new(),
@@ -931,6 +963,10 @@ impl Default for SessionView {
             path_prompt: None,
             show_shortcuts: false,
             atajos_query: String::new(),
+            shortcut_capture: None,
+            shortcut_capture_mode: false,
+            shortcut_captured_chord: None,
+            shortcut_conflict: None,
             show_about: false,
             last_title: String::new(),
             now: 0.0,

@@ -46,6 +46,17 @@ pub const DB_MAX: f32 = 6.0;
 /// Prioridad de marcas (primero las más importantes).
 pub const SCALE_MARKS_PRIORITY: [i32; 10] = [0, -12, -24, -48, -6, -36, 3, -3, -18, -9];
 
+/// Marcas para el medidor detallado del Inspector. Incluye 0, ±3 y las
+/// intermedias para que la graduación sea más fina cuando hay espacio.
+pub const SCALE_MARKS_DETAILED: [i32; 16] = [
+    0, -6, -12, -24, -48, -3, 3, -18, -36, -60, -9, 6, -30, -42, -54, -1,
+];
+
+/// Estas marcas llevan etiqueta numérica en el medidor detallado.
+pub fn is_major_mark(db: i32) -> bool {
+    matches!(db, 6 | 3 | 0 | -6 | -12 | -24 | -48)
+}
+
 /// Convierte dB a posición normalizada 0..1 (0 = abajo/min, 1 = arriba/max).
 pub fn db_to_norm(db: f32, law: MeterScaleLaw) -> f32 {
     match law {
@@ -137,6 +148,26 @@ pub fn scale_marks_for_law(height_px: f32, min_gap_px: f32, law: MeterScaleLaw) 
     out
 }
 
+/// Versión detallada usada por el Inspector: más marcas y separación menor.
+pub fn scale_marks_detailed(height_px: f32, min_gap_px: f32, law: MeterScaleLaw) -> Vec<i32> {
+    let mut out: Vec<i32> = Vec::new();
+    if height_px <= 0.0 || min_gap_px <= 0.0 {
+        return out;
+    }
+    for &db in SCALE_MARKS_DETAILED.iter() {
+        let y = (1.0 - db_to_norm(db as f32, law)) * height_px;
+        let too_close = out.iter().any(|&kept| {
+            let ky = (1.0 - db_to_norm(kept as f32, law)) * height_px;
+            (ky - y).abs() < min_gap_px
+        });
+        if !too_close {
+            out.push(db);
+        }
+    }
+    out.sort_by(|a, b| b.cmp(a));
+    out
+}
+
 pub fn format_db_mark(db: i32) -> String {
     if db > 0 {
         format!("+{}", db)
@@ -198,6 +229,18 @@ mod tests {
         let big = scale_marks_for_law(300.0, 11.0, MeterScaleLaw::LinearDb);
         assert!(small.len() < big.len());
         assert!(small.contains(&0));
+    }
+
+    #[test]
+    fn detailed_marks_include_zero_and_respect_gap() {
+        let marks = scale_marks_detailed(140.0, 8.0, MeterScaleLaw::LinearDb);
+        assert!(marks.contains(&0));
+        assert!(marks.len() >= 5);
+        for w in marks.windows(2) {
+            let y0 = (1.0 - db_to_norm(w[0] as f32, MeterScaleLaw::LinearDb)) * 140.0;
+            let y1 = (1.0 - db_to_norm(w[1] as f32, MeterScaleLaw::LinearDb)) * 140.0;
+            assert!((y0 - y1).abs() >= 7.9, "marks {:?} too close", marks);
+        }
     }
 
     #[test]

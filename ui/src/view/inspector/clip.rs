@@ -264,10 +264,24 @@ impl SessionView {
                     )
                 };
                 let level = shared.rt.peak(t);
+                let (shown, hold, clip) = self.inspector_meter_state(ui.ctx(), t, level);
+                let meter_scale = self.meter_scale;
                 let eff_vol = shared.rt.mod_volume(t);
                 let eff_pan = shared.rt.mod_pan(t);
+                let level_db = Self::inspector_db_text(shown);
+                let hold_db = Self::inspector_db_text(hold);
+                let mut clear_clip = false;
                 ui.horizontal(|ui| {
-                    if widgets::fader_with_effective(ui, &mut vol, 96.0, level, Some(eff_vol)) {
+                    if widgets::fader_inspector(
+                        ui,
+                        &mut vol,
+                        140.0,
+                        shown,
+                        Some(eff_vol),
+                        meter_scale,
+                        hold,
+                        clip,
+                    ) {
                         track_cmds.push(ControlCmd::SetVolume {
                             track: t as u8,
                             value: vol,
@@ -289,14 +303,37 @@ impl SessionView {
                                 value: pan,
                             });
                         }
+                        ui.label(
+                            egui::RichText::new(format!("Nivel {}", level_db))
+                                .monospace()
+                                .size(9.0)
+                                .color(theme().text_bright),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("Pico {}", hold_db))
+                                .monospace()
+                                .size(9.0)
+                                .color(theme().accent_gold),
+                        );
                         let db = if vol <= 0.0001 {
                             "-inf".to_string()
                         } else {
-                            format!("{:.1} dB", 20.0 * vol.log10())
+                            format!("Fader {:.1} dB", 20.0 * vol.log10())
                         };
                         ui.label(egui::RichText::new(db).size(9.0).color(theme().text_dim));
+                        if clip
+                            && ui
+                                .small_button("CLIP")
+                                .on_hover_text("Pico recortado: pulsa para limpiar el indicador")
+                                .clicked()
+                        {
+                            clear_clip = true;
+                        }
                     });
                 });
+                if clear_clip {
+                    self.inspector_clear_clip(t);
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if ui

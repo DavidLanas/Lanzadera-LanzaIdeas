@@ -1,5 +1,27 @@
 use super::*;
 
+/// Añade/quita una ruta de los favoritos persistentes del browser.
+fn toggle_browser_favorite(path: &str) {
+    lanzadera_core::config::update(|c| {
+        if let Some(i) = c.browser_favorites.iter().position(|p| p == path) {
+            c.browser_favorites.remove(i);
+        } else {
+            c.browser_favorites.push(path.to_string());
+        }
+    });
+}
+
+fn is_browser_favorite(path: &str) -> bool {
+    lanzadera_core::config::get()
+        .browser_favorites
+        .iter()
+        .any(|p| p == path)
+}
+
+fn plugin_fav_key(path: &str, id: &str) -> String {
+    format!("plugin:{}|{}", path, id)
+}
+
 impl SessionView {
     pub(super) fn browser_files_tab(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
         ui.horizontal(|ui| {
@@ -29,7 +51,8 @@ impl SessionView {
                     .desired_width(180.0)
                     .hint_text("filtrar archivos"),
             );
-            ui.checkbox(&mut self.browser_favorites_only, "⭐");
+            ui.checkbox(&mut self.browser_favorites_only, "⭐")
+                .on_hover_text("Mostrar solo archivos marcados como favoritos (las carpetas siguen visibles)");
         });
 
         let path_line = if let Some(p) = &self.windows.browser_pinned_path {
@@ -38,6 +61,40 @@ impl SessionView {
             self.browser_path.display().to_string()
         };
         ui.label(egui::RichText::new(path_line).color(theme().text_dim).size(10.0));
+
+        // Atajo directo a los favoritos de archivos (persistentes en config).
+        {
+            let favs: Vec<String> = lanzadera_core::config::get()
+                .browser_favorites
+                .iter()
+                .filter(|p| !p.starts_with("plugin:"))
+                .cloned()
+                .collect();
+            if !favs.is_empty() {
+                egui::CollapsingHeader::new(format!("⭐ Favoritos ({})", favs.len()))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for p in favs {
+                            ui.horizontal(|ui| {
+                                if ui.small_button("★").on_hover_text("Quitar de favoritos").clicked() {
+                                    toggle_browser_favorite(&p);
+                                }
+                                let pb = std::path::PathBuf::from(&p);
+                                if ui.small_button("📂").on_hover_text("Ir a la carpeta que contiene el favorito").clicked() {
+                                    if let Some(parent) = pb.parent() {
+                                        self.browser_path = parent.to_path_buf();
+                                    }
+                                }
+                                ui.label(
+                                    egui::RichText::new(trunc(&p, 62))
+                                        .size(10.0)
+                                        .color(theme().text_dim),
+                                );
+                            });
+                        }
+                    });
+            }
+        }
         ui.separator();
 
         egui::ScrollArea::vertical()
@@ -63,10 +120,10 @@ impl SessionView {
                         continue;
                     }
 
-                    // "⭐" por ahora filtra a carpetas/favoritos de groove bank no aplica aquí;
-                    // se reserva para futura base de favoritos de archivos.
-                    if self.browser_favorites_only {
-                        // Sin base de favoritos de archivos todavía: mantener visible.
+                    let full_path = path.to_string_lossy().to_string();
+                    let is_fav = is_browser_favorite(&full_path);
+                    if self.browser_favorites_only && !path.is_dir() && !is_fav {
+                        continue;
                     }
 
                     if path.is_dir() {
@@ -74,59 +131,71 @@ impl SessionView {
                             self.browser_path = path;
                         }
                     } else if is_midi_file(&path) {
-                        let label = format!("🎼 {}", name);
-                        let resp = ui
-                            .dnd_drag_source(
-                                egui::Id::new(("browser_midi", &path)),
-                                BrowserFile(path.to_string_lossy().into_owned()),
-                                move |ui| ui.button(label),
-                            )
-                            .inner;
-                        if resp.clicked() {
-                            let (track, scene) = {
-                                let st = shared.state.lock().unwrap();
-                                (st.selected_track, st.selected_scene)
-                            };
-                            if let Ok(mut q) = shared.load_queue.lock() {
-                                q.push_back(lanzadera_engine::shared::LoadRequest {
+                        ui.horizontal(|ui| {
+                            let star = if is_fav { "★" } else { "☆" };
+                            if ui.small_button(star).on_hover_text(if is_fav { "Quitar de favoritos" } else { "Añadir a favoritos" }).clicked() {
+                                toggle_browser_favorite(&full_path);
+                            }
+                            let label = format!("🎼 {}", name);
+                            let resp = ui
+                                .dnd_drag_source(
+                                    egui::Id::new(("browser_midi", &path)),
+                                    BrowserFile(full_path.clone()),
+                                    move |ui| ui.button(label),
+                                )
+                                .inner;
+                            if resp.clicked() {
+                                let (track, scene) = {
+                                    let st = shared.state.lock().unwrap();
+                                    (st.selected_track, st.selected_scene)
+                                };
+                                if let Ok(mut q) = shared.load_queue.lock() {
+                                    q.push_back(lanzadera_engine::shared::LoadRequest {
+                                        track,
+                                        scene,
+                                        path: full_path.clone(),
+                                    });
+                                }
+                            }
+                        });
+                    } else if is_audio_file(&path) {
+                        ui.horizontal(|ui| {
+                            let star = if is_fav { "★" } else { "☆" };
+                            if ui.small_button(star).on_hover_text(if is_fav { "Quitar de favoritos" } else { "Añadir a favoritos" }).clicked() {
+                                toggle_browser_favorite(&full_path);
+                            }
+                            let label = format!("🎵 {}", name);
+                            let resp = ui
+                                .dnd_drag_source(
+                                    egui::Id::new(("browser_audio", &path)),
+                                    BrowserFile(full_path.clone()),
+                                    move |ui| ui.button(label),
+                                )
+                                .inner;
+                            if resp.clicked() {
+                                let (track, scene) = {
+                                    let st = shared.state.lock().unwrap();
+                                    (st.selected_track, st.selected_scene)
+                                };
+                                let req = lanzadera_engine::shared::LoadRequest {
                                     track,
                                     scene,
-                                    path: path.to_string_lossy().to_string(),
-                                });
+                                    path: full_path.clone(),
+                                };
+                                if let Ok(mut q) = shared.load_queue.lock() {
+                                    q.push_back(req);
+                                }
+                                shared
+                                    .rescan
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                                self.msg = format!(
+                                    "Cargando {} en Pista {} · Escena {}",
+                                    name,
+                                    track + 1,
+                                    scene + 1
+                                );
                             }
-                        }
-                    } else if is_audio_file(&path) {
-                        let label = format!("🎵 {}", name);
-                        let resp = ui
-                            .dnd_drag_source(
-                                egui::Id::new(("browser_audio", &path)),
-                                BrowserFile(path.to_string_lossy().into_owned()),
-                                move |ui| ui.button(label),
-                            )
-                            .inner;
-                        if resp.clicked() {
-                            let (track, scene) = {
-                                let st = shared.state.lock().unwrap();
-                                (st.selected_track, st.selected_scene)
-                            };
-                            let req = lanzadera_engine::shared::LoadRequest {
-                                track,
-                                scene,
-                                path: path.to_string_lossy().to_string(),
-                            };
-                            if let Ok(mut q) = shared.load_queue.lock() {
-                                q.push_back(req);
-                            }
-                            shared
-                                .rescan
-                                .store(true, std::sync::atomic::Ordering::Relaxed);
-                            self.msg = format!(
-                                "Cargando {} en Pista {} · Escena {}",
-                                name,
-                                track + 1,
-                                scene + 1
-                            );
-                        }
+                        });
                     }
                 }
             });
@@ -217,13 +286,14 @@ impl SessionView {
                     .desired_width(180.0)
                     .hint_text("filtrar"),
             );
+            ui.checkbox(&mut self.browser_favorites_only, "⭐ solo favoritos");
         });
 
         let cur = self.browser_path.to_string_lossy().to_string();
         ui.label(egui::RichText::new(cur).color(theme().text_dim).size(10.0));
         ui.separator();
         ui.label(
-            egui::RichText::new("Navega a una carpeta y pulsa \"Usar esta carpeta para Groove\". Se aceptan WAV/FLAC/OGG/MP3/AIFF; se clasifican por nombre (kick, snare, etc.) o por subcarpetas 00..24. Doble clic en audio: asignar al pad seleccionado.")
+            egui::RichText::new("Navega a una carpeta y pulsa \"Usar esta carpeta para Groove\". Se aceptan WAV/FLAC/OGG/MP3/AIFF; se clasifican por nombre (kick, snare, etc.) o por subcarpetas 00..24. Kick/Snare/Hat acc. reutilizan las mismas muestras en otro orden. Doble clic en audio: asignar al pad seleccionado.")
                 .size(10.0)
                 .color(theme().text_dim),
         );
@@ -261,7 +331,7 @@ impl SessionView {
                                     .width(84.0)
                                     .show_ui(ui, |ui| {
                                         for p in 0..16 {
-                                            let lbl = format!("{} {}", p + 1, caja_core::pieces::PIECES[caja_core::pieces::PAD_ORDER[p]].name);
+                                            let lbl = format!("{} {}", p + 1, groove_pad_name(p));
                                             if ui.selectable_label(false, lbl).clicked() {
                                                 action = Some((rel.clone(), p));
                                             }
@@ -308,7 +378,15 @@ impl SessionView {
                         }
                     } else if is_audio_file(&path) {
                         let full = path.to_string_lossy().to_string();
+                        let is_fav = is_browser_favorite(&full);
+                        if self.browser_favorites_only && !is_fav {
+                            continue;
+                        }
                         ui.horizontal(|ui| {
+                            let star = if is_fav { "★" } else { "☆" };
+                            if ui.small_button(star).on_hover_text(if is_fav { "Quitar de favoritos" } else { "Añadir a favoritos" }).clicked() {
+                                toggle_browser_favorite(&full);
+                            }
                             if ui.small_button("▶").on_hover_text("Preescuchar muestra").clicked() {
                                 let p = full.clone();
                                 std::thread::spawn(move || {
@@ -423,6 +501,7 @@ impl SessionView {
             BrowserTarget::Fx | BrowserTarget::MasterFx | BrowserTarget::GrooveFx => PluginKind::Fx,
         };
         let t = { shared.state.lock().unwrap().selected_track };
+        let mut chosen: Option<(String, String)> = None;
 
         if self.browser_list.is_none() && self.scan_rx.is_none() {
             self.browser_rescan();
@@ -452,6 +531,7 @@ impl SessionView {
                 self.browser_list = None;
             }
             ui.checkbox(&mut self.browser_show_all, "Mostrar todos");
+            ui.checkbox(&mut self.browser_favorites_only, "⭐ solo favoritos");
             if crate::icons::small_icon_button(
                 ui,
                 crate::icons::Icon::Refresh,
@@ -713,7 +793,41 @@ impl SessionView {
 
         ui.separator();
 
-        let mut chosen: Option<(String, String)> = None;
+        // Plugins favoritos (persistentes, accessibles desde cualquier pestaña del browser).
+        {
+            let favs: Vec<String> = lanzadera_core::config::get()
+                .browser_favorites
+                .iter()
+                .filter(|p| p.starts_with("plugin:"))
+                .cloned()
+                .collect();
+            if !favs.is_empty() {
+                egui::CollapsingHeader::new(format!("⭐ Plugins favoritos ({})", favs.len()))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for key in favs {
+                            let Some(rest) = key.strip_prefix("plugin:") else { continue };
+                            let Some((p, i)) = rest.split_once('|') else { continue };
+                            let label = self
+                                .browser_list
+                                .as_ref()
+                                .and_then(|l| l.iter().find(|(bp, bi, _)| bp == p && bi == i))
+                                .map(|(_, _, n)| n.clone())
+                                .unwrap_or_else(|| if i.is_empty() { p.to_string() } else { i.to_string() });
+                            ui.horizontal(|ui| {
+                                if ui.small_button("★").on_hover_text("Quitar de favoritos").clicked() {
+                                    toggle_browser_favorite(&key);
+                                }
+                                if ui.small_button("+").on_hover_text("Cargar plugin favorito en el destino actual").clicked() {
+                                    chosen = Some((p.to_string(), i.to_string()));
+                                }
+                                ui.label(egui::RichText::new(trunc(&label, 44)).size(10.0));
+                            });
+                        }
+                    });
+            }
+        }
+
         if self.scan_rx.is_some() && self.browser_list.is_none() {
             ui.label("Escaneando plugins…");
             if let Some(c) = &self.ctx_cache {
@@ -750,8 +864,25 @@ impl SessionView {
                             continue;
                         }
                     }
+                    let fav_key = plugin_fav_key(path, id);
+                    let is_fav = is_browser_favorite(&fav_key);
+                    if self.browser_favorites_only && !is_fav {
+                        continue;
+                    }
                     shown += 1;
                     ui.horizontal(|ui| {
+                        let star = if is_fav { "★" } else { "☆" };
+                        if ui
+                            .small_button(star)
+                            .on_hover_text(if is_fav {
+                                "Quitar plugin de favoritos"
+                            } else {
+                                "Añadir plugin a favoritos"
+                            })
+                            .clicked()
+                        {
+                            toggle_browser_favorite(&fav_key);
+                        }
                         // Arrastrable: soltar en pista (mixer/clip grid) para cargar.
                         let drag_id = egui::Id::new(("browser_plugin_drag", path, id, target as u8));
                         ui.dnd_drag_source(drag_id, BrowserPlugin { path: path.clone(), id: id.clone(), name: name.clone(), target }, |ui| {

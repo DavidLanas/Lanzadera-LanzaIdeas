@@ -148,6 +148,30 @@ impl ShortcutCtx {
             Self::GrooveEditor => "Groove / Step Sequencer",
         }
     }
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Launcher => "launcher",
+            Self::Arranger => "arranger",
+            Self::PianoRoll => "piano_roll",
+            Self::SampleEditor => "sample_editor",
+            Self::GrooveEditor => "groove_editor",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<Self> {
+        match s {
+            "global" => Some(Self::Global),
+            "launcher" => Some(Self::Launcher),
+            "arranger" => Some(Self::Arranger),
+            "piano_roll" => Some(Self::PianoRoll),
+            "sample_editor" => Some(Self::SampleEditor),
+            "groove_editor" => Some(Self::GrooveEditor),
+            _ => None,
+        }
+    }
+    pub const fn all() -> &'static [ShortcutCtx] {
+        &[Self::Global, Self::Launcher, Self::Arranger, Self::PianoRoll, Self::SampleEditor, Self::GrooveEditor]
+    }
     fn priority(self) -> u8 {
         match self {
             Self::Global => 0,
@@ -189,6 +213,29 @@ pub enum Action {
 }
 
 impl Action {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Undo => "undo", Self::Redo => "redo",
+            Self::NewProject => "new_project", Self::OpenProject => "open_project", Self::Save => "save", Self::SaveAs => "save_as",
+            Self::PlayStop => "play_stop",
+            Self::SelectTrackDelta(d) => if d < 0 { "track_prev" } else { "track_next" },
+            Self::SelectSceneDelta(d) => if d < 0 { "scene_prev" } else { "scene_next" },
+            Self::LaunchStopSelected => "launch_stop_selected",
+            Self::QuantizeNotice => "quantize_notice",
+            Self::ClipCopy => "clip_copy", Self::ClipCut => "clip_cut", Self::ClipPaste => "clip_paste", Self::ClipDuplicate => "clip_duplicate", Self::ClipDelete => "clip_delete",
+            Self::ToolSelect => "tool_select", Self::ToolPencil => "tool_pencil", Self::ToolBlade => "tool_blade", Self::ToolEraser => "tool_eraser", Self::ToolMute => "tool_mute",
+            Self::ArrCopy => "arr_copy", Self::ArrCut => "arr_cut", Self::ArrPaste => "arr_paste", Self::ArrDuplicate => "arr_duplicate", Self::ArrDelete => "arr_delete",
+            Self::Nudge(d) => if d < 0 { "nudge_left" } else { "nudge_right" },
+            Self::LoopNudge(d) => if d < 0 { "loop_nudge_left" } else { "loop_nudge_right" },
+            Self::ArrangeVersionDelta(d) => if d < 0 { "arrange_ver_prev" } else { "arrange_ver_next" },
+            Self::ArrangeVersionSelect(n) => match n { 0=>"arrange_ver_1",1=>"arrange_ver_2",2=>"arrange_ver_3",3=>"arrange_ver_4",4=>"arrange_ver_5",5=>"arrange_ver_6",6=>"arrange_ver_7",7=>"arrange_ver_8",_=>"arrange_ver_9" },
+            Self::ArrangeVersionNew => "arrange_ver_new",
+            Self::ArrangeVersionDuplicate => "arrange_ver_dup",
+            Self::RollDraw => "roll_draw", Self::RollSelect => "roll_select", Self::RollCutMode => "roll_cut_mode", Self::RollKnife => "roll_knife",
+            Self::RollSelectAll => "roll_select_all", Self::RollCopy => "roll_copy", Self::RollCut => "roll_cut", Self::RollPaste => "roll_paste", Self::RollDuplicate => "roll_duplicate", Self::RollDelete => "roll_delete",
+            Self::PadCopy => "pad_copy", Self::PadCut => "pad_cut", Self::PadPaste => "pad_paste", Self::PadDuplicate => "pad_duplicate",
+        }
+    }
     pub const fn label(self) -> &'static str {
         match self {
             Self::Undo => "Deshacer",
@@ -262,6 +309,92 @@ impl Binding {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutChord {
+    pub command: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: String, // egui::Key debug name, e.g. "X"
+}
+
+impl ShortcutChord {
+    pub fn from_binding(b: &Binding) -> Self {
+        Self { command: b.modifiers.command || b.modifiers.ctrl || b.modifiers.mac_cmd, shift: b.modifiers.shift, alt: b.modifiers.alt, key: format!("{:?}", b.key) }
+    }
+    pub fn display(&self) -> String {
+        if self.key.is_empty() { return "(sin atajo)".into(); }
+        let mut parts: Vec<String> = Vec::new();
+        if self.command { parts.push("Ctrl/Cmd".into()); }
+        if self.shift { parts.push("Shift".into()); }
+        if self.alt { parts.push("Alt".into()); }
+        parts.push(key_display(&self.key));
+        parts.join("+")
+    }
+    pub fn matches(&self, modifiers: &Modifiers, key: Key) -> bool {
+        if self.key.is_empty() { return false; }
+        let want_key = format!("{:?}", key);
+        if want_key != self.key { return false; }
+        let cmd = modifiers.command || modifiers.ctrl || modifiers.mac_cmd;
+        // logical: pressed must include required mods; extra shift/alt allowed only when not specified? 
+        // Preserve old behavior: matches_logically-like (required mods must be present).
+        let cmd_ok = cmd == self.command;
+        let alt_ok = if self.alt { modifiers.alt } else { !modifiers.alt || true };
+        let shift_ok = if self.shift { modifiers.shift } else { true };
+        // But don't allow alt when not expected? Keep simple: exact for alt/shift when specified, allow extra shift when not specified was old behavior.
+        // Safer: required present, and disallow command/alt when not requested.
+        cmd_ok && (self.shift == modifiers.shift) && (self.alt == modifiers.alt)
+    }
+    pub fn is_empty(&self) -> bool { self.key.is_empty() }
+}
+
+pub fn key_display(k: &str) -> String {
+    match k {
+        "ArrowLeft" => "←".into(),
+        "ArrowRight" => "→".into(),
+        "ArrowUp" => "↑".into(),
+        "ArrowDown" => "↓".into(),
+        "Space" => "Space".into(),
+        "Delete" => "Delete".into(),
+        "Backspace" => "Backspace".into(),
+        "Enter" => "Enter".into(),
+        other => {
+            if let Some(n) = other.strip_prefix("Num") { return n.to_string(); }
+            other.to_string()
+        }
+    }
+}
+
+pub fn key_from_name(name: &str) -> Option<Key> {
+    // Common keys used by Lanzadera.
+    Some(match name {
+        "A" => Key::A, "B" => Key::B, "C" => Key::C, "D" => Key::D, "E" => Key::E, "F" => Key::F,
+        "G" => Key::G, "H" => Key::H, "I" => Key::I, "J" => Key::J, "K" => Key::K, "L" => Key::L,
+        "M" => Key::M, "N" => Key::N, "O" => Key::O, "P" => Key::P, "Q" => Key::Q, "R" => Key::R,
+        "S" => Key::S, "T" => Key::T, "U" => Key::U, "V" => Key::V, "W" => Key::W, "X" => Key::X,
+        "Y" => Key::Y, "Z" => Key::Z,
+        "Num0" => Key::Num0, "Num1" => Key::Num1, "Num2" => Key::Num2, "Num3" => Key::Num3, "Num4" => Key::Num4,
+        "Num5" => Key::Num5, "Num6" => Key::Num6, "Num7" => Key::Num7, "Num8" => Key::Num8, "Num9" => Key::Num9,
+        "Space" => Key::Space, "Enter" => Key::Enter, "Escape" => Key::Escape, "Tab" => Key::Tab,
+        "Backspace" => Key::Backspace, "Delete" => Key::Delete, "Insert" => Key::Insert, "Home" => Key::Home, "End" => Key::End,
+        "PageUp" => Key::PageUp, "PageDown" => Key::PageDown,
+        "ArrowLeft" => Key::ArrowLeft, "ArrowRight" => Key::ArrowRight, "ArrowUp" => Key::ArrowUp, "ArrowDown" => Key::ArrowDown,
+        "F1"=>Key::F1,"F2"=>Key::F2,"F3"=>Key::F3,"F4"=>Key::F4,"F5"=>Key::F5,"F6"=>Key::F6,
+        "F7"=>Key::F7,"F8"=>Key::F8,"F9"=>Key::F9,"F10"=>Key::F10,"F11"=>Key::F11,"F12"=>Key::F12,
+        "Minus" => Key::Minus, "Plus" | "Equals" => Key::Plus, "Comma" => Key::Comma, "Period" => Key::Period,
+        _ => return None,
+    })
+}
+
+pub fn chord_from_event(mods: &Modifiers, key: Key) -> ShortcutChord {
+    ShortcutChord {
+        command: mods.command || mods.ctrl || mods.mac_cmd,
+        shift: mods.shift,
+        alt: mods.alt,
+        key: format!("{:?}", key),
+    }
+}
+
+
 const NONE: Modifiers = Modifiers::NONE;
 const COMMAND: Modifiers = Modifiers::COMMAND;
 const SHIFT: Modifiers = Modifiers::SHIFT;
@@ -272,6 +405,99 @@ const CMD_ALT: Modifiers = Modifiers { alt: true, ctrl: false, shift: false, mac
 /// Fuente única de verdad de atajos. El orden importa: dentro de un mismo
 /// contexto los atajos más específicos (más modificadores) van primero porque
 /// el matching usa `matches_logically` (permite Shift/Alt extra).
+/// Lista completa de acciones configurables (incluye acciones sin atajo por defecto).
+/// (ctx, action, default_chord_or_none)
+pub fn action_catalog() -> Vec<(ShortcutCtx, Action, Option<ShortcutChord>)> {
+    let mut v: Vec<(ShortcutCtx, Action, Option<ShortcutChord>)> = Vec::new();
+    let defs = default_bindings();
+    // primero las que tienen binding por defecto (en orden)
+    for b in defs {
+        v.push((b.ctx, b.action, Some(ShortcutChord::from_binding(b))));
+    }
+    // luego acciones sin binding por defecto (para que aparezcan en el editor)
+    let extras: &[(ShortcutCtx, Action)] = &[
+        (ShortcutCtx::Global, Action::QuantizeNotice),
+        (ShortcutCtx::SampleEditor, Action::PlayStop),
+        (ShortcutCtx::GrooveEditor, Action::PlayStop),
+    ];
+    for (ctx, act) in extras {
+        if !v.iter().any(|(c,a,_)| c == ctx && a.id() == act.id()) {
+            v.push((*ctx, *act, None));
+        }
+    }
+    // dedupe by (ctx,action id) keeping first (default)
+    let mut out: Vec<(ShortcutCtx, Action, Option<ShortcutChord>)> = Vec::new();
+    for item in v {
+        if !out.iter().any(|(c,a,_)| *c == item.0 && a.id() == item.1.id()) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+pub fn action_from_id(id: &str) -> Option<Action> {
+    // match by scanning catalog actions + known actions
+    let all = [
+        Action::Undo, Action::Redo, Action::NewProject, Action::OpenProject, Action::Save, Action::SaveAs, Action::PlayStop,
+        Action::SelectTrackDelta(-1), Action::SelectTrackDelta(1), Action::SelectSceneDelta(-1), Action::SelectSceneDelta(1),
+        Action::LaunchStopSelected, Action::QuantizeNotice,
+        Action::ClipCopy, Action::ClipCut, Action::ClipPaste, Action::ClipDuplicate, Action::ClipDelete,
+        Action::ToolSelect, Action::ToolPencil, Action::ToolBlade, Action::ToolEraser, Action::ToolMute,
+        Action::ArrCopy, Action::ArrCut, Action::ArrPaste, Action::ArrDuplicate, Action::ArrDelete,
+        Action::Nudge(-1), Action::Nudge(1), Action::LoopNudge(-1), Action::LoopNudge(1),
+        Action::ArrangeVersionDelta(-1), Action::ArrangeVersionDelta(1),
+        Action::ArrangeVersionSelect(0),Action::ArrangeVersionSelect(1),Action::ArrangeVersionSelect(2),Action::ArrangeVersionSelect(3),Action::ArrangeVersionSelect(4),Action::ArrangeVersionSelect(5),Action::ArrangeVersionSelect(6),Action::ArrangeVersionSelect(7),Action::ArrangeVersionSelect(8),
+        Action::ArrangeVersionNew, Action::ArrangeVersionDuplicate,
+        Action::RollDraw, Action::RollSelect, Action::RollCutMode, Action::RollKnife,
+        Action::RollSelectAll, Action::RollCopy, Action::RollCut, Action::RollPaste, Action::RollDuplicate, Action::RollDelete,
+        Action::PadCopy, Action::PadCut, Action::PadPaste, Action::PadDuplicate,
+    ];
+    all.into_iter().find(|a| a.id() == id)
+}
+
+pub fn effective_bindings(overrides: &[lanzadera_core::config::KeyOverride]) -> Vec<(ShortcutCtx, Action, Option<ShortcutChord>)> {
+    let mut base = action_catalog();
+    for ov in overrides {
+        let Some(ctx) = ShortcutCtx::from_id(&ov.ctx) else { continue; };
+        let Some(act) = action_from_id(&ov.action) else { continue; };
+        let chord = if ov.key.is_empty() { None } else { Some(ShortcutChord { command: ov.command, shift: ov.shift, alt: ov.alt, key: ov.key.clone() }) };
+        if let Some(entry) = base.iter_mut().find(|(c,a,_)| *c == ctx && a.id() == act.id()) {
+            entry.2 = chord;
+        } else {
+            base.push((ctx, act, chord));
+        }
+    }
+    base
+}
+
+pub fn find_conflict(bindings: &[(ShortcutCtx, Action, Option<ShortcutChord>)], ctx: ShortcutCtx, chord: &ShortcutChord, exclude_action_id: &str) -> Option<(ShortcutCtx, Action)> {
+    if chord.is_empty() { return None; }
+    bindings.iter().find_map(|(c,a,ch)| {
+        if *c == ctx && a.id() != exclude_action_id {
+            if let Some(ch) = ch { if ch == chord { return Some((*c,*a)); } }
+        }
+        None
+    })
+}
+
+pub fn resolve_effective(bindings: &[(ShortcutCtx, Action, Option<ShortcutChord>)], activos: &[ShortcutCtx], events: &[Event]) -> Option<Action> {
+    let mut best: Option<(u8, Action)> = None;
+    for (ctx, action, chord) in bindings.iter() {
+        if !activos.contains(ctx) { continue; }
+        let Some(ch) = chord else { continue; };
+        if ch.is_empty() { continue; }
+        let prio = ctx.priority();
+        if let Some((bp, _)) = best { if prio < bp || prio == bp { continue; } }
+        let matched = events.iter().any(|ev| {
+            matches!(ev, Event::Key { key, pressed: true, modifiers, .. } if ch.matches(modifiers, *key))
+        });
+        if matched {
+            best = Some((prio, *action));
+        }
+    }
+    best.map(|(_,a)| a)
+}
+
 pub fn default_bindings() -> &'static [Binding] {
     const B: &[Binding] = &[
         // ---- Global (activos en Launcher y Arranger) ----
@@ -444,8 +670,24 @@ impl SessionView {
         };
         let dock = format!("dock_open={} dock_tab={:?} roll.open={} roll.hot={} groove_clip={}", dock_open, dock_tab, self.roll.open, self.roll.hot, self.roll.groove_clip);
 
+        // Mientras se captura un atajo en el editor, no despachar acciones.
+        // (No consumimos aquí: la ventana de atajos lee la tecla; ella la consume.)
+        if self.show_shortcuts && self.shortcut_capture.is_some() {
+            let activos_s = activos.iter().map(|c| c.label()).collect::<Vec<_>>().join(",");
+            debug::record(ctx, &activos_s, &focused, editing, wants, &dock, "capturando atajo (editor)");
+            // Eliminar eventos de tecla para que no activen botones, pero la captura
+            // se hace en help_windows mediante un snapshot guardado aquí.
+            let snapshot = ctx.input(|i| i.events.clone());
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("shortcut_capture_snapshot"), snapshot));
+            ctx.input_mut(|i| {
+                i.events.retain(|ev| !matches!(ev, Event::Key { pressed: true, .. } | Event::Copy | Event::Cut | Event::Paste(_)));
+            });
+            return;
+        }
+
         let mut events = ctx.input(|i| i.events.clone());
-        let bindings = default_bindings();
+        let cfg = lanzadera_core::config::get();
+        let bindings_eff = effective_bindings(&cfg.key_overrides);
         let mut journal = String::new();
 
         {
@@ -480,22 +722,23 @@ impl SessionView {
             }
             loop {
                 let mut best: Option<(u8, usize, usize)> = None; // (prio, bi, ei)
-                for (bi, b) in bindings.iter().enumerate() {
-                    if !activos.contains(&b.ctx) { continue; }
-                    let has_cmd = b.modifiers.command || b.modifiers.ctrl || b.modifiers.alt || b.modifiers.mac_cmd;
+                for (bi, (bctx, baction, bchord)) in bindings_eff.iter().enumerate() {
+                    if !activos.contains(bctx) { continue; }
+                    let Some(ch) = bchord else { continue; };
+                    if ch.is_empty() { continue; }
+                    let has_cmd = ch.command || ch.alt;
                     if editing && !has_cmd { continue; }
-                    if b.action == Action::ArrDelete && b.ctx == ShortcutCtx::Arranger
+                    if *baction == Action::ArrDelete && *bctx == ShortcutCtx::Arranger
                         && ctx.data(|d| d.get_temp::<bool>(egui::Id::new("arr_warp_delete_armed")).unwrap_or(false))
                     {
                         continue; // dejar el evento al handler de warp markers
                     }
-                    let prio = b.ctx.priority();
+                    let prio = bctx.priority();
                     if let Some((bp, _, _)) = best {
                         if prio < bp || prio == bp { continue; }
                     }
                     if let Some(ei) = events.iter().position(|ev| {
-                        matches!(ev, Event::Key { key, pressed: true, modifiers, .. }
-                            if *key == b.key && modifiers.matches_logically(b.modifiers))
+                        matches!(ev, Event::Key { key, pressed: true, modifiers, .. } if ch.matches(modifiers, *key))
                     }) {
                         match best {
                             None => best = Some((prio, bi, ei)),
@@ -505,16 +748,17 @@ impl SessionView {
                     }
                 }
                 let Some((_, bi, ei)) = best else { break };
-                let b = &bindings[bi];
+                let (bctx, baction, bchord) = &bindings_eff[bi];
+                let disp = bchord.as_ref().map(|c| c.display()).unwrap_or_else(|| "(sin atajo)".into());
                 events.remove(ei);
-                let info = format!("HIT {:?} '{}' -> {}", b.ctx, b.display, b.action.label());
+                let info = format!("HIT {:?} '{}' -> {}", bctx, disp, baction.label());
                 if !journal.is_empty() { journal.push_str(" | "); }
                 journal.push_str(&info);
                 if lanzadera_core::config::get().popup_notifications {
-                    let msg = format!("Atajo: {} ({})", b.action.label(), b.display);
+                    let msg = format!("Atajo: {} ({})", baction.label(), disp);
                     self.toast = Some((msg, ctx.input(|i| i.time) + 1.2));
                 }
-                self.exec_action(ctx, shared, b.action);
+                self.exec_action(ctx, shared, *baction);
             }
         }
 
