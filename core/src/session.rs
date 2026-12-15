@@ -118,24 +118,24 @@ pub struct WindowLayoutState {
 }
 
 impl Default for WindowLayoutState {
-    /// Disposición por defecto (basada en prueba8.lanzadera).
+    /// Disposición por defecto (basada en plantilla.inicio.lanzadera).
     fn default() -> Self {
         WindowLayoutState {
             clip_launch: true,
-            groove_machine: true,
+            groove_machine: false,
             inspector: true,
-            browser: true,
-            mixer: false,
-            clip_launch_pos: Some([387.0, 80.0]),
-            groove_pos: Some([389.0, 81.0]),
-            inspector_pos: Some([9.0, 80.0]),
-            browser_pos: Some([1498.0, 132.0]),
-            mixer_pos: Some([387.0, 544.0]),
-            clip_launch_size: Some([1532.0, 937.43066]),
-            groove_size: Some([1531.0, 894.0]),
-            inspector_size: Some([379.0, 937.43066]),
-            browser_size: Some([422.0, 410.0]),
-            mixer_size: Some([1451.0, 469.43066]),
+            browser: false,
+            mixer: true,
+            clip_launch_pos: Some([392.0, 68.0]),
+            groove_pos: Some([388.0, 68.0]),
+            inspector_pos: Some([9.0, 68.0]),
+            browser_pos: Some([1320.0, 132.0]),
+            mixer_pos: Some([388.0, 578.0]),
+            clip_launch_size: Some([1527.0, 508.43066]),
+            groove_size: Some([1532.0, 961.3303]),
+            inspector_size: Some([380.0, 949.43066]),
+            browser_size: Some([423.0, 435.0]),
+            mixer_size: Some([1532.0, 435.0]),
             browser_pinned_path: None,
         }
     }

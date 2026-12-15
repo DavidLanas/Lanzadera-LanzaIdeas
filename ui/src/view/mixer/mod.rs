@@ -279,7 +279,7 @@ impl SessionView {
                 } else {
                     136.0
                 };
-                self.paint_db_scale_column(ui, shared, scale_w, content_h);
+                self.paint_db_scale_column(ui, shared, scale_w, content_h, hover_bus);
 
                 let tracks_w = (ui.available_width() - 4.0).max(120.0);
                 ui.allocate_ui_with_layout(
@@ -353,7 +353,7 @@ impl SessionView {
 }
 
 impl SessionView {
-    pub(super) fn paint_db_scale_column(&self, ui: &mut egui::Ui, shared: &SessionShared, width: f32, total_h: f32) {
+    pub(super) fn paint_db_scale_column(&self, ui: &mut egui::Ui, shared: &SessionShared, width: f32, total_h: f32, hover_bus: Option<BusFocus>) {
         let (rect, _resp) = ui.allocate_exact_size(vec2(width, total_h), Sense::hover());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, Color32::TRANSPARENT);
@@ -399,13 +399,19 @@ impl SessionView {
         );
 
         let law = self.meter_scale;
-        // Medidor de la pista en foco (seleccionada)
-        let (_sel, track_name, peak) = {
+        // Medidor global: sigue hover/foco (master, groove o pista seleccionada).
+        let focus_bus = hover_bus.or(self.inspector_bus);
+        let (track_name, peak) = if let Some(bus) = focus_bus {
+            match bus {
+                BusFocus::Master => ("MASTER".to_string(), shared.rt.peak(lanzadera_core::MAX_TRACKS)),
+                BusFocus::Groove => ("GROOVE".to_string(), shared.rt.groove_peak()),
+            }
+        } else {
             let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             let sel = st.selected_track.min(st.tracks.len().saturating_sub(1));
             let name = st.tracks.get(sel).map(|t| t.name.clone()).unwrap_or_else(|| format!("T{}", sel + 1));
             let pk = shared.rt.peak(sel);
-            (sel, name, pk)
+            (name, pk)
         };
         let tick_x0 = rect.right() - 18.0;
         let tick_x1 = rect.right() - 6.0;

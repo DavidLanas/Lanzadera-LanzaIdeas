@@ -599,6 +599,10 @@ impl SessionView {
                 })
                 .min_size(vec2(if metronome { 58.0 } else { 30.0 }, 26.0)),
         );
+        if metro_resp.hovered() {
+            self.hover_hint = HoverHint::simple("Metrónomo: clic activa/desactiva · clic derecho elige modo y subdivisión (1/4, 1/8, 1/16, 1/32)");
+        }
+        let metro_resp = metro_resp.on_hover_text("Metrónomo: clic activa/desactiva · clic derecho elige modo y subdivisión");
         if metro_resp.clicked() {
             cmds.push(ControlCmd::ToggleMetronome);
         }
@@ -689,7 +693,7 @@ impl SessionView {
             .arranger_capture
             .load(std::sync::atomic::Ordering::Relaxed);
         let rec_active = if arranger { master_rec } else { arrange_armed };
-        let section_label = if arranger { "Live Jam" } else { "Rec Arrange" };
+        let section_label = "Rec Arrange";
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.label(egui::RichText::new(section_label).size(8.5).color(theme().accent_gold));
@@ -846,7 +850,7 @@ impl SessionView {
         if window_toggle(
             ui,
             WindowGlyph::Inspector,
-            "Inspector",
+            "Inspector: muestra detalles del clip/pista/bus seleccionado",
             self.windows.inspector_visible,
             &mut self.hover_hint,
         ) {
@@ -855,7 +859,7 @@ impl SessionView {
         if window_toggle(
             ui,
             WindowGlyph::ClipLaunch,
-            "Clip Launch",
+            "Clip Launch: grilla de escenas y clips de sesión",
             self.windows.clip_launch_visible,
             &mut self.hover_hint,
         ) {
@@ -864,7 +868,7 @@ impl SessionView {
         if window_toggle(
             ui,
             WindowGlyph::Mixer,
-            "Mixer",
+            "Mixer: volúmenes, pan, envíos y medidores por pista",
             self.windows.mixer_visible,
             &mut self.hover_hint,
         ) {
@@ -875,9 +879,9 @@ impl SessionView {
             .enabled
             .load(std::sync::atomic::Ordering::Relaxed);
         let groove_tip = if groove_on {
-            "Groove Machine (ON) — abrir/cerrar (MK3: MASCHINE)"
+            "Groove Machine (ON): abrir/cerrar ventana de batería/samples"
         } else {
-            "Abrir Groove Machine (MK3: MASCHINE)"
+            "Groove Machine: abrir/cerrar ventana de batería/samples"
         };
         if window_toggle(
             ui,
@@ -901,7 +905,7 @@ impl SessionView {
         if window_toggle(
             ui,
             WindowGlyph::Browser,
-            "Browser",
+            "Browser: navegar muestras/plugins y carpetas del proyecto",
             self.windows.browser_visible,
             &mut self.hover_hint,
         ) {
@@ -1045,47 +1049,37 @@ impl SessionView {
     }
 
     fn toolbar_group_output(&mut self, ui: &mut egui::Ui, shared: &SessionShared) {
-        // Master REC (WAV estéreo de mezcla) - control existente.
+        // Master REC (WAV estéreo de mezcla) - "Live Jam".
         let master_rec = shared
             .master_rec_active
             .load(std::sync::atomic::Ordering::Relaxed);
-        let rec_col = if master_rec {
-            theme().state_rec
-        } else {
-            theme().panel_raised
-        };
-        let rec_btn = ui.add(
-            egui::Button::new(egui::RichText::new("● REC").size(9.0).color(if master_rec {
-                egui::Color32::WHITE
-            } else {
-                theme().text_dim
-            }))
-            .fill(rec_col)
-            .min_size(egui::vec2(44.0, 18.0)),
-        );
-        let rec_btn = rec_btn.on_hover_text("Grabar mezcla estéreo (WAV) de la improvisación");
-        if rec_btn.clicked() {
-            if master_rec {
-                shared
-                    .master_rec_stop
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                self.msg = format!("Grabación guardada: {}", self.master_rec_path);
-            } else {
-                let path = self.master_rec_target();
-                if let Ok(mut p) = shared.master_rec_path.lock() {
-                    *p = path.clone();
+        let rec_col = if master_rec { theme().state_rec } else { theme().panel_raised };
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(egui::RichText::new("Live Jam").size(8.5).color(theme().accent_gold));
+            let rec_btn = ui.add(
+                egui::Button::new(egui::RichText::new("● REC").size(9.0).color(if master_rec { egui::Color32::WHITE } else { theme().text_dim }))
+                    .fill(rec_col)
+                    .min_size(egui::vec2(38.0, 18.0)),
+            );
+            let rec_btn = rec_btn.on_hover_text("Grabar mezcla estéreo (WAV) de la improvisación (Live Jam)");
+            if rec_btn.clicked() {
+                if master_rec {
+                    shared.master_rec_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.msg = format!("Grabación guardada: {}", self.master_rec_path);
+                } else {
+                    let path = self.master_rec_target();
+                    if let Ok(mut p) = shared.master_rec_path.lock() { *p = path.clone(); }
+                    shared.master_rec_start.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.master_rec_started_at = self.now;
+                    self.master_rec_path = path.clone();
+                    self.msg = format!("Grabando WAV: {}", path);
                 }
-                shared
-                    .master_rec_start
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                self.master_rec_started_at = self.now;
-                self.master_rec_path = path.clone();
-                self.msg = format!("Grabando WAV: {}", path);
             }
-        }
-        if rec_btn.hovered() {
-            self.hover_hint = HoverHint::simple("Grabar mezcla estéreo (WAV) de la improvisación");
-        }
+            if rec_btn.hovered() {
+                self.hover_hint = HoverHint::simple("Grabar mezcla estéreo (WAV) de la improvisación (Live Jam)");
+            }
+        });
         if master_rec {
             let secs = (self.now - self.master_rec_started_at).max(0.0);
             ui.label(

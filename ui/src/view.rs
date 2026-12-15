@@ -2153,6 +2153,19 @@ impl SessionView {
                     ui.close_menu();
                 }
             });
+
+            ui.separator();
+            // Panel informativo (estilo Lynx Share): muestra lo que el mouse enfoca.
+            let hint = _ctx.data(|d| d.get_temp::<HoverHint>(egui::Id::new("hover_hint_last")))
+                .unwrap_or_default();
+            let text = if !hint.is_empty() {
+                match &hint.value { Some(v) if !v.trim().is_empty() => format!("{}  [{}]", hint.text, v), _ => hint.text.clone() }
+            } else { " ".to_string() };
+            let avail = ui.available_width().max(120.0);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(avail, 18.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 3.0, egui::Color32::from_rgba_unmultiplied(20, 24, 30, 180));
+            ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(1.0, egui::Color32::from_rgb(55, 65, 80)));
+            ui.painter().text(rect.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(11.0), egui::Color32::from_rgb(170, 190, 210));
         });
     }
 
@@ -3857,6 +3870,9 @@ impl SessionView {
                 } else {
                     ui.add(egui::Label::new(egui::RichText::new(trunc(&name, 9)).size(11.0).color(head_col).strong()).sense(egui::Sense::click()))
                 };
+                if track.is_none() && head.hovered() {
+                    *hover_bus = Some(BusFocus::Master);
+                }
                 if head.clicked() {
                     if let Some(t) = track {
                         let cur = shared.state.lock().unwrap().selected_track;
@@ -3872,7 +3888,11 @@ impl SessionView {
                 }
 
                 if let Some(t) = track {
-                    if widgets::knob_with_effective(ui, &mut pan, -1.0, 1.0, 0.0, "Pan", Some(shared.rt.mod_pan(t))) {
+                    let track_col = {
+                        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.tracks.get(t).map(|tr| egui::Color32::from_rgb(tr.color[0], tr.color[1], tr.color[2])).unwrap_or(theme().accent)
+                    };
+                    if widgets::knob_with_effective_colored(ui, &mut pan, -1.0, 1.0, 0.0, "Pan", Some(shared.rt.mod_pan(t)), Some(track_col)) {
                         cmds.push(ControlCmd::SetPan { track: t as u8, value: pan });
                     }
                     // S1 alimenta el retorno compartido. S2..S4 siguen disponibles
@@ -3881,8 +3901,8 @@ impl SessionView {
                         .map(|tr| tr.sends[0]).unwrap_or(0.0);
                     let eff_send = shared.rt.mod_send1(t);
                     let sr = ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("FX").size(9.0).color(theme().accent));
-                        if widgets::knob_small(ui, &mut send, 0.0, 1.0, 0.0, "FX", Some(eff_send)) {
+                        ui.label(egui::RichText::new("FX").size(9.0).color(track_col));
+                        if widgets::knob_small_colored(ui, &mut send, 0.0, 1.0, 0.0, "FX", Some(eff_send), Some(track_col)) {
                             cmds.push(ControlCmd::SetSend { track: t as u8, send: 0, value: send });
                         }
                     }).response.on_hover_text("Envío al bus de retorno (S1). S2–S4 por MIDI/modulación");
@@ -3999,24 +4019,23 @@ impl SessionView {
                 }
             });
         });
-        // Tinte superior con color de pista (estilo mixer Lynx-share)
+        // Tinte con color de pista: cubre cabecera + pan + FX, llega justo antes del medidor/fader.
         let rect = frame_resp.response.rect;
         if let Some(t) = track {
             let col = {
                 let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.tracks.get(t).map(|tr| egui::Color32::from_rgb(tr.color[0], tr.color[1], tr.color[2])).unwrap_or(theme().strip_bg)
             };
-            let top_h = (rect.height() * 0.48).clamp(40.0, 220.0);
+            // Altura hasta justo antes del fader (fader mide 120px y está al fondo).
+            let top_h = (rect.height() - 150.0).clamp(90.0, rect.height() * 0.62);
             let top = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + top_h));
-            ui.painter().rect_filled(top, egui::Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 }, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 70));
-            // línea sutil de separación
+            ui.painter().rect_filled(top, egui::Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 }, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 58));
             let y = top.max.y;
-            ui.painter().line_segment([egui::pos2(rect.left()+4.0, y), egui::pos2(rect.right()-4.0, y)], egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 90)));
+            ui.painter().line_segment([egui::pos2(rect.left()+4.0, y), egui::pos2(rect.right()-4.0, y)], egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 110)));
         } else {
-            // master: leve tinte neutro
-            let top_h = (rect.height() * 0.30).clamp(30.0, 140.0);
+            let top_h = (rect.height() - 150.0).clamp(70.0, rect.height() * 0.45);
             let top = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + top_h));
-            ui.painter().rect_filled(top, egui::Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 }, egui::Color32::from_rgba_unmultiplied(120, 120, 130, 28));
+            ui.painter().rect_filled(top, egui::Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 }, egui::Color32::from_rgba_unmultiplied(120, 120, 130, 24));
         }
         // Solo clic cambia foco/inspector (no hover).
         if frame_resp.response.clicked() {

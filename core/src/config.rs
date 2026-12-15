@@ -74,6 +74,9 @@ pub struct Config {
     /// Densidad de la UI: "comfortable" | "compact".
     #[serde(default = "default_density")]
     pub density: String,
+    /// Ajuste de tono (hue) general del tema en grados (-180..180).
+    #[serde(default)]
+    pub theme_hue: f32,
     /// Notificaciones emergentes (cambios de modo/parámetros de controladores MIDI).
     #[serde(default = "yes")]
     pub popup_notifications: bool,
@@ -128,6 +131,7 @@ impl Default for Config {
             toolbar_visible: true,
             theme_mode: default_theme_mode(),
             density: default_density(),
+            theme_hue: 0.0,
             popup_notifications: true,
             audio_device: String::new(),
             audio_buffer_frames: 1024,

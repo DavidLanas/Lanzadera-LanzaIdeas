@@ -50,6 +50,17 @@ pub fn knob_with_effective(
     default: f32,
     label: &str,
     effective: Option<f32>,
+) -> bool { knob_with_effective_colored(ui, value, min, max, default, label, effective, None) }
+
+pub fn knob_with_effective_colored(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    label: &str,
+    effective: Option<f32>,
+    color: Option<egui::Color32>,
 ) -> bool {
     knob_impl(
         ui,
@@ -73,6 +84,17 @@ pub fn knob_small(
     default: f32,
     label: &str,
     effective: Option<f32>,
+) -> bool { knob_small_colored(ui, value, min, max, default, label, effective, None) }
+
+pub fn knob_small_colored(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    label: &str,
+    effective: Option<f32>,
+    color: Option<egui::Color32>,
 ) -> bool {
     knob_impl(
         ui,

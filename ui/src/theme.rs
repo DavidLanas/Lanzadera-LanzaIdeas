@@ -338,6 +338,29 @@ pub const T_HIGH_CONTRAST: Theme = Theme::high_contrast();
 static ACTIVE_THEME: std::sync::RwLock<&'static Theme> = std::sync::RwLock::new(&T);
 
 /// Tema activo actual (lo usan todos los widgets pintados a mano).
+static THEME_HUE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn set_theme_hue(deg: f32) {
+    THEME_HUE_BITS.store(deg.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+pub fn theme_hue() -> f32 {
+    f32::from_bits(THEME_HUE_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+fn hue_shift_color(c: egui::Color32, deg: f32) -> egui::Color32 {
+    if deg.abs() < 0.5 { return c; }
+    let (h,s,v,a) = {
+        let r=c.r() as f32/255.0; let g=c.g() as f32/255.0; let b=c.b() as f32/255.0;
+        let max=r.max(g).max(b); let min=r.min(g).min(b); let d=max-min;
+        let mut h= if d==0.0 {0.0} else if max==r {((g-b)/d)%6.0} else if max==g {(b-r)/d+2.0} else {(r-g)/d+4.0};
+        h = (h*60.0 + 360.0) % 360.0;
+        let s = if max==0.0 {0.0} else {d/max};
+        (h,s,max,c.a())
+    };
+    let h = (h + deg + 360.0) % 360.0;
+    let c1 = v*s; let x=c1*(1.0-((h/60.0)%2.0-1.0).abs()); let m=v-c1;
+    let (r,g,b)=match (h/60.0) as i32 {0=>(c1,x,0.0),1=>(x,c1,0.0),2=>(0.0,c1,x),3=>(0.0,x,c1),4=>(x,0.0,c1),_=> (c1,0.0,x)};
+    egui::Color32::from_rgba_unmultiplied(((r+m)*255.0) as u8, ((g+m)*255.0) as u8, ((b+m)*255.0) as u8, a)
+}
+
 pub fn theme() -> &'static Theme {
     ACTIVE_THEME.read().map(|g| *g).unwrap_or(&T)
 }
@@ -998,6 +1021,12 @@ pub fn apply_mode(ctx: &egui::Context, mode: ExtendedThemeMode) {
         ExtendedThemeMode::Dark | ExtendedThemeMode::HighContrast | ExtendedThemeMode::LynxDark | ExtendedThemeMode::LynxOcean | ExtendedThemeMode::LynxPurple | ExtendedThemeMode::LynxMidnight => egui::Visuals::dark(),
     };
     let mut v = visuals;
+    let hue = theme_hue();
+    let accent = hue_shift_color(t.accent, hue);
+    let accent_dim = hue_shift_color(t.accent_dim, hue);
+    v.selection.bg_fill = accent_dim;
+    v.selection.stroke.color = hue_shift_color(t.text_bright, hue*0.15);
+    v.hyperlink_color = accent;
     v.panel_fill = t.bg;
     v.window_fill = t.panel;
     v.extreme_bg_color = t.fader_track;

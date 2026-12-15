@@ -71,10 +71,10 @@
 | `Ctrl/Cmd+→` | Nudge derecha (grid / ×barra con Shift/Ctrl) |
 | `Ctrl/Cmd+↑` | Nudge izquierda (grid / ×barra con Shift/Ctrl) |
 | `Ctrl/Cmd+↓` | Nudge derecha (grid / ×barra con Shift/Ctrl) |
-| `←` | Nudge izquierda (grid / ×barra con Shift/Ctrl) |
-| `→` | Nudge derecha (grid / ×barra con Shift/Ctrl) |
-| `↑` | Nudge izquierda (grid / ×barra con Shift/Ctrl) |
-| `↓` | Nudge derecha (grid / ×barra con Shift/Ctrl) |
+| `←` | Escena anterior |
+| `→` | Escena siguiente |
+| `↑` | Pista anterior |
+| `↓` | Pista siguiente |
 
 ## Piano Roll / Editor de notas
 

@@ -1,0 +1,1922 @@
+{
+  "tracks": [
+    {
+      "kind": "Instrument",
+      "name": "Pista 1",
+      "color": [
+        231,
+        76,
+        60
+      ],
+      "clips": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "volume": 0.8,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "arm": false,
+      "eq_low": 0.0,
+      "eq_mid": 0.0,
+      "eq_high": 0.0,
+      "eq_mid_f": 1000.0,
+      "eq_mid_q": 0.7,
+      "hpf_on": false,
+      "lpf_on": false,
+      "hpf_hz": 20.0,
+      "lpf_hz": 20000.0,
+      "sends": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "input_device": null,
+      "plugin_path": null,
+      "plugin_id": null,
+      "plugin_params": [],
+      "note_fx_path": null,
+      "note_fx_id": null,
+      "fx_path": null,
+      "fx_id": null,
+      "plugin_state": null,
+      "note_fx_state": null,
+      "fx_state": null,
+      "note_fx_chain": [],
+      "fx_chain": [],
+      "remote_controls": {
+        "containers": [
+          {
+            "device": "Instrument",
+            "pages": [
+              {
+                "id": 1,
+                "name": "Page 1",
+                "slots": [
+                  {
+                    "name": "Macro 1",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 2",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 3",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 4",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 5",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 6",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 7",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 8",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  }
+                ],
+                "kind": "Preset"
+              }
+            ],
+            "active_page": 0,
+            "macros_expanded": true,
+            "params": []
+          }
+        ],
+        "active_device": "Instrument",
+        "next_id": 1
+      },
+      "modulation": {
+        "sources": [],
+        "routings": [],
+        "next_id": 0
+      },
+      "mono": false,
+      "input_channel": 0,
+      "delay_on": false,
+      "delay_mix": 0.25,
+      "delay_time_ms": 380.0,
+      "delay_feedback": 0.35,
+      "reverb_on": false,
+      "reverb_mix": 0.2,
+      "reverb_size": 0.7,
+      "reverb_damp": 0.35,
+      "id": 1,
+      "height": 0.0,
+      "folded": false,
+      "group_id": null,
+      "source_mode": "Launcher",
+      "automation": [],
+      "record": {
+        "count_in_bars": 0,
+        "pre_roll_bars": 0,
+        "punch_in_tick": null,
+        "punch_out_tick": null,
+        "loop_takes": false,
+        "latency_offset_samples": 0
+      },
+      "latency_offset_samples": 0,
+      "output": null
+    },
+    {
+      "kind": "Instrument",
+      "name": "Pista 2",
+      "color": [
+        230,
+        126,
+        34
+      ],
+      "clips": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "volume": 0.8,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "arm": false,
+      "eq_low": 0.0,
+      "eq_mid": 0.0,
+      "eq_high": 0.0,
+      "eq_mid_f": 1000.0,
+      "eq_mid_q": 0.7,
+      "hpf_on": false,
+      "lpf_on": false,
+      "hpf_hz": 20.0,
+      "lpf_hz": 20000.0,
+      "sends": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "input_device": null,
+      "plugin_path": null,
+      "plugin_id": null,
+      "plugin_params": [],
+      "note_fx_path": null,
+      "note_fx_id": null,
+      "fx_path": null,
+      "fx_id": null,
+      "plugin_state": null,
+      "note_fx_state": null,
+      "fx_state": null,
+      "note_fx_chain": [],
+      "fx_chain": [],
+      "remote_controls": {
+        "containers": [
+          {
+            "device": "Instrument",
+            "pages": [
+              {
+                "id": 1,
+                "name": "Page 1",
+                "slots": [
+                  {
+                    "name": "Macro 1",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 2",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 3",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 4",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 5",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 6",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 7",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 8",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  }
+                ],
+                "kind": "Preset"
+              }
+            ],
+            "active_page": 0,
+            "macros_expanded": true,
+            "params": []
+          }
+        ],
+        "active_device": "Instrument",
+        "next_id": 1
+      },
+      "modulation": {
+        "sources": [],
+        "routings": [],
+        "next_id": 0
+      },
+      "mono": false,
+      "input_channel": 0,
+      "delay_on": false,
+      "delay_mix": 0.25,
+      "delay_time_ms": 380.0,
+      "delay_feedback": 0.35,
+      "reverb_on": false,
+      "reverb_mix": 0.2,
+      "reverb_size": 0.7,
+      "reverb_damp": 0.35,
+      "id": 2,
+      "height": 0.0,
+      "folded": false,
+      "group_id": null,
+      "source_mode": "Launcher",
+      "automation": [],
+      "record": {
+        "count_in_bars": 0,
+        "pre_roll_bars": 0,
+        "punch_in_tick": null,
+        "punch_out_tick": null,
+        "loop_takes": false,
+        "latency_offset_samples": 0
+      },
+      "latency_offset_samples": 0,
+      "output": null
+    },
+    {
+      "kind": "Instrument",
+      "name": "Pista 3",
+      "color": [
+        241,
+        196,
+        15
+      ],
+      "clips": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "volume": 0.8,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "arm": false,
+      "eq_low": 0.0,
+      "eq_mid": 0.0,
+      "eq_high": 0.0,
+      "eq_mid_f": 1000.0,
+      "eq_mid_q": 0.7,
+      "hpf_on": false,
+      "lpf_on": false,
+      "hpf_hz": 20.0,
+      "lpf_hz": 20000.0,
+      "sends": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "input_device": null,
+      "plugin_path": null,
+      "plugin_id": null,
+      "plugin_params": [],
+      "note_fx_path": null,
+      "note_fx_id": null,
+      "fx_path": null,
+      "fx_id": null,
+      "plugin_state": null,
+      "note_fx_state": null,
+      "fx_state": null,
+      "note_fx_chain": [],
+      "fx_chain": [],
+      "remote_controls": {
+        "containers": [
+          {
+            "device": "Instrument",
+            "pages": [
+              {
+                "id": 1,
+                "name": "Page 1",
+                "slots": [
+                  {
+                    "name": "Macro 1",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 2",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 3",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 4",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 5",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 6",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 7",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 8",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  }
+                ],
+                "kind": "Preset"
+              }
+            ],
+            "active_page": 0,
+            "macros_expanded": true,
+            "params": []
+          }
+        ],
+        "active_device": "Instrument",
+        "next_id": 1
+      },
+      "modulation": {
+        "sources": [],
+        "routings": [],
+        "next_id": 0
+      },
+      "mono": false,
+      "input_channel": 0,
+      "delay_on": false,
+      "delay_mix": 0.25,
+      "delay_time_ms": 380.0,
+      "delay_feedback": 0.35,
+      "reverb_on": false,
+      "reverb_mix": 0.2,
+      "reverb_size": 0.7,
+      "reverb_damp": 0.35,
+      "id": 3,
+      "height": 0.0,
+      "folded": false,
+      "group_id": null,
+      "source_mode": "Launcher",
+      "automation": [],
+      "record": {
+        "count_in_bars": 0,
+        "pre_roll_bars": 0,
+        "punch_in_tick": null,
+        "punch_out_tick": null,
+        "loop_takes": false,
+        "latency_offset_samples": 0
+      },
+      "latency_offset_samples": 0,
+      "output": null
+    },
+    {
+      "kind": "Instrument",
+      "name": "Pista 4",
+      "color": [
+        46,
+        204,
+        113
+      ],
+      "clips": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "volume": 0.8,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "arm": false,
+      "eq_low": 0.0,
+      "eq_mid": 0.0,
+      "eq_high": 0.0,
+      "eq_mid_f": 1000.0,
+      "eq_mid_q": 0.7,
+      "hpf_on": false,
+      "lpf_on": false,
+      "hpf_hz": 20.0,
+      "lpf_hz": 20000.0,
+      "sends": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "input_device": null,
+      "plugin_path": null,
+      "plugin_id": null,
+      "plugin_params": [],
+      "note_fx_path": null,
+      "note_fx_id": null,
+      "fx_path": null,
+      "fx_id": null,
+      "plugin_state": null,
+      "note_fx_state": null,
+      "fx_state": null,
+      "note_fx_chain": [],
+      "fx_chain": [],
+      "remote_controls": {
+        "containers": [
+          {
+            "device": "Instrument",
+            "pages": [
+              {
+                "id": 1,
+                "name": "Page 1",
+                "slots": [
+                  {
+                    "name": "Macro 1",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 2",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 3",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 4",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 5",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 6",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 7",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  },
+                  {
+                    "name": "Macro 8",
+                    "value": 0.5,
+                    "mappings": [],
+                    "midi_binding": null
+                  }
+                ],
+                "kind": "Preset"
+              }
+            ],
+            "active_page": 0,
+            "macros_expanded": true,
+            "params": []
+          }
+        ],
+        "active_device": "Instrument",
+        "next_id": 1
+      },
+      "modulation": {
+        "sources": [],
+        "routings": [],
+        "next_id": 0
+      },
+      "mono": false,
+      "input_channel": 0,
+      "delay_on": false,
+      "delay_mix": 0.25,
+      "delay_time_ms": 380.0,
+      "delay_feedback": 0.35,
+      "reverb_on": false,
+      "reverb_mix": 0.2,
+      "reverb_size": 0.7,
+      "reverb_damp": 0.35,
+      "id": 4,
+      "height": 0.0,
+      "folded": false,
+      "group_id": null,
+      "source_mode": "Launcher",
+      "automation": [],
+      "record": {
+        "count_in_bars": 0,
+        "pre_roll_bars": 0,
+        "punch_in_tick": null,
+        "punch_out_tick": null,
+        "loop_takes": false,
+        "latency_offset_samples": 0
+      },
+      "latency_offset_samples": 0,
+      "output": null
+    }
+  ],
+  "scenes": [
+    {
+      "name": "Escena 1",
+      "color": [
+        150,
+        150,
+        150
+      ],
+      "tempo": null
+    },
+    {
+      "name": "Escena 2",
+      "color": [
+        150,
+        150,
+        150
+      ],
+      "tempo": null
+    },
+    {
+      "name": "Escena 3",
+      "color": [
+        150,
+        150,
+        150
+      ],
+      "tempo": null
+    },
+    {
+      "name": "Escena 4",
+      "color": [
+        150,
+        150,
+        150
+      ],
+      "tempo": null
+    },
+    {
+      "name": "Escena 5",
+      "color": [
+        150,
+        150,
+        150
+      ],
+      "tempo": null
+    },
+    {
+      "name": "Escena 6",
+      "color": [
+        150,
+        150,
+        150
+      ],
+      "tempo": null
+    },
+    {
+      "name": "Escena 7",
+      "color": [
+        150,
+        150,
+        150
+      ],
+      "tempo": null
+    },
+    {
+      "name": "Escena 8",
+      "color": [
+        150,
+        150,
+        150
+      ],
+      "tempo": null
+    }
+  ],
+  "master_volume": 0.8,
+  "tempo": 120.0,
+  "quantize": "One",
+  "playing": false,
+  "recording": false,
+  "metronome": false,
+  "metronome_mode": 0,
+  "metronome_subdiv": 1,
+  "selected_track": 3,
+  "selected_scene": 0,
+  "selected_clip": null,
+  "fill_mode": false,
+  "groove_enabled": true,
+  "ctrl_mode": 0,
+  "device_params": [
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5
+  ],
+  "groove_json": "{\"v\":2,\"phrase\":\"\",\"warning\":\"\",\"mods\":0,\"pattern\":{\"bars\":2,\"c\":[0,0,234,0,3,144,0,16,234,0,22,140,0,29,140,1,2,77,1,3,89,1,4,236,1,12,244,1,14,81,1,20,238,1,22,79,1,28,234,2,0,126,2,1,71,2,2,116,2,4,122,2,5,73,2,6,116,2,12,126,2,18,120,2,19,69,2,20,120,2,21,79,2,23,75,2,26,124,2,28,124,3,14,146,5,20,132,10,10,61,10,23,75]},\"map\":{\"name\":\"Bitwig Drum Machine\",\"notes\":[36,37,38,39,40,41,42,43,48,45,46,47,44,49,50,51,52,53,54,55,56,57,58,59,60]},\"history\":[],\"rack\":{\"active\":0,\"e\":[{\"i\":0,\"genre\":1,\"bars\":1,\"swing\":0,\"human\":14,\"density\":50,\"seed\":9999,\"accent\":50,\"pattern\":{\"bars\":2,\"c\":[0,0,234,0,3,144,0,16,234,0,22,140,0,29,140,1,2,77,1,3,89,1,4,236,1,12,244,1,14,81,1,20,238,1,22,79,1,28,234,2,0,126,2,1,71,2,2,116,2,4,122,2,5,73,2,6,116,2,12,126,2,18,120,2,19,69,2,20,120,2,21,79,2,23,75,2,26,124,2,28,124,3,14,146,5,20,132,10,10,61,10,23,75]}}]}}",
+  "groove_view": 0,
+  "groove_bar": 0,
+  "groove_page": 0,
+  "groove_follow_playhead": true,
+  "groove_event_mode": false,
+  "groove_sel_pad": 0,
+  "groove_presets": [],
+  "groove_preset_slots": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+  ],
+  "groove_preset_active": 0,
+  "groove_bank_name": "",
+  "groove_bank_favorites": [],
+  "groove_bank_recent": [],
+  "format_version": 5,
+  "groove_master": 1.0,
+  "groove_fx_pitch": 0.5,
+  "groove_fx_filter": 0.5,
+  "groove_fx_perform": 0.0,
+  "fx_return_mode": 1,
+  "fx_return_level": 0.6,
+  "fx_return_time": 0.5,
+  "fx_return_tone": 0.5,
+  "master_fx_chain": [],
+  "groove_fx_chain": [],
+  "window_layout": {
+    "clip_launch": true,
+    "groove_machine": false,
+    "inspector": true,
+    "browser": false,
+    "mixer": true,
+    "clip_launch_pos": [
+      392.0,
+      68.0
+    ],
+    "groove_pos": [
+      388.0,
+      68.0
+    ],
+    "inspector_pos": [
+      9.0,
+      68.0
+    ],
+    "browser_pos": [
+      1320.0,
+      132.0
+    ],
+    "mixer_pos": [
+      388.0,
+      578.0
+    ],
+    "clip_launch_size": [
+      1527.0,
+      508.43066
+    ],
+    "groove_size": [
+      1532.0,
+      961.3303
+    ],
+    "inspector_size": [
+      380.0,
+      949.43066
+    ],
+    "browser_size": [
+      423.0,
+      435.0
+    ],
+    "mixer_size": [
+      1532.0,
+      435.0
+    ],
+    "browser_pinned_path": null
+  },
+  "overdub": false,
+  "groove_pattern_bank": {
+    "patterns": [
+      {
+        "id": 1,
+        "name": "Pattern 1",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [
+          [
+            0,
+            117,
+            false
+          ],
+          [
+            3,
+            72,
+            false
+          ],
+          [
+            16,
+            117,
+            false
+          ],
+          [
+            22,
+            70,
+            false
+          ],
+          [
+            29,
+            70,
+            false
+          ],
+          [
+            130,
+            38,
+            true
+          ],
+          [
+            131,
+            44,
+            true
+          ],
+          [
+            132,
+            118,
+            false
+          ],
+          [
+            140,
+            122,
+            false
+          ],
+          [
+            142,
+            40,
+            true
+          ],
+          [
+            148,
+            119,
+            false
+          ],
+          [
+            150,
+            39,
+            true
+          ],
+          [
+            156,
+            117,
+            false
+          ],
+          [
+            256,
+            63,
+            false
+          ],
+          [
+            257,
+            35,
+            true
+          ],
+          [
+            258,
+            58,
+            false
+          ],
+          [
+            260,
+            61,
+            false
+          ],
+          [
+            261,
+            36,
+            true
+          ],
+          [
+            262,
+            58,
+            false
+          ],
+          [
+            268,
+            63,
+            false
+          ],
+          [
+            274,
+            60,
+            false
+          ],
+          [
+            275,
+            34,
+            true
+          ],
+          [
+            276,
+            60,
+            false
+          ],
+          [
+            277,
+            39,
+            true
+          ],
+          [
+            279,
+            37,
+            true
+          ],
+          [
+            282,
+            62,
+            false
+          ],
+          [
+            284,
+            62,
+            false
+          ],
+          [
+            398,
+            73,
+            false
+          ],
+          [
+            660,
+            66,
+            false
+          ],
+          [
+            1290,
+            30,
+            true
+          ],
+          [
+            1303,
+            37,
+            true
+          ]
+        ],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 9999,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 2,
+        "name": "Pattern 2",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 3,
+        "name": "Pattern 3",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 4,
+        "name": "Pattern 4",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 5,
+        "name": "Pattern 5",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 6,
+        "name": "Pattern 6",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 7,
+        "name": "Pattern 7",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 8,
+        "name": "Pattern 8",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 9,
+        "name": "Pattern 9",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 10,
+        "name": "Pattern 10",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 11,
+        "name": "Pattern 11",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 12,
+        "name": "Pattern 12",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 13,
+        "name": "Pattern 13",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 14,
+        "name": "Pattern 14",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 15,
+        "name": "Pattern 15",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 16,
+        "name": "Pattern 16",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 17,
+        "name": "Pattern 17",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 18,
+        "name": "Pattern 18",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 19,
+        "name": "Pattern 19",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 20,
+        "name": "Pattern 20",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 21,
+        "name": "Pattern 21",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 22,
+        "name": "Pattern 22",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 23,
+        "name": "Pattern 23",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 24,
+        "name": "Pattern 24",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 25,
+        "name": "Pattern 25",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 26,
+        "name": "Pattern 26",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 27,
+        "name": "Pattern 27",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 28,
+        "name": "Pattern 28",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 29,
+        "name": "Pattern 29",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 30,
+        "name": "Pattern 30",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 31,
+        "name": "Pattern 31",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      },
+      {
+        "id": 32,
+        "name": "Pattern 32",
+        "color": [
+          240,
+          170,
+          60
+        ],
+        "bars": 2,
+        "cell": [],
+        "params": {
+          "genre": 1,
+          "bars_idx": 1,
+          "swing": 0,
+          "human": 14,
+          "density": 50,
+          "seed": 12345,
+          "accent": 50
+        },
+        "automation": []
+      }
+    ],
+    "active": 0,
+    "next_id": 33,
+    "caja_slots": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32
+    ]
+  },
+  "arrangement": {
+    "clips": [],
+    "sources": [],
+    "markers": [],
+    "groups": [],
+    "loop_region": {
+      "start_tick": 0,
+      "end_tick": 0,
+      "enabled": false
+    },
+    "tempo_map": {
+      "events": []
+    },
+    "meter_map": {
+      "events": []
+    },
+    "record": {
+      "count_in_bars": 1,
+      "metronome": true,
+      "punch_enabled": false,
+      "pre_roll_bars": 0,
+      "loop_takes": false
+    },
+    "record_state": {
+      "active": false,
+      "start_tick": 0,
+      "punch_in_tick": null,
+      "punch_out_tick": null,
+      "next_take": 0,
+      "count_in_remaining_bars": 0
+    },
+    "view": {
+      "zoom_x": 0.05,
+      "scroll_tick": 0,
+      "track_height": 64.0,
+      "dock_open": true,
+      "dock_height": 260.0,
+      "dock_tab": "Editor",
+      "follow_playhead": true,
+      "tool": "Pointer",
+      "grid": {
+        "snap": "Sixteenth",
+        "triplet": false,
+        "adaptive": false,
+        "off": false
+      },
+      "selected_track": null,
+      "selected_clip": null,
+      "cursor_tick": 0
+    },
+    "next_id": 0
+  },
+  "arrangements": [
+    {
+      "name": "Arrange 1",
+      "arrangement": {
+        "clips": [],
+        "sources": [],
+        "markers": [],
+        "groups": [],
+        "loop_region": {
+          "start_tick": 0,
+          "end_tick": 0,
+          "enabled": false
+        },
+        "tempo_map": {
+          "events": []
+        },
+        "meter_map": {
+          "events": []
+        },
+        "record": {
+          "count_in_bars": 1,
+          "metronome": true,
+          "punch_enabled": false,
+          "pre_roll_bars": 0,
+          "loop_takes": false
+        },
+        "record_state": {
+          "active": false,
+          "start_tick": 0,
+          "punch_in_tick": null,
+          "punch_out_tick": null,
+          "next_take": 0,
+          "count_in_remaining_bars": 0
+        },
+        "view": {
+          "zoom_x": 0.05,
+          "scroll_tick": 0,
+          "track_height": 64.0,
+          "dock_open": true,
+          "dock_height": 260.0,
+          "dock_tab": "Editor",
+          "follow_playhead": true,
+          "tool": "Pointer",
+          "grid": {
+            "snap": "Sixteenth",
+            "triplet": false,
+            "adaptive": false,
+            "off": false
+          },
+          "selected_track": null,
+          "selected_clip": null,
+          "cursor_tick": 0
+        },
+        "next_id": 0
+      }
+    }
+  ],
+  "active_arrangement": 0,
+  "next_track_id": 9,
+  "groove_samples_root": "",
+  "groove_pad_tone": [
+    0.55,
+    0.55,
+    0.6,
+    0.65,
+    0.55,
+    0.55,
+    0.6,
+    0.65,
+    0.55,
+    0.5,
+    0.6,
+    0.65,
+    0.55,
+    0.5,
+    0.48,
+    0.45,
+    0.7,
+    0.6,
+    0.55,
+    0.55,
+    0.65,
+    0.55,
+    0.55,
+    0.55,
+    0.65
+  ],
+  "groove_pad_punch": [
+    0.65,
+    0.6,
+    0.55,
+    0.45,
+    0.65,
+    0.6,
+    0.55,
+    0.45,
+    0.35,
+    0.7,
+    0.7,
+    0.4,
+    0.35,
+    0.55,
+    0.55,
+    0.55,
+    0.45,
+    0.55,
+    0.6,
+    0.6,
+    0.7,
+    0.6,
+    0.6,
+    0.45,
+    0.45
+  ]
+}
