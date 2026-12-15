@@ -114,7 +114,7 @@ impl SessionView {
                                         ui.separator();
                                         if ui
                                             .button("📂 Cambiar samples")
-                                            .on_hover_text("Abrir el navegador en la pestaña Groove para elegir otra carpeta de muestras")
+                                            .on_hover_text("Ir a la pestaña Groove del browser de samples (panel derecho)")
                                             .clicked()
                                         {
                                             let root = lanzadera_engine::caja_drums::library_state::shared()
@@ -126,7 +126,7 @@ impl SessionView {
                                                 self.browser_path = std::path::PathBuf::from(root);
                                             }
                                             self.browser_tab = BrowserTab::Groove;
-                                            self.windows.browser_visible = true;
+                                            // No forzar apertura de la ventana Browser: Groove ya tiene su propio browser.
                                         }
                                         if ui
                                             .button("✎ Abrir editor de muestras")

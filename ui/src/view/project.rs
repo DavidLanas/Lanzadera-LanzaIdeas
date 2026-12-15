@@ -376,14 +376,19 @@ impl SessionView {
         }
     }
 
-    pub(super) fn run_action(&mut self, _shared: &SessionShared, a: PendingAction) {
+    pub(super) fn run_action(&mut self, shared: &SessionShared, a: PendingAction) {
         match a {
             PendingAction::New => {
                 self.pending_tab_action = Some(crate::view::TabAction::New);
             }
-            PendingAction::Open => self.spawn_file_dialog(DialogKind::Open),
+            PendingAction::Open => {
+                // Abrir en la pestaña actual (no crear otra).
+                self.pending_open_in_place = true;
+                self.spawn_file_dialog(DialogKind::Open);
+            }
             PendingAction::OpenPath(p) => {
-                self.pending_tab_action = Some(crate::view::TabAction::OpenPath(p));
+                // Abrir en la pestaña actual.
+                self.project_open(shared, p);
             }
             PendingAction::Quit => {
                 Self::clear_autosave();

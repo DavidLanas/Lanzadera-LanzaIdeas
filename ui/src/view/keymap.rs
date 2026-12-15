@@ -403,11 +403,17 @@ fn active_contexts(view: &SessionView, ctx: &egui::Context, shared: &SessionShar
         }
         AppMode::Arranger => {
             v.push(ShortcutCtx::Arranger);
-            let (dock_open, dock_tab) = {
+            let (dock_open, dock_tab, dock_hover) = {
                 let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                (st.arrangement.view.dock_open, st.arrangement.view.dock_tab)
+                let hover = ctx.pointer_hover_pos().map(|p| {
+                    // zona inferior (dock) aproximada: si dock está abierto, usar hot flag del roll
+                    view.roll.hot
+                }).unwrap_or(false);
+                (st.arrangement.view.dock_open, st.arrangement.view.dock_tab, hover)
             };
-            if dock_open && dock_tab == lanzadera_core::DockTab::Editor {
+            // Solo activar PianoRoll cuando el editor de notas tiene foco/hover,
+            // para no robar copiar/pegar/cortar de clips del arranger.
+            if dock_open && dock_tab == lanzadera_core::DockTab::Editor && (dock_hover || view.roll.hot) {
                 v.push(ShortcutCtx::PianoRoll);
             }
         }
@@ -442,11 +448,42 @@ impl SessionView {
         let bindings = default_bindings();
         let mut journal = String::new();
 
-        if !editing {
+        {
+            // Manejar también Event::Copy/Cut/Paste (egui los emite además de/ en vez de Key).
+            let mut special: Option<Action> = None;
+            let mut special_ei: Option<usize> = None;
+            for (ei, ev) in events.iter().enumerate() {
+                match ev {
+                    egui::Event::Copy => { special = Some(Action::ClipCopy); special_ei = Some(ei); break; }
+                    egui::Event::Cut => { special = Some(Action::ClipCut); special_ei = Some(ei); break; }
+                    egui::Event::Paste(_) => { special = Some(Action::ClipPaste); special_ei = Some(ei); break; }
+                    _ => {}
+                }
+            }
+            if let (Some(act), Some(ei)) = (special, special_ei) {
+                if !editing {
+                    // Resolver según contexto activo (Arranger/PianoRoll vs Launcher).
+                    let resolved = if activos.contains(&ShortcutCtx::PianoRoll) {
+                        match act { Action::ClipCopy => Action::RollCopy, Action::ClipCut => Action::RollCut, Action::ClipPaste => Action::RollPaste, x => x }
+                    } else if activos.contains(&ShortcutCtx::Arranger) {
+                        match act { Action::ClipCopy => Action::ArrCopy, Action::ClipCut => Action::ArrCut, Action::ClipPaste => Action::ArrPaste, x => x }
+                    } else { act };
+                    events.remove(ei);
+                    // Evitar doble disparo (algunos backends emiten Copy/Cut/Paste + Key).
+                    events.retain(|ev| !matches!(ev, Event::Key { key: Key::C | Key::X | Key::V, pressed: true, modifiers, .. } if modifiers.command || modifiers.ctrl || modifiers.mac_cmd));
+                    if lanzadera_core::config::get().popup_notifications {
+                        let msg = format!("Atajo: {}", resolved.label());
+                        self.toast = Some((msg, ctx.input(|i| i.time) + 1.2));
+                    }
+                    self.exec_action(ctx, shared, resolved);
+                }
+            }
             loop {
                 let mut best: Option<(u8, usize, usize)> = None; // (prio, bi, ei)
                 for (bi, b) in bindings.iter().enumerate() {
                     if !activos.contains(&b.ctx) { continue; }
+                    let has_cmd = b.modifiers.command || b.modifiers.ctrl || b.modifiers.alt || b.modifiers.mac_cmd;
+                    if editing && !has_cmd { continue; }
                     if b.action == Action::ArrDelete && b.ctx == ShortcutCtx::Arranger
                         && ctx.data(|d| d.get_temp::<bool>(egui::Id::new("arr_warp_delete_armed")).unwrap_or(false))
                     {

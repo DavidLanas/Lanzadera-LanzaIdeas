@@ -35,7 +35,7 @@ pub enum BrowserMode {
     Vst3,
 }
 /// A qué ranura de la pista va el plugin que se elige en el browser.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum BrowserTarget {
     Instrument,
     NoteFx,
@@ -729,6 +729,8 @@ pub struct SessionView {
     pub msg: String,
     /// Hint contextual mostrado en la barra superior al pasar el ratón.
     pub hover_hint: HoverHint,
+    /// Último hint (persistente) para el panel informativo.
+    pub hover_hint_last: HoverHint,
     /// Layout de la barra superior (orden/visibilidad/icono), persistido en config.
     pub toolbar_layout: lanzadera_core::ToolbarLayout,
     pub project_path: String,
@@ -738,6 +740,8 @@ pub struct SessionView {
     pub project_tabs: Vec<ProjectTabUi>,
     pub active_project_tab: usize,
     pub pending_tab_action: Option<TabAction>,
+    /// Abrir proyecto en la pestaña actual (no crear otra).
+    pub pending_open_in_place: bool,
     /// Cerrar esta pestaña (índice) tras confirmar guardado/descartar.
     pub pending_close_tab: Option<usize>,
     /// Cerrar pestaña después de guardar con éxito.
@@ -905,6 +909,7 @@ impl Default for SessionView {
             browser_favorites_only: false,
             msg: String::new(),
             hover_hint: HoverHint::default(),
+            hover_hint_last: HoverHint::default(),
             toolbar_layout: {
                 let mut l = lanzadera_core::ToolbarLayout::make_default();
                 if !cfg.toolbar_order.is_empty() {
@@ -919,6 +924,7 @@ impl Default for SessionView {
             project_tabs: vec![ProjectTabUi { name: "sin_titulo".into(), dirty: false, engine_on: false }],
             active_project_tab: 0,
             pending_tab_action: None,
+            pending_open_in_place: false,
             pending_close_tab: None,
             after_close_tab: None,
             dialog_rx: None,
@@ -2156,10 +2162,14 @@ impl SessionView {
 
             ui.separator();
             // Panel informativo (estilo Lynx Share): muestra lo que el mouse enfoca.
-            let hint = _ctx.data(|d| d.get_temp::<HoverHint>(egui::Id::new("hover_hint_last")))
+            let hint = _ctx.data(|d| d.get_temp::<HoverHint>(egui::Id::new("hover_hint")))
+                .or_else(|| _ctx.data(|d| d.get_temp::<HoverHint>(egui::Id::new("hover_hint_last"))))
                 .unwrap_or_default();
-            let text = if !hint.is_empty() {
-                match &hint.value { Some(v) if !v.trim().is_empty() => format!("{}  [{}]", hint.text, v), _ => hint.text.clone() }
+            let hint = if !self.hover_hint.is_empty() { self.hover_hint.clone() } else { hint };
+            if !hint.is_empty() { self.hover_hint_last = hint.clone(); }
+            let show = if !hint.is_empty() { hint } else { self.hover_hint_last.clone() };
+            let text = if !show.is_empty() {
+                match &show.value { Some(v) if !v.trim().is_empty() => format!("{}  [{}]", show.text, v), _ => show.text.clone() }
             } else { " ".to_string() };
             let avail = ui.available_width().max(120.0);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(avail, 18.0), egui::Sense::hover());
@@ -2865,6 +2875,38 @@ impl SessionView {
                 if ctx.input(|i| i.pointer.any_released()) {
                     if let Some(dropped) = egui::DragAndDrop::take_payload::<BrowserFile>(ctx) {
                         loads.push((t, s, dropped.0.clone()));
+                    }
+                }
+            }
+        }
+        // Arrastre de plugin desde browser -> celda/pista.
+        if egui::DragAndDrop::has_payload_of_type::<BrowserPlugin>(ctx) {
+            if ui.rect_contains_pointer(rect) {
+                p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(2.0, theme().accent_gold));
+                if ctx.input(|i| i.pointer.any_released()) {
+                    if let Some(pl) = egui::DragAndDrop::take_payload::<BrowserPlugin>(ctx) {
+                        match pl.target {
+                            BrowserTarget::Instrument => {
+                                shared.set_plugin(t, Some(pl.path.clone()), Some(pl.id.clone()));
+                                self.msg = format!("Instrumento '{}' en pista {}", pl.name, t + 1);
+                            }
+                            BrowserTarget::NoteFx => {
+                                shared.edit(|st| { if let Some(tr)=st.tracks.get_mut(t){ { let mut slot = lanzadera_core::track::PluginSlot::new(0, pl.path.clone()); slot.id = Some(pl.id.clone()); tr.note_fx_chain.push(slot); } } });
+                                self.msg = format!("Note FX '{}' en pista {}", pl.name, t + 1);
+                            }
+                            BrowserTarget::Fx => {
+                                shared.edit(|st| { if let Some(tr)=st.tracks.get_mut(t){ { let mut slot = lanzadera_core::track::PluginSlot::new(0, pl.path.clone()); slot.id = Some(pl.id.clone()); tr.fx_chain.push(slot); } } });
+                                self.msg = format!("FX '{}' en pista {}", pl.name, t + 1);
+                            }
+                            BrowserTarget::MasterFx => {
+                                shared.edit(|st| { { let mut slot = lanzadera_core::track::PluginSlot::new(0, pl.path.clone()); slot.id = Some(pl.id.clone()); st.master_fx_chain.push(slot); } });
+                                self.msg = format!("FX '{}' en Master", pl.name);
+                            }
+                            BrowserTarget::GrooveFx => {
+                                shared.edit(|st| { { let mut slot = lanzadera_core::track::PluginSlot::new(0, pl.path.clone()); slot.id = Some(pl.id.clone()); st.groove_fx_chain.push(slot); } });
+                                self.msg = format!("FX '{}' en Groove", pl.name);
+                            }
+                        }
                     }
                 }
             }
@@ -4021,6 +4063,23 @@ impl SessionView {
         });
         // Tinte con color de pista: cubre cabecera + pan + FX, llega justo antes del medidor/fader.
         let rect = frame_resp.response.rect;
+        // Drop de plugin desde browser sobre la tira de mixer.
+        if let Some(t) = track {
+            if egui::DragAndDrop::has_payload_of_type::<BrowserPlugin>(ui.ctx()) && ui.rect_contains_pointer(rect) {
+                ui.painter().rect_stroke(rect, Rounding::same(4.0), Stroke::new(2.0, theme().accent_gold));
+                if ui.input(|i| i.pointer.any_released()) {
+                    if let Some(pl) = egui::DragAndDrop::take_payload::<BrowserPlugin>(ui.ctx()) {
+                        match pl.target {
+                            BrowserTarget::Instrument => { shared.set_plugin(t, Some(pl.path.clone()), Some(pl.id.clone())); self.msg = format!("Instrumento '{}' en pista {}", pl.name, t+1); }
+                            BrowserTarget::NoteFx => { shared.edit(|st| { if let Some(tr)=st.tracks.get_mut(t){ { let mut slot = lanzadera_core::track::PluginSlot::new(0, pl.path.clone()); slot.id = Some(pl.id.clone()); tr.note_fx_chain.push(slot); } } }); self.msg = format!("Note FX '{}' en pista {}", pl.name, t+1); }
+                            BrowserTarget::Fx => { shared.edit(|st| { if let Some(tr)=st.tracks.get_mut(t){ { let mut slot = lanzadera_core::track::PluginSlot::new(0, pl.path.clone()); slot.id = Some(pl.id.clone()); tr.fx_chain.push(slot); } } }); self.msg = format!("FX '{}' en pista {}", pl.name, t+1); }
+                            BrowserTarget::MasterFx => { shared.edit(|st| { { let mut slot = lanzadera_core::track::PluginSlot::new(0, pl.path.clone()); slot.id = Some(pl.id.clone()); st.master_fx_chain.push(slot); } }); self.msg = format!("FX '{}' en Master", pl.name); }
+                            BrowserTarget::GrooveFx => { shared.edit(|st| { { let mut slot = lanzadera_core::track::PluginSlot::new(0, pl.path.clone()); slot.id = Some(pl.id.clone()); st.groove_fx_chain.push(slot); } }); self.msg = format!("FX '{}' en Groove", pl.name); }
+                        }
+                    }
+                }
+            }
+        }
         if let Some(t) = track {
             let col = {
                 let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -4332,6 +4391,15 @@ fn is_midi_file(path: &std::path::Path) -> bool {
 #[derive(Clone)]
 #[allow(dead_code)]
 pub struct BrowserFile(pub String);
+
+/// Payload de arrastre de plugin desde el browser.
+#[derive(Clone, Debug)]
+pub struct BrowserPlugin {
+    pub path: String,
+    pub id: String,
+    pub name: String,
+    pub target: BrowserTarget,
+}
 
 // ════════════════════════════════════════════════════════════════════════
 //  Fase 4B.2 — Inspector de Groove Machine conectado al modelo real

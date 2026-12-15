@@ -107,6 +107,7 @@ impl LanzaderaApp {
         view.clip_clipboard = clip_cb;
         view.arranger_clipboard = arr_cb;
         view.track_clipboard = tr_cb;
+        view.hover_hint_last = self.view.hover_hint_last.clone();
         match self.shared.load_state_json(&json) {
             Ok(()) => {
                 view.window_layout_apply_frames = 3;
@@ -123,51 +124,31 @@ impl LanzaderaApp {
     }
 
     fn new_tab(&mut self) {
-        if self.view.save_pending() { self.view.msg = "Espera a que termine el guardado".into(); return; }
-        let clip_cb = self.view.clip_clipboard.clone();
-        let arr_cb = self.view.arranger_clipboard.clone();
-        let tr_cb = self.view.track_clipboard.clone();
-        self.stop_engine();
-        self.store_active_view();
-        self.shared.new_project();
-        lanzadera_engine::state_ctl::skip_capture_on_next_restart();
-        self.shared.audio_restart.store(false, std::sync::atomic::Ordering::Relaxed);
+        // Crear pestaña nueva SIN desactivar el proyecto actual.
+        // La pestaña nueva arranca como proyecto vacío con motor apagado; el proyecto activo sigue sonando.
+        let fresh = lanzadera_core::SessionState::default().to_json();
         let mut view = SessionView::default();
-        view.recent_projects = SessionView::load_recent_projects();
-        view.window_layout_apply_frames = 3;
-        view.apply_window_layout_from_state(&self.shared);
-        view.reset_dirty_baseline();
-        view.clip_clipboard = clip_cb;
-        view.arranger_clipboard = arr_cb;
-        view.track_clipboard = tr_cb;
-        view.msg = "Proyecto nuevo (motor desactivado)".into();
-        self.tabs.push(ProjectTab { view: SessionView::default(), state_json: String::new() });
-        self.active_tab = self.tabs.len() - 1;
-        self.view = view;
-        self.snapshot_active_to_tab();
+        view.recent_projects = self.view.recent_projects.clone();
+        view.clip_clipboard = self.view.clip_clipboard.clone();
+        view.arranger_clipboard = self.view.arranger_clipboard.clone();
+        view.track_clipboard = self.view.track_clipboard.clone();
+        let name = format!("Nuevo {}", self.tabs.len() + 1);
+        self.tabs.push(ProjectTab { view, state_json: fresh });
+        self.view.msg = format!("Pestaña '{}' creada (proyecto actual sigue activo)", name);
+        self.sync_tabs_ui();
     }
 
     fn open_path_new_tab(&mut self, path: String) {
+        // Abrir en la pestaña actual (no crear otra, no desactivar proyecto activo).
         if self.view.save_pending() { self.view.msg = "Espera a que termine el guardado".into(); return; }
-        let clip_cb = self.view.clip_clipboard.clone();
-        let arr_cb = self.view.arranger_clipboard.clone();
-        let tr_cb = self.view.track_clipboard.clone();
-        self.stop_engine();
-        self.store_active_view();
-        let mut view = SessionView::default();
-        view.recent_projects = SessionView::load_recent_projects();
-        view.project_open(&self.shared, path);
-        // project_open pide reinicio de audio; en pestañas el motor queda apagado.
-        self.shared.audio_restart.store(false, std::sync::atomic::Ordering::Relaxed);
-        lanzadera_engine::state_ctl::skip_capture_on_next_restart();
-        view.clip_clipboard = clip_cb;
-        view.arranger_clipboard = arr_cb;
-        view.track_clipboard = tr_cb;
-        view.msg = format!("{} (motor desactivado)", view.msg);
-        let json = self.shared.snapshot_json().unwrap_or_else(|_| "{}".into());
-        self.tabs.push(ProjectTab { view: SessionView::default(), state_json: json });
-        self.active_tab = self.tabs.len() - 1;
-        self.view = view;
+        self.view.project_open(&self.shared, path);
+        // Mantener motor como estaba; project_open pide restart pero respetamos estado actual.
+        if self._audio.is_none() {
+            self.shared.audio_restart.store(false, std::sync::atomic::Ordering::Relaxed);
+            lanzadera_engine::state_ctl::skip_capture_on_next_restart();
+        }
+        self.snapshot_active_to_tab();
+        self.sync_tabs_ui();
     }
 
     fn close_tab_discard(&mut self, idx: usize) {
@@ -187,6 +168,7 @@ impl LanzaderaApp {
             view.clip_clipboard = clip_cb;
             view.arranger_clipboard = arr_cb;
             view.track_clipboard = tr_cb;
+            view.hover_hint_last = self.view.hover_hint_last.clone();
             match self.shared.load_state_json(&json) {
                 Ok(()) => {
                     view.window_layout_apply_frames = 3;

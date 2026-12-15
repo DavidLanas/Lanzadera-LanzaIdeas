@@ -918,7 +918,13 @@ impl SessionView {
                 self.dialog_rx = None;
                 match kind {
                     DialogKind::Open => {
-                        self.pending_tab_action = Some(crate::view::TabAction::OpenPath(path.to_string_lossy().into_owned()));
+                        let p = path.to_string_lossy().into_owned();
+                        if self.pending_open_in_place {
+                            self.pending_open_in_place = false;
+                            self.project_open(shared, p);
+                        } else {
+                            self.pending_tab_action = Some(crate::view::TabAction::OpenPath(p));
+                        }
                     }
                     DialogKind::Save => {
                         if path.extension().is_none() {

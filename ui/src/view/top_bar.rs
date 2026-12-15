@@ -121,6 +121,7 @@ impl SessionView {
                     // Hint / estado (ocupa el resto)
                     let ctx_hint = ctx
                         .data(|d| d.get_temp::<HoverHint>(egui::Id::new("hover_hint")))
+                        .or_else(|| ctx.data(|d| d.get_temp::<HoverHint>(egui::Id::new("hover_hint_last"))))
                         .unwrap_or_default();
                     let hint = if !self.hover_hint.is_empty() {
                         self.hover_hint.clone()

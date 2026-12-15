@@ -752,6 +752,11 @@ impl SessionView {
                     }
                     shown += 1;
                     ui.horizontal(|ui| {
+                        // Arrastrable: soltar en pista (mixer/clip grid) para cargar.
+                        let drag_id = egui::Id::new(("browser_plugin_drag", path, id, target as u8));
+                        ui.dnd_drag_source(drag_id, BrowserPlugin { path: path.clone(), id: id.clone(), name: name.clone(), target }, |ui| {
+                            ui.label("☰").on_hover_text("Arrastra a una pista (clip launch o mixer) para cargar");
+                        });
                         if ui.button("+").clicked() {
                             chosen = Some((path.clone(), id.clone()));
                         }
