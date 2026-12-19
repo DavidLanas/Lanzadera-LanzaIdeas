@@ -1154,6 +1154,16 @@ impl SessionView {
         // Notificación tipo showPopupNotification (solo controladores MIDI: cambios de modo)
         {
             let popup_on = lanzadera_core::config::get().popup_notifications;
+            // Mensajes explícitos desde controlador/engine (Groove, etc.)
+            if popup_on {
+                if let Ok(mut p) = shared.ui_popup.lock() {
+                    if let Some(msg) = p.take() {
+                        self.toast = Some((msg, ctx.input(|i| i.time) + 1.6));
+                    }
+                }
+            } else if let Ok(mut p) = shared.ui_popup.lock() {
+                *p = None;
+            }
             let (mode, pads_bank, scene_bank) = {
                 let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 let o = std::sync::atomic::Ordering::Relaxed;

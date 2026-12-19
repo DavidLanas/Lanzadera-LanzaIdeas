@@ -196,6 +196,8 @@ pub struct SessionShared {
     pub mk3_flags: AtomicU8,
     /// Petición de cambio de pestaña desde el hardware: 255=ninguna, 0=Pad 1=Step 2=Mixer 3=Samples
     pub mk3_mode_req: AtomicU8,
+    /// Mensaje de notificación popup solicitado por controlador/engine (UI lo consume).
+    pub ui_popup: Mutex<Option<String>>,
     /// Visibilidad de ventanas: bit0=clip bit1=groove bit2=inspector bit3=browser bit4=mixer
     pub window_flags: AtomicU8,
     /// Petición de toggle de ventana desde el hardware: 255=ninguna,
@@ -434,6 +436,7 @@ impl SessionShared {
             mk3_buttons: AtomicU64::new(0),
             mk3_flags: AtomicU8::new(0),
             mk3_mode_req: AtomicU8::new(255),
+            ui_popup: Mutex::new(None),
             window_flags: AtomicU8::new(0b00101),
             mk3_win_req: AtomicU8::new(255),
             mixer_device_tab_toggle: AtomicBool::new(false),
@@ -1593,6 +1596,7 @@ impl SessionShared {
         let preset = lanzadera_core::session::GroovePreset {
             name: cleaned.to_string(),
             json: self.groove.to_json(),
+            pad_state: Some(self.capture_groove_pad_state()),
         };
         self.edit(|st| {
             if let Some(pos) = st
@@ -1611,15 +1615,21 @@ impl SessionShared {
     /// Carga un preset por nombre en el GrooveModel (no toca la vista).
     pub fn load_groove_preset(&self, name: &str) -> Result<(), String> {
         let target = name.trim();
-        let json = {
+        let (json, pad_state) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.groove_presets
+            let p = st
+                .groove_presets
                 .iter()
                 .find(|p| p.name.eq_ignore_ascii_case(target))
-                .map(|p| p.json.clone())
-                .ok_or_else(|| format!("Preset no encontrado: {}", target))?
+                .ok_or_else(|| format!("Preset no encontrado: {}", target))?;
+            (p.json.clone(), p.pad_state.clone())
         };
-        self.groove.load_json(&json)
+        self.groove.load_json(&json)?;
+        // Preset viejo sin pad_state: no tocar pins/semillas actuales.
+        if let Some(ps) = pad_state {
+            self.apply_groove_pad_state(&ps);
+        }
+        Ok(())
     }
 
     /// Borra un preset por nombre.
@@ -1716,6 +1726,75 @@ impl SessionShared {
             state.groove_preset_active = slot;
         });
         Ok(())
+    }
+
+    /// Captura selección de muestra y semilla por pad (para slots/presets).
+    fn capture_groove_pad_state(&self) -> Vec<lanzadera_core::session::GroovePadSlotState> {
+        let live = self.kit.snapshot_live();
+        let cfg = self.kit.snapshot_cfg();
+        let lib = crate::caja_drums::library_state::shared();
+        let g = lib.lock().unwrap_or_else(|e| e.into_inner());
+        let n = caja_core::kit::NUM_PADS;
+        let mut out = Vec::with_capacity(n);
+        for pad in 0..n {
+            let pin = g.pins[pad]
+                .as_ref()
+                .map(|(_, rel)| rel.clone())
+                .or_else(|| cfg.get(pad).and_then(|c| c.pin.clone()));
+            let l = live.get(pad).copied().unwrap_or_default();
+            out.push(lanzadera_core::session::GroovePadSlotState {
+                pin,
+                seed: l.seed,
+                slot: l.slot,
+                mode: l.mode,
+            });
+        }
+        out
+    }
+
+    /// Restaura selección de muestra y semilla por pad (misma carpeta, sin rescan).
+    fn apply_groove_pad_state(&self, pad_state: &[lanzadera_core::session::GroovePadSlotState]) {
+        let n = caja_core::kit::NUM_PADS;
+        let cur_live = self.kit.snapshot_live();
+        let cur_cfg = self.kit.snapshot_cfg();
+        let mut states: Vec<(Option<String>, u32, u8, u8)> = Vec::with_capacity(n);
+        for pad in 0..n {
+            if let Some(ps) = pad_state.get(pad) {
+                states.push((ps.pin.clone(), ps.seed, ps.slot, ps.mode));
+            } else {
+                let l = cur_live.get(pad).copied().unwrap_or_default();
+                let pin = cur_cfg.get(pad).and_then(|c| c.pin.clone());
+                states.push((pin, l.seed, l.slot, l.mode));
+            }
+        }
+        self.kit.restore_pad_states(&states);
+
+        let lib = crate::caja_drums::library_state::shared();
+        let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+        for pad in 0..n {
+            let Some(ps) = pad_state.get(pad) else {
+                continue;
+            };
+            let pin = ps.pin.clone();
+            let resolved = pin
+                .as_ref()
+                .and_then(|rel| g.lib.find_in_bank(pad, g.bank_cap, rel));
+            self.caja_store.pin_idx[pad].store(
+                resolved.map(|i| i as i32).unwrap_or(-1),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            self.caja_store.pin_missing[pad].store(
+                pin.is_some() && resolved.is_none(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            g.pins[pad] = match (pin, resolved) {
+                (Some(rel), Some(idx)) => Some((idx, rel)),
+                (Some(rel), None) => Some((0, rel)),
+                (None, _) => None,
+            };
+        }
+        g.pins_dirty = false;
+        g.save();
     }
 
     /// Exporta el Groove actual a un archivo .groovepreset (JSON).

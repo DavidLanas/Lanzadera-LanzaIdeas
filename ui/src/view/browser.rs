@@ -237,6 +237,79 @@ impl SessionView {
                 .color(theme().text_dim),
             );
         });
+        let active_root_now = {
+            let lib = lanzadera_engine::caja_drums::library_state::shared();
+            let g = lib.lock().unwrap_or_else(|e| e.into_inner());
+            g.root.clone()
+        };
+        let project_root = shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .groove_samples_root
+            .clone();
+        if !project_root.trim().is_empty() && project_root != active_root_now {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("Ruta de samples del proyecto: {}", project_root))
+                        .size(10.0)
+                        .color(theme().accent_gold),
+                );
+                if ui
+                    .small_button("Cargar ruta del proyecto")
+                    .on_hover_text("Cambia la carpeta de samples a la guardada en este proyecto")
+                    .clicked()
+                {
+                    let lib = lanzadera_engine::caja_drums::library_state::shared();
+                    let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+                    g.set_root(&project_root);
+                    g.request_rescan();
+                    drop(g);
+                    shared.edit(|st| st.groove_samples_root = project_root.clone());
+                    self.dirty = true;
+                    self.msg = format!("Groove: cargando ruta del proyecto {}", project_root);
+                }
+            });
+        } else if project_root.trim().is_empty() {
+            ui.label(
+                egui::RichText::new("Proyecto sin ruta de samples guardada (usa la carpeta activa).")
+                    .size(10.0)
+                    .color(theme().text_dim),
+            );
+        }
+        let recent_roots = {
+            let lib = lanzadera_engine::caja_drums::library_state::shared();
+            let g = lib.lock().unwrap_or_else(|e| e.into_inner());
+            g.recent_roots.clone()
+        };
+        if !recent_roots.is_empty() {
+            egui::CollapsingHeader::new("Historial de carpetas de samples")
+                .default_open(false)
+                .show(ui, |ui| {
+                    let mut pick: Option<String> = None;
+                    for r in &recent_roots {
+                        let is_active = *r == active_root_now;
+                        let label = if is_active {
+                            format!("✓ {}", r)
+                        } else {
+                            r.clone()
+                        };
+                        if ui.selectable_label(is_active, label).clicked() && !is_active {
+                            pick = Some(r.clone());
+                        }
+                    }
+                    if let Some(path) = pick {
+                        let lib = lanzadera_engine::caja_drums::library_state::shared();
+                        let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+                        g.set_root(&path);
+                        g.request_rescan();
+                        drop(g);
+                        shared.edit(|st| st.groove_samples_root = path.clone());
+                        self.dirty = true;
+                        self.msg = format!("Groove: cargando muestras desde {}", path);
+                    }
+                });
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.button("🏠").clicked() {
                 self.browser_path =

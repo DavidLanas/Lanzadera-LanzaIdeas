@@ -51,6 +51,8 @@ pub struct GrooveLibrary {
     pub pins_dirty: bool,
     /// Muestras marcadas como favoritas (rutas relativas).
     pub favs: Vec<String>,
+    /// Historial de carpetas de samples usadas (más reciente primero).
+    pub recent_roots: Vec<String>,
 }
 
 impl Default for GrooveLibrary {
@@ -71,6 +73,7 @@ impl Default for GrooveLibrary {
             // Al arrancar hay que resolver los pins leídos del archivo.
             pins_dirty: true,
             favs: Vec::new(),
+            recent_roots: Vec::new(),
         }
     }
 }
@@ -112,6 +115,12 @@ impl GrooveLibrary {
                     let rel = v.trim();
                     if !rel.is_empty() {
                         g.favs.push(rel.to_string());
+                    }
+                }
+                "recent_root" => {
+                    let r = v.trim().to_string();
+                    if !r.is_empty() && !g.recent_roots.iter().any(|x| x == &r) {
+                        g.recent_roots.push(r);
                     }
                 }
                 "pin" => {
@@ -166,6 +175,9 @@ impl GrooveLibrary {
         for rel in &self.favs {
             s.push_str(&format!("fav={}\n", rel));
         }
+        for r in &self.recent_roots {
+            s.push_str(&format!("recent_root={}\n", r));
+        }
         let _ = std::fs::write(p, s);
     }
 
@@ -174,11 +186,28 @@ impl GrooveLibrary {
     /// Cambia la carpeta raíz de escaneo.
     pub fn set_root(&mut self, path: &str) {
         let path = path.trim().to_string();
-        if path != self.root_request {
+        if path.is_empty() {
+            return;
+        }
+        let changed = path != self.root_request;
+        self.push_recent_root(&path);
+        if changed {
             self.root_request = path;
             self.dirty = true;
-            self.save();
         }
+        // guardar siempre para persistir historial también
+        self.save();
+    }
+
+    /// Registra una carpeta en el historial (más reciente primero).
+    pub fn push_recent_root(&mut self, path: &str) {
+        let path = path.trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        self.recent_roots.retain(|r| r != &path);
+        self.recent_roots.insert(0, path);
+        self.recent_roots.truncate(12);
     }
 
     /// Tope de muestras por pad (8..=128) — control de RAM.

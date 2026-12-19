@@ -521,6 +521,60 @@ impl GrooveKit {
         });
     }
 
+    /// Restaura el estado en vivo (semilla/slot/modo) de los pads desde un preset.
+    /// Publica una sola vez.
+    pub fn restore_pad_live(&self, states: &[(u32, u8, u8)]) {
+        self.edit_live(|live| {
+            for (i, l) in live.iter_mut().enumerate() {
+                if let Some((seed, slot, mode)) = states.get(i).copied() {
+                    l.seed = seed;
+                    l.slot = slot.min((SLOTS - 1) as u8);
+                    l.mode = mode & 0b1111;
+                }
+            }
+        });
+    }
+
+    /// Restaura pin + estado en vivo por pad (preset/slot). Una sola publicación.
+    /// `states`: (pin, seed, slot, mode) por pad.
+    pub fn restore_pad_states(&self, states: &[(Option<String>, u32, u8, u8)]) {
+        let mut cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = *self.live.latest();
+        for (i, (pin, seed, slot, mode)) in states.iter().cloned().enumerate() {
+            if i >= NUM_PADS {
+                break;
+            }
+            cfg[i].pin = pin;
+            cfg[i].pin_seed = seed;
+            live[i].seed = seed;
+            live[i].slot = slot.min((SLOTS - 1) as u8);
+            live[i].mode = mode & 0b1111;
+        }
+        let mix = std::array::from_fn(|i| PadMix {
+            gain: cfg[i].gain_linear(),
+            pan: cfg[i].pan_norm(),
+            mute: cfg[i].mute,
+            solo: cfg[i].solo,
+        });
+        let eng = std::array::from_fn(|i| PadEngine {
+            param: cfg[i].param,
+            bank: cfg[i].bank,
+            poly: cfg[i].poly,
+            choke_group: cfg[i].choke_group,
+            choker: cfg[i].choker,
+            solo: cfg[i].solo,
+            rate: cfg[i].rate,
+            tone: cfg[i].tone,
+            punch: cfg[i].punch,
+        });
+        self.any_solo
+            .store(cfg.iter().any(|pad| pad.solo), Ordering::Relaxed);
+        self.mix.publish(|published| *published = mix);
+        self.eng.publish(|published| *published = eng);
+        self.live.publish(|published| *published = live);
+        self.rev.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Alterna el LOCK de un parámetro (P_SAMPLE / P_PITCH / P_DECAY /
     /// P_FILTER). Devuelve el estado resultante: true = bloqueado.
     pub fn toggle_lock(&self, pad: usize, param: usize) -> bool {

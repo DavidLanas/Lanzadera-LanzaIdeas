@@ -312,7 +312,7 @@ impl AudioHandle {
     /// Atiende la peticion de abrir/cerrar la interfaz de un plugin (CLAP o
     /// VST3) y mantiene vivas las GUI abiertas. Se llama CADA frame desde el
     /// hilo principal (App::update), nunca desde RT.
-    pub fn poll_gui_requests(&mut self) {
+    pub fn poll_gui_requests(&mut self, shared: &SessionShared) {
         // Ventanas flotantes que el usuario cerro desde su propio boton: hay
         // que acusar recibo con destroy mientras la instancia sigue viva.
         for (t, destroyed) in crate::clap_gui::take_closed() {
@@ -345,6 +345,96 @@ impl AudioHandle {
                 "[gui] FX pista {}: el usuario cerro la ventana VST3",
                 crate::clap_gui::gui_id_track(id) + 1
             );
+        }
+
+        // Reflejar cambios de GUI -> parámetros expuestos (ventana params / Device).
+        for (t, inst) in self.instances.iter_mut() {
+            if crate::clap_gui::state(*t).1 {
+                let params = crate::clap_host::read_params(inst);
+                if !params.is_empty() {
+                    let v: Vec<(String, String, f32)> = params
+                        .iter()
+                        .map(|p| (p.id.to_string(), p.name.clone(), p.value))
+                        .collect();
+                    shared.set_plugin_params(*t, v);
+                }
+            }
+        }
+        for (id, inst) in self.fx_instances.iter_mut() {
+            if crate::clap_gui::state(*id).1 {
+                let params = crate::clap_host::read_params(inst);
+                if !params.is_empty() {
+                    if let Some((t, kind, slot)) = crate::clap_gui::gui_id_slot(*id) {
+                        let device = shared.state.lock().ok().and_then(|st| {
+                            st.tracks.get(t).and_then(|tr| {
+                                let chain = if kind == 1 { &tr.note_fx_chain } else { &tr.fx_chain };
+                                chain.get(slot).map(|sl| {
+                                    if kind == 1 {
+                                        lanzadera_core::remote::DeviceRef::NoteFx { slot_uid: sl.slot_uid }
+                                    } else {
+                                        lanzadera_core::remote::DeviceRef::Fx { slot_uid: sl.slot_uid }
+                                    }
+                                })
+                            })
+                        });
+                        if let Some(device) = device {
+                            let v: Vec<(String, String, f32)> = params
+                                .iter()
+                                .map(|p| (p.id.to_string(), p.name.clone(), p.value))
+                                .collect();
+                            shared.set_chain_plugin_params(t, device, v);
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "vst3")]
+        for (t, handle) in self.vst3_handles.iter() {
+            if crate::clap_gui::state(*t).1 {
+                if let Ok(pl) = handle.try_lock() {
+                    let params = crate::vst3_slot::describe_params(&pl);
+                    if !params.is_empty() {
+                        let v: Vec<(String, String, f32)> = params
+                            .iter()
+                            .map(|p| (p.id.to_string(), p.name.clone(), p.value as f32))
+                            .collect();
+                        drop(pl);
+                        shared.set_plugin_params(*t, v);
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "vst3")]
+        for (id, handle) in self.fx_vst3_handles.iter() {
+            if crate::clap_gui::state(*id).1 {
+                if let Ok(pl) = handle.try_lock() {
+                    let params = crate::vst3_slot::describe_params(&pl);
+                    if !params.is_empty() {
+                        let v: Vec<(String, String, f32)> = params
+                            .iter()
+                            .map(|p| (p.id.to_string(), p.name.clone(), p.value as f32))
+                            .collect();
+                        drop(pl);
+                        if let Some((t, kind, slot)) = crate::clap_gui::gui_id_slot(*id) {
+                            let device = shared.state.lock().ok().and_then(|st| {
+                                st.tracks.get(t).and_then(|tr| {
+                                    let chain = if kind == 1 { &tr.note_fx_chain } else { &tr.fx_chain };
+                                    chain.get(slot).map(|sl| {
+                                        if kind == 1 {
+                                            lanzadera_core::remote::DeviceRef::NoteFx { slot_uid: sl.slot_uid }
+                                        } else {
+                                            lanzadera_core::remote::DeviceRef::Fx { slot_uid: sl.slot_uid }
+                                        }
+                                    })
+                                })
+                            });
+                            if let Some(device) = device {
+                                shared.set_chain_plugin_params(t, device, v);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         let Some(t) = crate::clap_gui::take_request() else {
@@ -668,6 +758,11 @@ pub(crate) struct Renderer {
     rec_clip: Option<(usize, usize)>,
     /// Último `rec_seq` atendido: cambia cuando se pide una grabación nueva sin parar la anterior.
     rec_seq_seen: u32,
+    /// Frontera (tick global) en la que termina una toma cuyo cierre se pidió a mitad de
+    /// compás: la captura sigue hasta ahí para no cortar acordes ni expresión.
+    rec_stop_at: Option<u64>,
+    /// Tick global del bloque anterior (detecta que el reloj retrocedió: reinicio de escena).
+    rec_stop_prev: u64,
     /// (pista, escena) cuya toma de AUDIO está en curso (se fija al empezar; el cursor puede moverse).
     rec_audio_slot: Option<(usize, usize)>,
     /// Origen del loop de grabación (global_ticks al abrir la puerta).
@@ -866,6 +961,8 @@ impl Renderer {
             rec_on: false,
             rec_clip: None,
             rec_seq_seen: 0,
+            rec_stop_at: None,
+            rec_stop_prev: 0,
             rec_audio_slot: None,
             rec_origin_ticks: 0,
             rec_free_midi: None,
@@ -1666,6 +1763,56 @@ impl Renderer {
         // Una grabación NUEVA pedida sin haber parado la anterior (pulsar otra ranura vacía de
         // una pista armada mientras se graba): este bloque se ve «parado», lo que cierra la toma
         // actual y reinicia la puerta de captura. El bloque siguiente ya espera la frontera.
+        // Fin de toma cuantizado (como Bitwig): si el pad/botón se pulsa a mitad de compás
+        // (p. ej. en 8.3), la toma NO se corta ahí; la captura sigue hasta la frontera del
+        // quantize (el final de 8.4). Así los acordes y la expresión que aún suenan se graban
+        // completos y el loop o la toma siguiente empiezan en la frontera, sin hueco.
+        let now_t = self.engine.global_ticks();
+        let user_ending = self.rec_on
+            && self.rec_clip.is_some()
+            && (!audio.recording || audio.rec_seq != self.rec_seq_seen);
+        let stop_q = audio.rec_q_ticks as u64;
+        let block_ticks = ((frames as f64 / self.engine.samples_per_tick().max(1.0)).ceil() as u64)
+            .max(1);
+        let mut defer_stop = false;
+        let mut closing_chained = false;
+        if user_ending && stop_q > 0 && audio.playing {
+            let b = match self.rec_stop_at {
+                Some(b) => b,
+                None => {
+                    let b = ((now_t + stop_q - 1) / stop_q) * stop_q;
+                    self.rec_stop_at = Some(b);
+                    b
+                }
+            };
+            if now_t >= self.rec_stop_prev && now_t + block_ticks < b {
+                defer_stop = true;
+            } else {
+                // Este bloque contiene la frontera (o el reloj retrocedió): la toma se cierra ya.
+                self.rec_stop_at = None;
+                closing_chained = audio.recording;
+            }
+        } else {
+            self.rec_stop_at = None;
+        }
+        self.rec_stop_prev = now_t;
+        let audio_defer;
+        let audio: &SessionAudio = if defer_stop {
+            let (rt, rs) = self
+                .rec_clip
+                .unwrap_or((audio.rec_track as usize, audio.rec_scene as usize));
+            audio_defer = SessionAudio {
+                recording: true,
+                rec_seq: self.rec_seq_seen,
+                rec_track: rt as u8,
+                rec_scene: rs as u8,
+                ..*audio
+            };
+            &audio_defer
+        } else {
+            audio
+        };
+
         let forced_stop =
             audio.recording && self.rec_clip.is_some() && audio.rec_seq != self.rec_seq_seen;
         let audio_stopped;
@@ -1698,12 +1845,41 @@ impl Renderer {
             let period = gcd(audio.rec_loop_ticks.max(1) as u64, groove_loop as u64);
             rec_q = (q / gcd(q, period) * period) as u32;
         }
-        let rec_live = rec_gate(
-            audio.recording,
-            audio.playing,
-            rec_q,
-            self.engine.global_ticks(),
-        );
+        // Anticipación de la puerta de captura. `rec_gate` se evalúa una vez por bloque con el
+        // tick del INICIO del bloque, así que la puerta abría hasta un bloque después de la
+        // frontera y descartaba las notas tocadas justo en el 1.1 (o un poco antes, por la
+        // latencia MIDI y la anticipación natural al tocar). Se adelanta el reloj de la puerta
+        // lo que dura el bloque más un margen de 30 ms; el origen de la toma se calcula con ese
+        // mismo reloj, de modo que las notas anticipadas caen en el tick 0.
+        let gate_lookahead: u64 = if rec_q > 0 {
+            let spt = self.engine.samples_per_tick().max(1.0);
+            let frames_ahead = frames as f64 + 0.030 * self.sample_rate as f64;
+            ((frames_ahead / spt).ceil() as u64).min(rec_q as u64 / 2)
+        } else {
+            0
+        };
+        let gate_now = self.engine.global_ticks() + gate_lookahead;
+        let rec_live = rec_gate(audio.recording, audio.playing, rec_q, gate_now);
+        if closing_chained {
+            // La toma siguiente ya esperó hasta esta frontera: que abra en el bloque que sigue
+            // en vez de esperar otro compás completo.
+            REC_PRE_ARMED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        // Pre-roll de captura: una proporción del quantize (1/16 del compás con quantize de 1
+        // compás = una semicorchea), con un mínimo de 30 ms y un máximo de medio quantize. Las
+        // notas tocadas en esa ventana, justo ANTES de la frontera, se graban en el tick 0 de la
+        // toma. La puerta, el estado `Recording` y la parada del clip anterior siguen abriendo
+        // en la frontera real; solo se adelanta la captura de notas.
+        let mut pre_origin: Option<u64> = None;
+        if audio.recording && audio.playing && !rec_live && rec_q > 0 {
+            let spt = self.engine.samples_per_tick().max(1.0);
+            let ms_ticks = ((0.030 * self.sample_rate as f64) / spt).ceil() as u64;
+            let pre_ticks = (rec_q as u64 / 16).max(ms_ticks).min(rec_q as u64 / 2);
+            let pre_now = self.engine.global_ticks() + pre_ticks;
+            if rec_gate_peek(rec_q, pre_now) {
+                pre_origin = Some((pre_now / rec_q as u64) * rec_q as u64);
+            }
+        }
         // La identidad del clip que se graba se fija al empezar: el cursor de grabación
         // (rec_track / rec_scene) sigue a la selección y cambia, por ejemplo, al lanzar otro
         // clip de la pista.
@@ -1783,13 +1959,19 @@ impl Renderer {
         self.rec_on = rec_live;
         if !audio.recording {
             self.rec_clip = None;
+            // Notas del pre-roll de una toma cancelada antes de abrir: se descartan.
+            if !rec_live {
+                for slot in self.rec_pending.iter_mut() {
+                    *slot = None;
+                }
+            }
         }
-        let rec_live_midi = rec_live;
+        let rec_live_midi = rec_live || pre_origin.is_some();
 
         // Fijar origen de ticks al armar la grabación. La parada del clip anterior
         // solo ocurre cuando la puerta de captura se abre realmente.
         if armed_now {
-            let now = self.engine.global_ticks();
+            let now = gate_now;
             self.rec_origin_ticks = if rec_q > 0 {
                 (now / rec_q as u64) * rec_q as u64
             } else {
@@ -1799,12 +1981,19 @@ impl Renderer {
         let mut force_stop_track: Option<usize> = None;
         if rec_live && !old_rec_on {
             force_stop_track = Some(audio.rec_track as usize);
-            let now = self.engine.global_ticks();
+            let now = gate_now;
             self.rec_origin_ticks = if rec_q > 0 {
                 (now / rec_q as u64) * rec_q as u64
             } else {
                 now
             };
+        }
+
+        // Durante el pre-roll el origen es la frontera que viene, no la anterior.
+        if let Some(o) = pre_origin {
+            if !rec_live {
+                self.rec_origin_ticks = o;
+            }
         }
 
         // Borrados pedidos por la UI: matar el clip activo de esa pista de
@@ -4060,6 +4249,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
 static REC_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static REC_REQ_PREV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static REC_Q_BASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REC_PRE_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// ¿Toca capturar ya? Con `q_ticks == 0` (Immediate) captura al instante.
 /// Si no, espera a entrar en un quantum nuevo del reloj global.
@@ -4073,11 +4263,12 @@ fn rec_gate(recording: bool, playing: bool, q_ticks: u32, now_tick: u64) -> bool
     if !recording || !playing {
         REC_ARMED.store(false, Relaxed);
         REC_REQ_PREV.store(false, Relaxed);
+        REC_PRE_ARMED.store(false, Relaxed);
         return false;
     }
     if !REC_REQ_PREV.swap(true, Relaxed) {
         REC_Q_BASE.store(now_tick, Relaxed);
-        if q_ticks == 0 {
+        if q_ticks == 0 || REC_PRE_ARMED.swap(false, Relaxed) {
             REC_ARMED.store(true, Relaxed);
         }
     }
@@ -4091,6 +4282,22 @@ fn rec_gate(recording: bool, playing: bool, q_ticks: u32, now_tick: u64) -> bool
         }
     }
     REC_ARMED.load(Relaxed)
+}
+
+/// Igual que `rec_gate` pero sin mutar: ¿abriría la puerta si el reloj estuviera en `now_tick`?
+/// Se llama DESPUÉS de `rec_gate` en el mismo bloque (que ya fijó la base). Sirve para la
+/// ventana de pre-roll de captura: las notas tocadas justo antes de la frontera se graban.
+#[inline]
+fn rec_gate_peek(q_ticks: u32, now_tick: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if REC_ARMED.load(Relaxed) {
+        return true;
+    }
+    if !REC_REQ_PREV.load(Relaxed) {
+        return false;
+    }
+    let q = q_ticks as u64;
+    q > 0 && now_tick / q > REC_Q_BASE.load(Relaxed) / q
 }
 
 #[cfg(test)]

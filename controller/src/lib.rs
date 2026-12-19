@@ -11,6 +11,10 @@ pub mod mk3;
 use lanzadera_core::{ControlCmd, Spsc};
 use std::sync::{Arc, Mutex};
 
+fn groove_pad_name(pad: usize) -> String {
+    format!("Pad {}", pad + 1)
+}
+
 /// Mantiene viva la conexión midir (se cierra al hacer drop).
 pub struct MidiConn(pub midir::MidiInputConnection<()>);
 
@@ -438,11 +442,26 @@ pub fn connect_mk3(
                             let cur = shared.groove_sel_pad.load(Ordering::Relaxed) as i32;
                             let next = (cur + inc.signum()).clamp(0, 24) as u8;
                             shared.groove_sel_pad.store(next, Ordering::Relaxed);
+                            let name = groove_pad_name(next as usize);
+                            if let Ok(mut p) = shared.ui_popup.lock() {
+                                *p = Some(format!("Groove: pad {} · {}", next + 1, name));
+                            }
                             return;
                         }
                         if swing_mode != 0 {
                             let step = if b.shift_held() { 1 } else { 2 };
                             shared.groove.bump(swing_mode, inc * step);
+                            let snap = shared.groove.snapshot();
+                            let (label, val) = match swing_mode {
+                                1 => ("Swing", snap.p.swing),
+                                2 => ("Acento", snap.p.accent),
+                                3 => ("Human", snap.p.human),
+                                4 => ("Densidad", snap.p.density),
+                                _ => ("Groove", 0),
+                            };
+                            if let Ok(mut p) = shared.ui_popup.lock() {
+                                *p = Some(format!("Groove: {} {}%", label, val));
+                            }
                             return;
                         }
                         // ── CHORDS: el encoder regula el parámetro asignado ──
@@ -644,12 +663,17 @@ pub fn connect_mk3(
                                 let pad = (shared.groove_sel_pad.load(Ordering::Relaxed) as usize)
                                     .min(24);
                                 shared.kit.set_pan(pad, 0);
+                                let name = groove_pad_name(pad);
+                                if let Ok(mut p) = shared.ui_popup.lock() {
+                                    *p = Some(format!("Groove: PAN centro · {} {}", pad + 1, name));
+                                }
                                 println!("[MK3] PAN centrado en el pad {}", pad + 1);
                             }
                             return;
                         }
                         38 => {
                             shared.groove.reroll(true);
+                            if let Ok(mut p) = shared.ui_popup.lock() { *p = Some("Groove: reroll ritmo".into()); }
                             return;
                         }
                         39 => {
@@ -660,26 +684,41 @@ pub fn connect_mk3(
                                 .clone();
                             if ph.trim().is_empty() {
                                 shared.groove.reroll(false);
+                                if let Ok(mut p) = shared.ui_popup.lock() { *p = Some("Groove: reroll completo".into()); }
                             } else {
                                 shared.groove.generate(&ph);
+                                if let Ok(mut p) = shared.ui_popup.lock() { *p = Some("Groove: generar patrón".into()); }
                             }
                             return;
                         }
                         41 => {
-                            shared
-                                .groove
-                                .cycle_genre(if b.shift_held() { -1 } else { 1 });
+                            let dir = if b.shift_held() { -1 } else { 1 };
+                            shared.groove.cycle_genre(dir);
+                            let snap = shared.groove.snapshot();
+                            if let Ok(mut p) = shared.ui_popup.lock() { *p = Some(format!("Groove: género {}", snap.genre_name)); }
                             return;
                         }
                         54 => {
-                            shared
-                                .groove
-                                .cycle_bars(if b.shift_held() { -1 } else { 1 });
+                            let dir = if b.shift_held() { -1 } else { 1 };
+                            shared.groove.cycle_bars(dir);
+                            if let Ok(mut p) = shared.ui_popup.lock() {
+                                *p = Some(format!("Groove: compases {:+}", dir));
+                            }
                             return;
                         }
                         24 => {
                             swing_mode = (swing_mode + 1) % 5;
                             shared.mk3_swing_mode.store(swing_mode, Ordering::Relaxed);
+                            let snap = shared.groove.snapshot();
+                            let msg = match swing_mode {
+                                0 => "Groove: encoder → navegación".to_string(),
+                                1 => format!("Groove: Swing {}%", snap.p.swing),
+                                2 => format!("Groove: Acento {}%", snap.p.accent),
+                                3 => format!("Groove: Human {}%", snap.p.human),
+                                4 => format!("Groove: Densidad {}%", snap.p.density),
+                                _ => "Groove: encoder".to_string(),
+                            };
+                            if let Ok(mut p) = shared.ui_popup.lock() { *p = Some(msg); }
                             return;
                         }
                         21 => {
@@ -694,6 +733,9 @@ pub fn connect_mk3(
                             shared
                                 .mk3_bar_req
                                 .store(if b.shift_held() { 2 } else { 0 }, Ordering::Relaxed);
+                            if let Ok(mut p) = shared.ui_popup.lock() {
+                                *p = Some(if b.shift_held() { "Groove: ir al inicio".into() } else { "Groove: compás anterior".into() });
+                            }
                             return;
                         }
                         29 => {
@@ -703,10 +745,14 @@ pub fn connect_mk3(
                             shared
                                 .mk3_bar_req
                                 .store(if b.shift_held() { 2 } else { 1 }, Ordering::Relaxed);
+                            if let Ok(mut p) = shared.ui_popup.lock() {
+                                *p = Some(if b.shift_held() { "Groove: ir al final".into() } else { "Groove: compás siguiente".into() });
+                            }
                             return;
                         }
                         42 if b.shift_held() => {
                             shared.mk3_bar_req.store(3, Ordering::Relaxed);
+                            if let Ok(mut p) = shared.ui_popup.lock() { *p = Some("Groove: ir al compás actual".into()); }
                             println!("[MK3] Ir al compás actual");
                             return;
                         }
@@ -934,7 +980,22 @@ pub fn connect_mk3(
 
                 let mut emit = |cmd: ControlCmd| emit_cmd(&shared, &sink, cmd);
                 match kind {
-                    0xB0 => b.handle_cc(d1, d2, &mut emit),
+                    0xB0 => {
+                        let gm = shared.groove_machine_visible.load(Ordering::Relaxed);
+                        if gm && d2 > 0 {
+                            let msg = match d1 {
+                                47 => Some("Groove: modo Pads"),
+                                50 => Some("Groove: modo Step"),
+                                48 => Some("Groove: modo Mixer"),
+                                49 => Some("Groove: modo Browser/Sampler"),
+                                _ => None,
+                            };
+                            if let Some(m) = msg {
+                                if let Ok(mut p) = shared.ui_popup.lock() { *p = Some(m.into()); }
+                            }
+                        }
+                        b.handle_cc(d1, d2, &mut emit);
+                    }
                     0x90 if d2 > 0 => {
                         b.handle_pad_note_on(d1, d2, &mut emit);
                     }

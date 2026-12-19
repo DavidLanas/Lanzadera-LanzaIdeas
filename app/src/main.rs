@@ -655,7 +655,7 @@ impl eframe::App for LanzaderaApp {
         // principal y con las instancias vivas.
         #[cfg(feature = "clap")]
         if let Some(a) = &mut self._audio {
-            a.poll_gui_requests();
+            a.poll_gui_requests(&self.shared);
             a.poll_master_rec_io(&self.shared);
         }
 

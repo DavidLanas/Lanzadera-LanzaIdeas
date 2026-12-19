@@ -432,6 +432,10 @@ pub fn load(
 ///
 /// API verificada en docs.rs: clack-host / clack-extensions (MIT/Apache).
 /// Nota: CLAP usa valores "plain" (min_value..max_value), no normalizados.
+pub fn read_params(instance: &mut Instance) -> Vec<PluginParamInfo> {
+    describe_params(instance)
+}
+
 fn describe_params(instance: &mut Instance) -> Vec<PluginParamInfo> {
     let mut out = Vec::new();
     let main = instance.plugin_handle();

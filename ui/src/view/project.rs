@@ -95,14 +95,18 @@ impl SessionView {
                 self.push_recent(&path);
                 self.window_layout_apply_frames = 3;
                 self.apply_window_layout_from_state(shared);
-                self.apply_groove_samples_root_from_state(shared);
+                let groove_msg = self.apply_groove_samples_root_from_state(shared);
                 // Reinicia el audio para cargar los plugins (instrumento, Note FX, FX) del proyecto.
                 lanzadera_engine::state_ctl::skip_capture_on_next_restart();
                 shared
                     .audio_restart
                     .store(true, std::sync::atomic::Ordering::Relaxed);
                 self.reset_dirty_baseline();
-                format!("Abierto {}", path)
+                if groove_msg.is_empty() {
+                    format!("Abierto {}", path)
+                } else {
+                    format!("Abierto {} — {}", path, groove_msg)
+                }
             }
             Err(e) => format!("⚠ No se pudo abrir: {}", e),
         };
@@ -130,21 +134,46 @@ impl SessionView {
         Some((dir.join("autosave.lanzadera"), dir.join("autosave.origin")))
     }
 
-    /// Restaura la ruta de samples de Groove Machine guardada en el proyecto (C).
-    pub fn apply_groove_samples_root_from_state(&mut self, shared: &SessionShared) {
+    /// Restaura la ruta de samples de Groove Machine guardada en el proyecto.
+    /// Auto-cambia + avisa (historial se guarda en la config de Groove).
+    pub fn apply_groove_samples_root_from_state(&mut self, shared: &SessionShared) -> String {
         let root = shared
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .groove_samples_root
             .clone();
-        if root.trim().is_empty() {
-            return;
-        }
+        let root = root.trim().to_string();
         let lib = lanzadera_engine::caja_drums::library_state::shared();
         let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+        let current = if !g.root.is_empty() {
+            g.root.clone()
+        } else {
+            g.root_request.clone()
+        };
+
+        if root.is_empty() {
+            return "Proyecto sin ruta de samples Groove guardada (se mantiene la carpeta actual).".into();
+        }
+
+        if !std::path::Path::new(&root).is_dir() {
+            g.push_recent_root(&root);
+            g.save();
+            return format!(
+                "Ruta de samples del proyecto no existe: {} (se mantiene la carpeta actual).",
+                root
+            );
+        }
+
+        if current == root {
+            g.push_recent_root(&root);
+            g.save();
+            return String::new();
+        }
+
         g.set_root(&root);
         g.request_rescan();
+        format!("Samples Groove: cambiados a la ruta del proyecto: {}", root)
     }
 
     /// Aplica el layout guardado en el proyecto. La visibilidad manda el

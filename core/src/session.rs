@@ -71,12 +71,33 @@ fn default_fx_return_tone() -> f32 {
 /// forma incompatible y añade el paso de migración en `SessionState::migrate`.
 pub const FORMAT_VERSION: u32 = 5;
 
+/// Estado por pad guardado junto a un preset/slot de Groove (misma carpeta).
+/// Permite restaurar la muestra fijada y la semilla/variación por pad.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct GroovePadSlotState {
+    /// Muestra fijada (ruta relativa a la carpeta de samples). None = sin pin.
+    #[serde(default)]
+    pub pin: Option<String>,
+    /// Semilla activa del pad (variación/dado).
+    #[serde(default)]
+    pub seed: u32,
+    /// Slot de banco activo (0..7).
+    #[serde(default)]
+    pub slot: u8,
+    /// Bits de modo (locks).
+    #[serde(default)]
+    pub mode: u8,
+}
+
 /// Preset de Groove Machine guardado dentro del proyecto (.lanzadera).
 /// `json` es el estado completo serializado por GrooveModel::to_json().
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GroovePreset {
     pub name: String,
     pub json: String,
+    /// Selección de muestra y semilla por pad. None = preset viejo (no tocar).
+    #[serde(default)]
+    pub pad_state: Option<Vec<GroovePadSlotState>>,
 }
 
 /// Layout de ventanas flotantes guardado en el proyecto.
