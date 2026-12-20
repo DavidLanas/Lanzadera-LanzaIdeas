@@ -1685,6 +1685,71 @@ fn render_dock(
 
                                     // Columna 3: Onda/editor grande
                                     ui.vertical(|ui| {
+                                        // Línea de tiempo del editor: los clips de esta pista que usan la misma
+                                        // muestra (los trozos tras cortar). Puntero / Selección / Cuchillo.
+                                        {
+                                            use crate::sample_timeline::{TlAction, TlClip, TlCtx};
+                                            let tl_clips: Vec<TlClip> = snap
+                                                .arrangement
+                                                .clips
+                                                .iter()
+                                                .filter(|c| {
+                                                    c.track_id == clip.track_id
+                                                        && snap
+                                                            .arrangement
+                                                            .source(c.source_id)
+                                                            .map(|s| {
+                                                                matches!(
+                                                                    &s.kind,
+                                                                    lanzadera_core::ClipSourceKind::Audio { path: p, .. }
+                                                                        if p == path
+                                                                )
+                                                            })
+                                                            .unwrap_or(false)
+                                                })
+                                                .map(|c| TlClip {
+                                                    id: c.id,
+                                                    track_id: c.track_id,
+                                                    name: c.name.clone(),
+                                                    start_tick: c.start_tick,
+                                                    length_tick: c.length_tick,
+                                                    content_offset_tick: c.content_offset_tick,
+                                                    rate: c.playback_rate,
+                                                    muted: c.muted,
+                                                })
+                                                .collect();
+                                            let tl_data = view.sample_editor.path_data.clone();
+                                            let snap_fn = |t: u64| snap.arrangement.snap_tick(t);
+                                            let actions = {
+                                                let cx = TlCtx {
+                                                    title: format!("{} · Línea de tiempo", clip.name),
+                                                    clips: &tl_clips,
+                                                    selected: Some(clip.id),
+                                                    data: tl_data.as_deref(),
+                                                    frames_per_tick,
+                                                    snap: &snap_fn,
+                                                    fit_key: clip.source_id,
+                                                };
+                                                view.sample_timeline.show(ui, &cx)
+                                            };
+                                            for a in actions {
+                                                match a {
+                                                    TlAction::Select(id) => set_selection(shared, view, vec![id]),
+                                                    TlAction::Split { id, at_tick } => {
+                                                        apply_edit(shared, ArrangeEdit::SplitClip { id, at_tick })
+                                                    }
+                                                    TlAction::Resize { id, start_tick, length_tick, content_offset_tick } => {
+                                                        apply_edit(shared, ArrangeEdit::ResizeClip { id, start_tick, length_tick });
+                                                        apply_edit(shared, ArrangeEdit::SetClipContentOffset { id, content_offset_tick });
+                                                    }
+                                                    TlAction::Move { id, track_id, start_tick } => {
+                                                        apply_edit(shared, ArrangeEdit::MoveClip { id, track_id, start_tick })
+                                                    }
+                                                    TlAction::Remove(id) => apply_edit(shared, ArrangeEdit::RemoveClip { id }),
+                                                }
+                                            }
+                                            ui.add_space(6.0);
+                                        }
                                         crate::sample_side::column(ui, None, |ui| {
                                             ui.set_min_width(280.0);
                                             view.sample_editor.show_embedded(ui, shared);

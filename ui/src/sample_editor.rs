@@ -185,6 +185,8 @@ pub struct SampleEditor {
     /// Edición arrastrada sobre el overlay (arranger). Consumir con take_overlay_edit().
     pub overlay_edit: Option<SampleOverlayEdit>,
     grab: Option<Grab>,
+    /// Cortes y piezas del clip del lanzador (cuchillo, bordes, mover).
+    pieces: crate::sample_pieces::PieceEditor,
     /// Ayuda del control bajo el ratón: (texto, valor). Consumir con take_hover_hint().
     hint: Option<(String, Option<String>)>,
     pyr: Pyramid,
@@ -207,6 +209,7 @@ impl Default for SampleEditor {
             overlay: None,
             overlay_edit: None,
             grab: None,
+            pieces: crate::sample_pieces::PieceEditor::default(),
             hint: None,
             pyr: Pyramid::default(),
             wave_cache: ((0, 0, 0, 0), Vec::new()),
@@ -309,10 +312,13 @@ fn paint_time_grid(
             [pos2(x, ruler.bottom() - tick), pos2(x, ruler.bottom())],
             Stroke::new(1.0, if on_bar { theme().text_secondary } else { theme().text_dim }),
         );
-        p.line_segment(
-            [pos2(x, wave.top()), pos2(x, wave.bottom())],
-            Stroke::new(1.0, Color32::from_white_alpha(alpha)),
-        );
+        // Los compases se marcan con una barra de otro color (ámbar) y más gruesa.
+        let grid_stroke = if on_bar {
+            Stroke::new(1.5, Color32::from_rgba_unmultiplied(214, 160, 70, 120))
+        } else {
+            Stroke::new(1.0, Color32::from_white_alpha(alpha))
+        };
+        p.line_segment([pos2(x, wave.top()), pos2(x, wave.bottom())], grid_stroke);
         if is_mult(t, label) {
             let bar_n = (t / bar + 1e-6).floor() as i64 + 1;
             let txt = if label < bar - 1e-9 {
@@ -644,6 +650,19 @@ impl SampleEditor {
             );
         }
         ui.add_space(3.0);
+
+        // ── Cortes y piezas (solo clips del lanzador): puntero · selección · cuchillo ──
+        if is_launcher {
+            let piece_name = format!("Pista {} · Escena {}", t + 1, s + 1);
+            egui::CollapsingHeader::new("Cortes y piezas")
+                .default_open(true)
+                .show(ui, |ui| {
+                    if let Some(m) = self.pieces.show(ui, shared, t, s, &sd, tempo, &piece_name) {
+                        self.msg = m;
+                    }
+                });
+            ui.add_space(4.0);
+        }
 
         // ── Barra de iconos ──
         ui.horizontal(|ui| {

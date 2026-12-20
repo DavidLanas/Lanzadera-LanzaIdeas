@@ -1,0 +1,79 @@
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index 768b3bc..cdb0454 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -1713,6 +1713,21 @@ impl Renderer {
+         };
+         let gate_now = self.engine.global_ticks() + gate_lookahead;
+         let rec_live = rec_gate(audio.recording, audio.playing, rec_q, gate_now);
++        // Pre-roll de captura: una proporción del quantize (1/16 del compás con quantize de 1
++        // compás = una semicorchea), con un mínimo de 30 ms y un máximo de medio quantize. Las
++        // notas tocadas en esa ventana, justo ANTES de la frontera, se graban en el tick 0 de la
++        // toma. La puerta, el estado `Recording` y la parada del clip anterior siguen abriendo
++        // en la frontera real; solo se adelanta la captura de notas.
++        let mut pre_origin: Option<u64> = None;
++        if audio.recording && audio.playing && !rec_live && rec_q > 0 {
++            let spt = self.engine.samples_per_tick().max(1.0);
++            let ms_ticks = ((0.030 * self.sample_rate as f64) / spt).ceil() as u64;
++            let pre_ticks = (rec_q as u64 / 16).max(ms_ticks).min(rec_q as u64 / 2);
++            let pre_now = self.engine.global_ticks() + pre_ticks;
++            if rec_gate_peek(rec_q, pre_now) {
++                pre_origin = Some((pre_now / rec_q as u64) * rec_q as u64);
++            }
++        }
+         // La identidad del clip que se graba se fija al empezar: el cursor de grabación
+         // (rec_track / rec_scene) sigue a la selección y cambia, por ejemplo, al lanzar otro
+         // clip de la pista.
+@@ -1792,8 +1807,14 @@ impl Renderer {
+         self.rec_on = rec_live;
+         if !audio.recording {
+             self.rec_clip = None;
++            // Notas del pre-roll de una toma cancelada antes de abrir: se descartan.
++            if !rec_live {
++                for slot in self.rec_pending.iter_mut() {
++                    *slot = None;
++                }
++            }
+         }
+-        let rec_live_midi = rec_live;
++        let rec_live_midi = rec_live || pre_origin.is_some();
+ 
+         // Fijar origen de ticks al armar la grabación. La parada del clip anterior
+         // solo ocurre cuando la puerta de captura se abre realmente.
+@@ -1816,6 +1837,13 @@ impl Renderer {
+             };
+         }
+ 
++        // Durante el pre-roll el origen es la frontera que viene, no la anterior.
++        if let Some(o) = pre_origin {
++            if !rec_live {
++                self.rec_origin_ticks = o;
++            }
++        }
++
+         // Borrados pedidos por la UI: matar el clip activo de esa pista de
+         // inmediato, sin esperar la frontera de quantize. Array fijo, sin
+         // alloc en RT; try_lock para no bloquear el callback.
+@@ -4102,6 +4130,22 @@ fn rec_gate(recording: bool, playing: bool, q_ticks: u32, now_tick: u64) -> bool
+     REC_ARMED.load(Relaxed)
+ }
+ 
++/// Igual que `rec_gate` pero sin mutar: ¿abriría la puerta si el reloj estuviera en `now_tick`?
++/// Se llama DESPUÉS de `rec_gate` en el mismo bloque (que ya fijó la base). Sirve para la
++/// ventana de pre-roll de captura: las notas tocadas justo antes de la frontera se graban.
++#[inline]
++fn rec_gate_peek(q_ticks: u32, now_tick: u64) -> bool {
++    use std::sync::atomic::Ordering::Relaxed;
++    if REC_ARMED.load(Relaxed) {
++        return true;
++    }
++    if !REC_REQ_PREV.load(Relaxed) {
++        return false;
++    }
++    let q = q_ticks as u64;
++    q > 0 && now_tick / q > REC_Q_BASE.load(Relaxed) / q
++}
++
+ #[cfg(test)]
+ mod rec_duration_tests {
+     use super::recorded_duration;

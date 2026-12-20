@@ -1,0 +1,50 @@
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index 06b9c9a..768b3bc 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -1698,12 +1698,21 @@ impl Renderer {
+             let period = gcd(audio.rec_loop_ticks.max(1) as u64, groove_loop as u64);
+             rec_q = (q / gcd(q, period) * period) as u32;
+         }
+-        let rec_live = rec_gate(
+-            audio.recording,
+-            audio.playing,
+-            rec_q,
+-            self.engine.global_ticks(),
+-        );
++        // Anticipación de la puerta de captura. `rec_gate` se evalúa una vez por bloque con el
++        // tick del INICIO del bloque, así que la puerta abría hasta un bloque después de la
++        // frontera y descartaba las notas tocadas justo en el 1.1 (o un poco antes, por la
++        // latencia MIDI y la anticipación natural al tocar). Se adelanta el reloj de la puerta
++        // lo que dura el bloque más un margen de 30 ms; el origen de la toma se calcula con ese
++        // mismo reloj, de modo que las notas anticipadas caen en el tick 0.
++        let gate_lookahead: u64 = if rec_q > 0 {
++            let spt = self.engine.samples_per_tick().max(1.0);
++            let frames_ahead = frames as f64 + 0.030 * self.sample_rate as f64;
++            ((frames_ahead / spt).ceil() as u64).min(rec_q as u64 / 2)
++        } else {
++            0
++        };
++        let gate_now = self.engine.global_ticks() + gate_lookahead;
++        let rec_live = rec_gate(audio.recording, audio.playing, rec_q, gate_now);
+         // La identidad del clip que se graba se fija al empezar: el cursor de grabación
+         // (rec_track / rec_scene) sigue a la selección y cambia, por ejemplo, al lanzar otro
+         // clip de la pista.
+@@ -1789,7 +1798,7 @@ impl Renderer {
+         // Fijar origen de ticks al armar la grabación. La parada del clip anterior
+         // solo ocurre cuando la puerta de captura se abre realmente.
+         if armed_now {
+-            let now = self.engine.global_ticks();
++            let now = gate_now;
+             self.rec_origin_ticks = if rec_q > 0 {
+                 (now / rec_q as u64) * rec_q as u64
+             } else {
+@@ -1799,7 +1808,7 @@ impl Renderer {
+         let mut force_stop_track: Option<usize> = None;
+         if rec_live && !old_rec_on {
+             force_stop_track = Some(audio.rec_track as usize);
+-            let now = self.engine.global_ticks();
++            let now = gate_now;
+             self.rec_origin_ticks = if rec_q > 0 {
+                 (now / rec_q as u64) * rec_q as u64
+             } else {

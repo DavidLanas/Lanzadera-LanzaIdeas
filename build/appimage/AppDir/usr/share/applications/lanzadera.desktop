@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Lanzadera
+Comment=Mini-DAW de improvisación en vivo
+Exec=lanzadera
+Icon=lanzadera
+Categories=AudioVideo;Audio;Midi;Sequencer;
+Terminal=false

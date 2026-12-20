@@ -1,0 +1,88 @@
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index 3bd6370..b5e5384 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -1662,6 +1662,13 @@ impl Renderer {
+             0
+         };
+         self.engine.set_groove_loop_ticks(groove_loop);
++        // Escena con grabación armada/en curso (sin el cierre forzado de abajo): el motor la usa
++        // para que lanzar una escena vacía espere la frontera de quantize.
++        self.engine.set_rec_scene_hint(if audio_base.recording {
++            Some(audio_base.rec_scene)
++        } else {
++            None
++        });
+ 
+         // Una grabación NUEVA pedida sin haber parado la anterior (pulsar otra ranura vacía de
+         // una pista armada mientras se graba): este bloque se ve «parado», lo que cierra la toma
+diff --git a/engine/src/clip_engine.rs b/engine/src/clip_engine.rs
+index cf5c1ba..65974fb 100644
+--- a/engine/src/clip_engine.rs
++++ b/engine/src/clip_engine.rs
+@@ -102,6 +102,10 @@ pub struct ClipEngine {
+     /// Cuantización LCM: esperar ciclo completo `lcm(qt, clip_loop, groove_loop)`.
+     /// Default `false` preserva comportamiento histórico `lcm(qt, gcd(loops))`.
+     pub quantize_align_full_cycle: bool,
++    /// Escena destino de una grabación armada (RecQueued) o en curso, tal como la ve el hilo de
++    /// audio ANTES de aplicar el cierre forzado entre tomas. Permite que `LaunchScene` sobre una
++    /// fila sin clips respete el quantize en vez de reiniciar el reloj al instante.
++    rec_scene_hint: Option<u8>,
+ }
+ 
+ impl ClipEngine {
+@@ -120,9 +124,16 @@ impl ClipEngine {
+             restart_q: None,
+             force_restart: false,
+             quantize_align_full_cycle: false,
++            rec_scene_hint: None,
+         }
+     }
+ 
++    /// Indica la escena donde hay una grabación armada/en curso (`None` si no hay).
++    /// Llamar cada bloque desde el audio, junto a `set_groove_loop_ticks`.
++    pub fn set_rec_scene_hint(&mut self, scene: Option<u8>) {
++        self.rec_scene_hint = scene;
++    }
++
+     /// Actualiza el ciclo de Groove Machine (llamar cada bloque desde el audio).
+     pub fn set_groove_loop_ticks(&mut self, ticks: u32) {
+         self.groove_loop_ticks = ticks;
+@@ -326,6 +337,7 @@ impl ClipEngine {
+                     // Frontera común: MCM de los quantize de los clips de la fila,
+                     // así todos disparan en el MISMO downbeat.
+                     let mut common_q: u64 = 0;
++                    let mut row_has_clip = false;
+                     for t in 0..audio.track_count as usize {
+                         if audio.tracks[t].source_mode == 1 {
+                             continue;
+@@ -334,6 +346,7 @@ impl ClipEngine {
+                         if !meta.exists {
+                             continue;
+                         }
++                        row_has_clip = true;
+                         let qt = meta.quantize.ticks();
+                         if qt == 0 {
+                             continue;
+@@ -345,6 +358,21 @@ impl ClipEngine {
+                             common_q / g * qt
+                         };
+                     }
++                    // Fila sin clips con una grabación armada en esta escena (pista armada +
++                    // escena vacía): el reinicio a 1.1 debe esperar la frontera de quantize como
++                    // en Bitwig. Con `common_q == 0` el reloj volvía a 0 al instante y la puerta
++                    // de captura (que trata un reloj que retrocede como frontera) abría de
++                    // inmediato, sin tiempo para volver las manos al teclado.
++                    if common_q == 0
++                        && !row_has_clip
++                        && audio.playing
++                        && self.rec_scene_hint == Some(scene)
++                    {
++                        common_q = self.effective_quantize_ticks(
++                            audio.quantize,
++                            audio.rec_loop_ticks as u64,
++                        );
++                    }
+                     // Con el transporte en marcha, lanzar una escena reinicia TODO
+                     // desde 1.1: en la frontera el reloj global vuelve a 0 y Groove
+                     // Machine (que sigue ese reloj) arranca su ciclo de nuevo.
