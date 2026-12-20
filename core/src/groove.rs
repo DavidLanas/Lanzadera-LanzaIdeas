@@ -354,6 +354,10 @@ pub struct PatternSequenceClip {
     /// Export/revert metadata.
     #[serde(default)]
     pub source_origin: Option<String>,
+    /// Densidad de reproducción del clip (0..=100). 100 = todos los pasos.
+    /// Afecta solo a este clip (no modifica el patrón compartido).
+    #[serde(default = "PatternSequenceClip::default_density")]
+    pub density: u8,
 }
 impl Default for PatternSequenceClip {
     fn default() -> Self {
@@ -369,10 +373,80 @@ impl Default for PatternSequenceClip {
             automation: vec![],
             origin: PatternOrigin::Drawn,
             source_origin: None,
+            density: 100,
         }
     }
 }
+fn groove_density_hash(seed: u64, pad: usize, step: usize, block_index: usize) -> u8 {
+    let mut x = seed
+        ^ ((pad as u64).wrapping_mul(0x9E37_79B1_85EB_6C2D))
+        ^ ((step as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        ^ ((block_index as u64).wrapping_mul(0x94D0_49BB_1331_11EB));
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^= x >> 33;
+    (x % 100) as u8
+}
+
+/// Decide si una celda activa sobrevive al control de densidad del clip.
+/// 100 = todo; <=10 solo kick/snare; <=5 solo kick; 0 solo kick principal en primer compás.
+pub fn groove_density_keep(
+    density: u8,
+    pad: usize,
+    step: usize,
+    start_tick: u64,
+    block_start: u64,
+    clip_seed: u64,
+    block_index: usize,
+) -> bool {
+    let d = density.min(100);
+    if d >= 100 {
+        return true;
+    }
+    let is_kick = pad == 0 || pad == 4; // Kick, Kick sec.
+    let is_snare = pad == 1 || pad == 5; // Snare, Snare sec.
+    let in_first_bar = start_tick < block_start.saturating_add(crate::TICKS_PER_BAR);
+
+    if d == 0 {
+        return pad == 0 && in_first_bar;
+    }
+    if d <= 5 {
+        if !is_kick {
+            return false;
+        }
+        // 1..5: solo kicks, adelgazando hacia 0 (5 conserva todos los kicks).
+        let threshold = ((d as u32) * 100 / 5).clamp(1, 100) as u8;
+        return groove_density_hash(clip_seed, pad, step, block_index) < threshold
+            || (pad == 0 && in_first_bar); // ancla: kick del primer compás
+    }
+    if d <= 10 {
+        if !(is_kick || is_snare) {
+            return false;
+        }
+        // 6..10: solo kick+snare, adelgazando hacia 6.
+        let threshold = (((d - 5) as u32) * 100 / 5).clamp(1, 100) as u8;
+        return groove_density_hash(clip_seed, pad, step, block_index) < threshold;
+    }
+
+    // 11..99: todos los pads, pero se adelgazan progresivamente.
+    // Kick/snare se conservan más; el resto desaparece antes.
+    let h = groove_density_hash(clip_seed, pad, step, block_index);
+    if is_kick || is_snare {
+        // 11..99 -> 30..99
+        let threshold = (30 + ((d as u32 - 11) * 69 / 88)).clamp(30, 99) as u8;
+        h < threshold
+    } else {
+        // 11..99 -> 0..97 (los no-kick/snare empiezan a caer desde 11)
+        let threshold = (((d as u32 - 11) * 97 / 88)).clamp(0, 97) as u8;
+        h < threshold
+    }
+}
+
 impl PatternSequenceClip {
+    fn default_density() -> u8 { 100 }
+
     pub fn length_ticks_total(&self) -> u64 {
         self.length_ticks.max(1)
     }
@@ -421,6 +495,17 @@ impl PatternSequenceClip {
                         }
                         let start = start_i as u64;
                         if start >= block_end || start >= clip_len {
+                            continue;
+                        }
+                        if !groove_density_keep(
+                            self.density,
+                            pad,
+                            step,
+                            start,
+                            block.start_tick,
+                            self.id,
+                            block_index,
+                        ) {
                             continue;
                         }
                         let note = (note_base as i32 + pad as i32).clamp(0, 127) as u8;

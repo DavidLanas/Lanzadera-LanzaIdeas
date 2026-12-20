@@ -693,52 +693,96 @@ impl PianoRoll {
         let total_steps = (clip_len / step_ticks).max(1) as usize;
         let bar_ticks = (TICKS_PER_BAR as u32).max(step_ticks);
 
-        // ── Toolbar ───────────────────────────────────────────────────
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(format!("{} · Groove · mini-arrange", seq.name)).strong().color(theme().accent_gold));
-            ui.separator();
-            let mut bars = ((seq.length_ticks_total() as f32 / TICKS_PER_BAR as f32).ceil().max(1.0)) as i32;
-            ui.label("Compases");
-            if ui.add(egui::DragValue::new(&mut bars).range(1..=64)).changed() {
-                let new_ticks = (bars.clamp(1,64) as u64) * TICKS_PER_BAR;
-                shared.edit(|st| {
-                    if let Some(c) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()) {
-                        c.loop_bars = bars.clamp(1,255) as u8;
-                        if let Some(g) = c.groove_sequence.as_mut() { g.length_ticks = new_ticks; }
-                    }
-                });
-            }
-            ui.label(egui::RichText::new(format!("· {} variaciones", seq.blocks.len())).small().color(theme().text_dim));
-            ui.separator();
-            ui.label(egui::RichText::new("Clic vacío = añadir paso · clic nota = quitar · patrón compartido (editar afecta a todos los clips)").small().color(theme().text_dim));
-            ui.separator();
-            // Banco de patrones: color + nombre + uso.
-            let mut used: Vec<u64> = notes.iter().map(|n| n.pattern_id).collect();
-            used.extend(seq.blocks.iter().map(|b| b.pattern_id));
-            used.sort_unstable(); used.dedup();
-            for id in &used {
-                if let Some(p) = bank.pattern(*id) {
-                    let c = Color32::from_rgb(p.color[0], p.color[1], p.color[2]);
-                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                    ui.painter().rect_filled(r, 2.0, c);
-                    ui.label(egui::RichText::new(&p.name).small());
+        // ── Toolbar (diseño alineado al Piano Roll) ──────────────────
+        use crate::icons::Icon;
+        self.hint = None;
+        let mut density = seq.density.min(100);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(3.0, 4.0);
+            // Fila 1: identidad + acciones de clip/patrón
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("{} · Groove · P{} · S{}", seq.name, t + 1, s + 1))
+                        .strong()
+                        .color(theme().accent_gold),
+                );
+                roll_ui::vsep(ui);
+                let mut bars = ((seq.length_ticks_total() as f32 / TICKS_PER_BAR as f32).ceil().max(1.0)) as i32;
+                ui.label(egui::RichText::new("Compases").size(10.0).color(theme().text_dim));
+                let r = ui.add(egui::DragValue::new(&mut bars).range(1..=64));
+                if r.hovered() || r.dragged() {
+                    self.hint = Some(("Compases: duración total del clip de groove.".into(), Some(format!("{}", bars))));
                 }
-            }
-            ui.separator();
-            if ui.small_button("Hacer único (clip)").on_hover_text("Clona los patrones usados y re-enlaza solo este clip").clicked() {
-                make_unique_clip(shared, t, s);
-            }
-            if ui.small_button("Hacer único (bloques)").on_hover_text("Clona el patrón de cada bloque y re-enlaza").clicked() {
-                make_unique_blocks(shared, t, s);
-            }
-            ui.separator();
-            if ui.small_button("Cuantizar compás").on_hover_text("Ajusta inicio/largo de bloques al compás (mantiene la fluidez musical)").clicked() {
-                quantize_groove_blocks_to_bar(shared, t, s);
-            }
-            if ui.small_button("Cuantizar pasos").on_hover_text("Re-escribe el patrón usado alineando sus pasos a la rejilla").clicked() {
-                quantize_groove_patterns_steps(shared, t, s);
-            }
+                if r.changed() {
+                    let new_ticks = (bars.clamp(1, 64) as u64) * TICKS_PER_BAR;
+                    shared.edit(|st| {
+                        if let Some(c) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()) {
+                            c.loop_bars = bars.clamp(1, 255) as u8;
+                            if let Some(g) = c.groove_sequence.as_mut() { g.length_ticks = new_ticks; }
+                        }
+                    });
+                }
+                roll_ui::vsep(ui);
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Quantize, false, true, "Cuantizar compás", None,
+                    "ajusta inicio y largo de los bloques al compás (mantiene la fluidez musical)", None) {
+                    quantize_groove_blocks_to_bar(shared, t, s);
+                }
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Quantize, false, true, "Cuantizar pasos", None,
+                    "re-escribe el patrón usado alineando sus pasos a la rejilla", None) {
+                    quantize_groove_patterns_steps(shared, t, s);
+                }
+                roll_ui::vsep(ui);
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Duplicate, false, true, "Hacer único (clip)", None,
+                    "clona los patrones usados y re-enlaza solo este clip (no afecta otros clips)", None) {
+                    make_unique_clip(shared, t, s);
+                }
+                if roll_ui::tool_button(ui, &mut self.hint, Icon::Duplicate, false, true, "Hacer único (bloques)", None,
+                    "clona el patrón de cada bloque y re-enlaza", None) {
+                    make_unique_blocks(shared, t, s);
+                }
+                roll_ui::vsep(ui);
+                ui.label(egui::RichText::new(format!("{} variaciones", seq.blocks.len())).size(10.0).color(theme().text_dim));
+            });
+
+            // Fila 2: densidad del clip + vista/leyenda
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Densidad").size(10.0).color(theme().text_dim));
+                ui.spacing_mut().slider_width = 120.0;
+                let r = ui.add(egui::Slider::new(&mut density, 0u8..=100u8).suffix("%").show_value(true));
+                if r.hovered() || r.dragged() {
+                    self.hint = Some((
+                        "Densidad del clip: 100% = todo. Al bajar quedan kick+snare (≈10%), solo kick (≈5%), y en 0% solo el kick del primer compás. Solo afecta a este clip.".into(),
+                        Some(format!("{}%", density)),
+                    ));
+                }
+                if r.changed() {
+                    shared.edit(|st| {
+                        if let Some(c) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)).and_then(|c| c.as_mut()) {
+                            if let Some(g) = c.groove_sequence.as_mut() { g.density = density; }
+                        }
+                    });
+                }
+                roll_ui::vsep(ui);
+                ui.label(egui::RichText::new("Patrones").size(10.0).color(theme().text_dim));
+                let mut used: Vec<u64> = notes.iter().map(|n| n.pattern_id).collect();
+                used.extend(seq.blocks.iter().map(|b| b.pattern_id));
+                used.sort_unstable();
+                used.dedup();
+                for id in &used {
+                    if let Some(p) = bank.pattern(*id) {
+                        let c = Color32::from_rgb(p.color[0], p.color[1], p.color[2]);
+                        let (rr, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                        ui.painter().rect_filled(rr, 2.0, c);
+                        ui.label(egui::RichText::new(&p.name).small());
+                    }
+                }
+                roll_ui::vsep(ui);
+                ui.label(egui::RichText::new("Clic: ciclo paso · rueda central: ciclo único · arrastrar ↑↓: velocidad · clic der.: ghost").size(10.0).color(theme().text_dim));
+            });
         });
+        if self.show_info_strip {
+            roll_ui::hint_strip(ui, &self.hint_last);
+        }
         ui.separator();
 
         let w = total_steps as f32 * STEP_W;
@@ -912,6 +956,7 @@ impl PianoRoll {
                 }
             });
         });
+        self.hint_last = self.hint.clone();
     }
 
     /// M4 piano roll acoplado para `ClipSourceKind::Midi` de arranger. No relanza clip.

@@ -12,7 +12,7 @@ pub fn compile_groove_schedule(
 ) -> Schedule {
     let mut hits = Vec::new();
     let clip_len = seq.length_ticks.max(1);
-    for block in &seq.blocks {
+    for (block_index, block) in seq.blocks.iter().enumerate() {
         if block.muted {
             continue;
         }
@@ -48,6 +48,17 @@ pub fn compile_groove_schedule(
                     }
                     let tick = tick as u64;
                     if tick >= block_end || tick >= clip_len {
+                        continue;
+                    }
+                    if !lanzadera_core::groove::groove_density_keep(
+                        seq.density,
+                        pad,
+                        step,
+                        tick,
+                        block.start_tick,
+                        seq.id,
+                        block_index,
+                    ) {
                         continue;
                     }
                     let vel = if cell.ghost {

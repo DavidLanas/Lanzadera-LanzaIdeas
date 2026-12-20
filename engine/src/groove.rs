@@ -122,8 +122,27 @@ impl GrooveModel {
     fn publish(&self, s: &Session) {
         self.record_caja_change(s);
         let (loop_ticks, hits) = s.hits();
+        let density = s.snap().density.clamp(0, 100) as u8;
         let mut sch = Schedule::default();
-        sch.fill(loop_ticks, &hits);
+        if density >= 100 {
+            sch.fill(loop_ticks, &hits);
+        } else {
+            let filtered: Vec<_> = hits
+                .into_iter()
+                .filter(|h| {
+                    lanzadera_core::groove::groove_density_keep(
+                        density,
+                        h.piece as usize,
+                        h.step as usize,
+                        h.tick as u64,
+                        0, // patrón global: inicio en 0
+                        0, // seed estable
+                        0, // bloque único
+                    )
+                })
+                .collect();
+            sch.fill(loop_ticks, &filtered);
+        }
         self.sched.set_schedule(sch);
         self.rev.fetch_add(1, Ordering::Relaxed);
     }
@@ -283,6 +302,7 @@ impl GrooveModel {
             automation: rec.automation,
             origin: PatternOrigin::Recorded,
             source_origin: Some("Caja".into()),
+            density: 100,
         };
         Some(GrooveRecording {
             clip,
