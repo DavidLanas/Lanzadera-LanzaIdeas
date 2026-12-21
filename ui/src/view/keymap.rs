@@ -210,6 +210,9 @@ pub enum Action {
     RollSelectAll, RollCopy, RollCut, RollPaste, RollDuplicate, RollDelete,
     // Groove / Pads
     PadCopy, PadCut, PadPaste, PadDuplicate,
+    // Editor de muestras (línea de tiempo de clips / cortes)
+    SampleToolPointer, SampleToolSelect, SampleToolKnife,
+    SampleDelete, SampleSplitRange, SampleFit,
 }
 
 impl Action {
@@ -234,6 +237,8 @@ impl Action {
             Self::RollDraw => "roll_draw", Self::RollSelect => "roll_select", Self::RollCutMode => "roll_cut_mode", Self::RollKnife => "roll_knife",
             Self::RollSelectAll => "roll_select_all", Self::RollCopy => "roll_copy", Self::RollCut => "roll_cut", Self::RollPaste => "roll_paste", Self::RollDuplicate => "roll_duplicate", Self::RollDelete => "roll_delete",
             Self::PadCopy => "pad_copy", Self::PadCut => "pad_cut", Self::PadPaste => "pad_paste", Self::PadDuplicate => "pad_duplicate",
+            Self::SampleToolPointer => "sample_tool_pointer", Self::SampleToolSelect => "sample_tool_select", Self::SampleToolKnife => "sample_tool_knife",
+            Self::SampleDelete => "sample_delete", Self::SampleSplitRange => "sample_split_range", Self::SampleFit => "sample_fit",
         }
     }
     pub const fn label(self) -> &'static str {
@@ -289,6 +294,12 @@ impl Action {
             Self::PadCut => "Cortar pad (Groove)",
             Self::PadPaste => "Pegar muestra en pad (Groove)",
             Self::PadDuplicate => "Duplicar pad (Groove)",
+            Self::SampleToolPointer => "Herramienta Puntero (muestra)",
+            Self::SampleToolSelect => "Herramienta Selección (muestra)",
+            Self::SampleToolKnife => "Herramienta Cuchillo (muestra)",
+            Self::SampleDelete => "Borrar clip / pieza (muestra)",
+            Self::SampleSplitRange => "Dividir en la selección (muestra)",
+            Self::SampleFit => "Ajustar vista (muestra)",
         }
     }
 }
@@ -451,6 +462,8 @@ pub fn action_from_id(id: &str) -> Option<Action> {
         Action::RollDraw, Action::RollSelect, Action::RollCutMode, Action::RollKnife,
         Action::RollSelectAll, Action::RollCopy, Action::RollCut, Action::RollPaste, Action::RollDuplicate, Action::RollDelete,
         Action::PadCopy, Action::PadCut, Action::PadPaste, Action::PadDuplicate,
+        Action::SampleToolPointer, Action::SampleToolSelect, Action::SampleToolKnife,
+        Action::SampleDelete, Action::SampleSplitRange, Action::SampleFit,
     ];
     all.into_iter().find(|a| a.id() == id)
 }
@@ -580,7 +593,16 @@ pub fn default_bindings() -> &'static [Binding] {
         Binding::new(ShortcutCtx::GrooveEditor, COMMAND, Key::X, Action::PadCut, "Ctrl/Cmd+X"),
         Binding::new(ShortcutCtx::GrooveEditor, COMMAND, Key::V, Action::PadPaste, "Ctrl/Cmd+V"),
         Binding::new(ShortcutCtx::GrooveEditor, COMMAND, Key::D, Action::PadDuplicate, "Ctrl/Cmd+D"),
-        // SampleEditor: sin atajos por ahora (contexto reservado).
+        // ---- Sample Editor (activo con el puntero sobre la línea de tiempo de clips/cortes) ----
+        Binding::new(ShortcutCtx::SampleEditor, CMD_SHIFT, Key::Z, Action::Redo, "Ctrl/Cmd+Shift+Z"),
+        Binding::new(ShortcutCtx::SampleEditor, COMMAND, Key::Z, Action::Undo, "Ctrl/Cmd+Z"),
+        Binding::new(ShortcutCtx::SampleEditor, COMMAND, Key::Y, Action::Redo, "Ctrl/Cmd+Y"),
+        Binding::new(ShortcutCtx::SampleEditor, NONE, Key::V, Action::SampleToolPointer, "V"),
+        Binding::new(ShortcutCtx::SampleEditor, NONE, Key::S, Action::SampleToolSelect, "S"),
+        Binding::new(ShortcutCtx::SampleEditor, NONE, Key::K, Action::SampleToolKnife, "K"),
+        Binding::new(ShortcutCtx::SampleEditor, COMMAND, Key::E, Action::SampleSplitRange, "Ctrl/Cmd+E"),
+        Binding::new(ShortcutCtx::SampleEditor, NONE, Key::Delete, Action::SampleDelete, "Delete"),
+        Binding::new(ShortcutCtx::SampleEditor, NONE, Key::F, Action::SampleFit, "F"),
     ];
     B
 }
@@ -644,7 +666,15 @@ fn active_contexts(view: &SessionView, ctx: &egui::Context, shared: &SessionShar
             }
         }
     }
-    if view.sample_editor.open { v.push(ShortcutCtx::SampleEditor); }
+    // Los atajos del editor de muestras solo valen con el puntero sobre su ventana o su línea de
+    // tiempo (si no, V/S/K/Supr se tragarían los atajos del launcher y del arranger).
+    let frame = ctx.frame_nr();
+    if view.sample_editor.hovered
+        || view.sample_timeline.is_hot(frame)
+        || view.sample_editor.pieces_hot(frame)
+    {
+        v.push(ShortcutCtx::SampleEditor);
+    }
     if view.windows.groove_machine_visible && view.groove_window_hovered {
         if !v.contains(&ShortcutCtx::GrooveEditor) {
             v.push(ShortcutCtx::GrooveEditor);
@@ -774,6 +804,16 @@ impl SessionView {
         debug::record(ctx, &activos_s, &focused, editing, wants, &dock, &resultado);
     }
 
+    /// Envía una orden de teclado a la línea de tiempo del editor de muestras que tenga el
+    /// puntero encima (la del arranger o la de cortes del editor de clips).
+    fn sample_cmd(&mut self, frame: u64, c: crate::sample_timeline::TlCommand) {
+        if self.sample_timeline.is_hot(frame) {
+            self.sample_timeline.command(c);
+        } else {
+            self.sample_editor.pieces_command(c);
+        }
+    }
+
     fn exec_action(&mut self, _ctx: &egui::Context, shared: &Arc<SessionShared>, action: Action) {
         match action {
             Action::Undo => self.undo(shared),
@@ -839,6 +879,13 @@ impl SessionView {
             | Action::ArrangeVersionNew | Action::ArrangeVersionDuplicate => {
                 arranger::run_shortcut(shared, self, _ctx, action);
             }
+
+            Action::SampleToolPointer => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::Tool(crate::sample_timeline::TlTool::Pointer)),
+            Action::SampleToolSelect => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::Tool(crate::sample_timeline::TlTool::Select)),
+            Action::SampleToolKnife => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::Tool(crate::sample_timeline::TlTool::Knife)),
+            Action::SampleDelete => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::DeleteSelected),
+            Action::SampleSplitRange => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::SplitRange),
+            Action::SampleFit => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::Fit),
 
             Action::PadCopy => self.groove_pad_copy(shared),
             Action::PadCut => self.groove_pad_cut(shared),

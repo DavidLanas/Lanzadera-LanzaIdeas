@@ -419,6 +419,11 @@ impl eframe::App for LanzaderaApp {
                 if let Some(a) = self._audio.as_mut() {
                     a.capture_plugin_states(&self.shared);
                 }
+                // Reinicio por cambio de plugins/pistas: el motor nuevo retoma la reproducción
+                // donde iba en vez de arrancar parado.
+                self.shared
+                    .restore_playback
+                    .store(self._audio.is_some(), std::sync::atomic::Ordering::Relaxed);
             }
             self._audio = None; // desactiva los plugins viejos ordenadamente
             match audio_io::start(self.shared.clone()) {

@@ -302,7 +302,66 @@ impl SessionView {
         let groove_json = st.groove_json.clone();
         let groove_pad_tone = st.groove_pad_tone;
         let groove_pad_punch = st.groove_pad_punch;
+        // Rutas de audio de los clips antes y después: el historial guarda el estado, no los
+        // datos; si una edición cambió el archivo (recortar, ganancia, cortes…), al deshacer o
+        // rehacer hay que recargar el audio de ese slot o seguiría sonando el archivo editado.
+        let audio_map = |st: &lanzadera_core::SessionState| -> std::collections::HashMap<(usize, usize), String> {
+            let mut m = std::collections::HashMap::new();
+            for (t, tr) in st.tracks.iter().enumerate() {
+                for (s, c) in tr.clips.iter().enumerate() {
+                    if let Some(p) = c.as_ref().and_then(|c| c.audio_path.clone()) {
+                        m.insert((t, s), p);
+                    }
+                }
+            }
+            m
+        };
+        // Firma de plugins por pista (instrumento, Note FX, FX) y de los buses: si cambia (o
+        // cambia el número de pistas) el motor de audio debe recargarlos, porque se cargan por
+        // índice de pista al arrancar. Sin esto, deshacer «eliminar pista» o «quitar plugin»
+        // dejaba la sesión restaurada pero con el audio de antes.
+        let audio_sig = |st: &lanzadera_core::SessionState| -> String {
+            let mut v = format!("{}|", st.tracks.len());
+            for tr in st.tracks.iter() {
+                v.push_str(tr.plugin_path.as_deref().unwrap_or(""));
+                v.push('#');
+                for sl in tr.note_fx_chain.iter() {
+                    v.push_str(&sl.path);
+                    v.push(',');
+                }
+                v.push('#');
+                for sl in tr.fx_chain.iter() {
+                    v.push_str(&sl.path);
+                    v.push(',');
+                }
+                v.push(';');
+            }
+            for sl in st.master_fx_chain.iter().chain(st.groove_fx_chain.iter()) {
+                v.push_str(&sl.path);
+                v.push(',');
+            }
+            v
+        };
+        let before_audio = audio_map(&shared.state.lock().unwrap_or_else(|e| e.into_inner()));
+        let before_sig = audio_sig(&shared.state.lock().unwrap_or_else(|e| e.into_inner()));
+        let after_audio = audio_map(&st);
+        let restart_audio = audio_sig(&st) != before_sig;
         shared.edit(|cur| *cur = st);
+        if restart_audio {
+            shared
+                .audio_restart
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        for (&(t, s), path) in after_audio.iter() {
+            if before_audio.get(&(t, s)) != Some(path) {
+                shared.request_load(t, s, path.clone());
+            }
+        }
+        for &(t, s) in before_audio.keys() {
+            if !after_audio.contains_key(&(t, s)) {
+                shared.samples.clear(t, s);
+            }
+        }
         if !groove_json.trim().is_empty() {
             let _ = shared.groove.load_json(&groove_json);
         }
@@ -315,6 +374,11 @@ impl SessionView {
     }
 
     pub fn undo(&mut self, shared: &SessionShared) {
+        // Cortes/piezas del editor de muestras aún sin aplicar: se deshacen primero.
+        if self.sample_editor.pieces_undo() {
+            self.msg = "Deshacer: cortes del editor de muestras".into();
+            return;
+        }
         let Some(prev) = self.undo_stack.pop() else {
             self.msg = "Nada que deshacer".into();
             return;
@@ -327,6 +391,10 @@ impl SessionView {
     }
 
     pub fn redo(&mut self, shared: &SessionShared) {
+        if self.sample_editor.pieces_redo() {
+            self.msg = "Rehacer: cortes del editor de muestras".into();
+            return;
+        }
         let Some(next) = self.redo_stack.pop() else {
             self.msg = "Nada que rehacer".into();
             return;

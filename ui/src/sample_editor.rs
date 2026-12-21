@@ -187,6 +187,8 @@ pub struct SampleEditor {
     grab: Option<Grab>,
     /// Cortes y piezas del clip del lanzador (cuchillo, bordes, mover).
     pieces: crate::sample_pieces::PieceEditor,
+    /// El puntero está sobre la ventana flotante del editor (activa sus atajos).
+    pub hovered: bool,
     /// Ayuda del control bajo el ratón: (texto, valor). Consumir con take_hover_hint().
     hint: Option<(String, Option<String>)>,
     pyr: Pyramid,
@@ -210,6 +212,7 @@ impl Default for SampleEditor {
             overlay_edit: None,
             grab: None,
             pieces: crate::sample_pieces::PieceEditor::default(),
+            hovered: false,
             hint: None,
             pyr: Pyramid::default(),
             wave_cache: ((0, 0, 0, 0), Vec::new()),
@@ -493,6 +496,8 @@ impl SampleEditor {
     }
 
     fn render(&mut self, ui: &mut egui::Ui, shared: &SessionShared) {
+        // Se vuelve a encender en `PieceEditor::show` solo si la sección de cortes está visible.
+        self.pieces.clear_hot();
         let is_launcher = self.target.is_some();
         if !is_launcher && self.path_target.is_none() {
             ui.label("Selecciona un clip de audio para ver su muestra.");
@@ -1593,8 +1598,38 @@ impl SampleEditor {
         }
     }
 
+    /// Deshace un cambio local de cortes/piezas sin aplicar (`false` si no hay).
+    pub fn pieces_undo(&mut self) -> bool {
+        self.pieces.undo()
+    }
+
+    /// Rehace un cambio local de cortes/piezas (`false` si no hay).
+    pub fn pieces_redo(&mut self) -> bool {
+        self.pieces.redo()
+    }
+
+    pub fn pieces_can_undo(&self) -> bool {
+        self.pieces.can_undo()
+    }
+
+    pub fn pieces_can_redo(&self) -> bool {
+        self.pieces.can_redo()
+    }
+
+    /// El puntero está sobre la línea de tiempo de cortes del editor de clips.
+    pub fn pieces_hot(&self, frame: u64) -> bool {
+        self.pieces.hot(frame)
+    }
+
+    /// Orden de teclado para la línea de tiempo de cortes del editor de clips.
+    pub fn pieces_command(&mut self, c: crate::sample_timeline::TlCommand) {
+        self.pieces.command(c);
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, shared: &SessionShared) {
         if !self.open {
+            self.hovered = false;
+            self.pieces.clear_hot();
             return;
         }
         let is_launcher = self.target.is_some();
@@ -1607,7 +1642,7 @@ impl SampleEditor {
         } else {
             "Editor de muestra".to_string()
         };
-        egui::Window::new(title)
+        let win = egui::Window::new(title)
             .open(&mut open)
             .default_size([920.0, 480.0])
             .min_size([540.0, 300.0])
@@ -1615,6 +1650,12 @@ impl SampleEditor {
             .show(ctx, |ui| {
                 self.render(ui, shared);
             });
+        self.hovered = win
+            .and_then(|w| {
+                ctx.pointer_hover_pos()
+                    .map(|p| w.response.rect.contains(p))
+            })
+            .unwrap_or(false);
         self.open = open;
     }
 }

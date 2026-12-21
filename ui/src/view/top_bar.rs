@@ -947,8 +947,8 @@ impl SessionView {
         do_dup: &mut bool,
         do_del: &mut bool,
     ) {
-        let can_undo = !self.undo_stack.is_empty();
-        let can_redo = !self.redo_stack.is_empty();
+        let can_undo = !self.undo_stack.is_empty() || self.sample_editor.pieces_can_undo();
+        let can_redo = !self.redo_stack.is_empty() || self.sample_editor.pieces_can_redo();
         if op_button(ui, OpGlyph::Undo, can_undo, "Deshacer (Ctrl+Z)") {
             *do_undo = true;
         }

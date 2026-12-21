@@ -2072,8 +2072,8 @@ impl SessionView {
                     ui.close_menu();
                 }
                 ui.separator();
-                let can_undo = !self.undo_stack.is_empty();
-                let can_redo = !self.redo_stack.is_empty();
+                let can_undo = !self.undo_stack.is_empty() || self.sample_editor.pieces_can_undo();
+                let can_redo = !self.redo_stack.is_empty() || self.sample_editor.pieces_can_redo();
                 if ui
                     .add_enabled(can_undo, egui::Button::new("Deshacer          Ctrl+Z"))
                     .clicked()
@@ -2616,6 +2616,9 @@ impl SessionView {
         }
         if actions.remove_track {
             let sel = { shared.state.lock().unwrap().selected_track };
+            // Paso de historial propio ANTES de borrar: deshacer devuelve la pista aunque se
+            // pulse enseguida (sin esperar a la agrupación de 0,35 s).
+            self.history_push_now(shared);
             if remove_track_at(shared, sel) {
                 self.msg = format!("Pista {} eliminada", sel + 1);
             } else {
@@ -4492,9 +4495,18 @@ fn add_track_at_end(shared: &SessionShared) -> bool {
 }
 
 /// Elimina la pista `idx` si queda más de una. Devuelve true si se eliminó.
+///
+/// Además de quitarla de la sesión hay que reajustar todo lo que se indexa por pista:
+/// - los almacenes de muestras y notas por slot (si no, la pista que baja un puesto hereda el
+///   audio de la eliminada y suena como «clip fantasma» junto a su propio clip),
+/// - el estado de clips del hilo de audio (rt),
+/// - las referencias a pistas de la sesión (clips del arranger, grupos, salidas, sidechain),
+/// - el motor de audio: se reinicia (los plugins se cargan por índice de pista) conservando la
+///   reproducción en curso.
 fn remove_track_at(shared: &SessionShared, idx: usize) -> bool {
-    shared.edit(|st| {
+    let ok = shared.edit(|st| {
         if st.tracks.len() > 1 && idx < st.tracks.len() {
+            let rid = st.tracks[idx].id;
             st.tracks.remove(idx);
             if st.selected_track >= st.tracks.len() {
                 st.selected_track = st.tracks.len().saturating_sub(1);
@@ -4508,11 +4520,76 @@ fn remove_track_at(shared: &SessionShared, idx: usize) -> bool {
                     Some((t, s))
                 };
             }
+            // Clips del arranger de la pista eliminada y referencias a su id.
+            st.arrangement.clips.retain(|c| c.track_id != rid);
+            for g in st.arrangement.groups.iter_mut() {
+                g.track_ids.retain(|&x| x != rid);
+            }
+            for tr in st.tracks.iter_mut() {
+                if tr.output == Some(rid) {
+                    tr.output = None;
+                }
+            }
+            // Fuente de sidechain (índice de pista): la eliminada se suelta y las siguientes
+            // suben un puesto.
+            let fix = |sc: &mut Option<u8>| {
+                if let Some(i) = *sc {
+                    if i as usize == idx {
+                        *sc = None;
+                    } else if i as usize > idx && i != 255 {
+                        *sc = Some(i - 1);
+                    }
+                }
+            };
+            for tr in st.tracks.iter_mut() {
+                for sl in tr.note_fx_chain.iter_mut().chain(tr.fx_chain.iter_mut()) {
+                    fix(&mut sl.sidechain_source);
+                }
+            }
+            for sl in st
+                .master_fx_chain
+                .iter_mut()
+                .chain(st.groove_fx_chain.iter_mut())
+            {
+                fix(&mut sl.sidechain_source);
+            }
             true
         } else {
             false
         }
-    })
+    });
+    if ok {
+        // Reindexar los almacenes por slot: lo de la pista idx+1 pasa a idx, etc.
+        for t in idx..MAX_TRACKS - 1 {
+            for s in 0..lanzadera_core::MAX_SCENES {
+                match shared.notes.load(t + 1, s) {
+                    Some(a) => shared.notes.store(t, s, a),
+                    None => shared.notes.clear(t, s),
+                }
+                match shared.samples.load(t + 1, s) {
+                    Some(a) => shared.samples.store(t, s, a),
+                    None => shared.samples.clear(t, s),
+                }
+                let st = shared.rt.clip_state(t + 1, s);
+                shared.rt.set_clip_state(t, s, st);
+            }
+        }
+        for s in 0..lanzadera_core::MAX_SCENES {
+            shared.notes.clear(MAX_TRACKS - 1, s);
+            shared.samples.clear(MAX_TRACKS - 1, s);
+            shared
+                .rt
+                .set_clip_state(MAX_TRACKS - 1, s, lanzadera_core::ClipState::Empty);
+        }
+        // Reiniciar el audio (plugins por índice) y que la reproducción continúe sin la pista.
+        shared
+            .restore_removed_track
+            .store(idx, std::sync::atomic::Ordering::Relaxed);
+        shared
+            .audio_restart
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    ok
 }
 
 /// Reparto horizontal de la fila superior del Groove Machine (pads | editor de

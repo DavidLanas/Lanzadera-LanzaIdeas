@@ -170,6 +170,12 @@ pub struct SessionShared {
     pub loader_stop: AtomicBool,
     /// La UI pide reiniciar el stream (cambio de plugins CLAP).
     pub audio_restart: AtomicBool,
+    /// Estado de reproducción que el motor de audio saliente deja al destruirse.
+    pub playback_snap: Mutex<Option<crate::clip_engine::PlaybackSnapshot>>,
+    /// El próximo arranque de audio debe reanudar la reproducción (reinicio por plugins/pistas).
+    pub restore_playback: AtomicBool,
+    /// Pista eliminada justo antes del reinicio (`usize::MAX` = ninguna): reajusta el snapshot.
+    pub restore_removed_track: std::sync::atomic::AtomicUsize,
     /// Motor de patrones de Caja: calendario + step publicado.
     pub caja_sched: Arc<CajaSchedulerShared>,
     /// Almacén de muestras de Groove Machine. Compartido con el loader y la
@@ -422,6 +428,9 @@ impl SessionShared {
             remote_learn: Mutex::new(None),
             loader_stop: AtomicBool::new(false),
             audio_restart: AtomicBool::new(false),
+            playback_snap: Mutex::new(None),
+            restore_playback: AtomicBool::new(false),
+            restore_removed_track: std::sync::atomic::AtomicUsize::new(usize::MAX),
             caja_sched: groove_sched.clone(),
             caja_store: Arc::new(CajaStore::new()),
             groove: groove_model,

@@ -1,0 +1,286 @@
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index e51080b..796dc0e 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -348,8 +348,10 @@ impl AudioHandle {
+         }
+ 
+         // Reflejar cambios de GUI -> parámetros expuestos (ventana params / Device).
++        // Limitado a ~8 Hz: leer todos los parámetros cada frame bloqueaba el hilo principal.
++        let reflect = crate::clap_gui::reflect_due();
+         for (t, inst) in self.instances.iter_mut() {
+-            if crate::clap_gui::state(*t).1 {
++            if reflect && crate::clap_gui::state(*t).1 {
+                 let params = crate::clap_host::read_params(inst);
+                 if !params.is_empty() {
+                     let v: Vec<(String, String, f32)> = params
+@@ -361,7 +363,7 @@ impl AudioHandle {
+             }
+         }
+         for (id, inst) in self.fx_instances.iter_mut() {
+-            if crate::clap_gui::state(*id).1 {
++            if reflect && crate::clap_gui::state(*id).1 {
+                 let params = crate::clap_host::read_params(inst);
+                 if !params.is_empty() {
+                     if let Some((t, kind, slot)) = crate::clap_gui::gui_id_slot(*id) {
+@@ -390,7 +392,7 @@ impl AudioHandle {
+         }
+         #[cfg(feature = "vst3")]
+         for (t, handle) in self.vst3_handles.iter() {
+-            if crate::clap_gui::state(*t).1 {
++            if reflect && crate::clap_gui::state(*t).1 {
+                 if let Ok(pl) = handle.try_lock() {
+                     let params = crate::vst3_slot::describe_params(&pl);
+                     if !params.is_empty() {
+@@ -406,7 +408,7 @@ impl AudioHandle {
+         }
+         #[cfg(feature = "vst3")]
+         for (id, handle) in self.fx_vst3_handles.iter() {
+-            if crate::clap_gui::state(*id).1 {
++            if reflect && crate::clap_gui::state(*id).1 {
+                 if let Ok(pl) = handle.try_lock() {
+                     let params = crate::vst3_slot::describe_params(&pl);
+                     if !params.is_empty() {
+@@ -440,6 +442,12 @@ impl AudioHandle {
+         let Some(t) = crate::clap_gui::take_request() else {
+             return;
+         };
++        // Abrir una GUI recién cerrada: esperar a que el plugin termine de desmontar la
++        // anterior (ventana, hilo, contexto GL). La petición se reencola y se reintenta.
++        if !crate::clap_gui::state(t).1 && crate::clap_gui::reopen_wait(t).is_some() {
++            crate::clap_gui::request_toggle(t);
++            return;
++        }
+         let title = if t == crate::clap_gui::MASTER_BUS {
+             "Lanzadera · Master FX".to_string()
+         } else if t == crate::clap_gui::GROOVE_BUS {
+diff --git a/engine/src/clap_gui.rs b/engine/src/clap_gui.rs
+index 9cdb847..06c7fc1 100644
+--- a/engine/src/clap_gui.rs
++++ b/engine/src/clap_gui.rs
+@@ -72,7 +72,15 @@ pub fn gui_id_track(id: usize) -> usize {
+ }
+ 
+ /// Pista cuya GUI hay que abrir/cerrar. La UI encola; el hilo principal consume.
+-pub static GUI_TOGGLE: Mutex<Option<usize>> = Mutex::new(None);
++/// Cola de peticiones (antes un único hueco: una segunda petición pisaba a la primera). Se
++/// atiende UNA por frame para no encadenar aperturas de GUI en el mismo frame.
++pub static GUI_TOGGLE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
++
++/// Tiempo mínimo entre cerrar la GUI de un hueco y volver a crearla. Muchas GUI (baseview,
++/// JUCE, VSTGUI) desmontan su ventana, hilo y contexto GL de forma asíncrona tras `destroy`/
++/// `removed`; recrearla al instante da una ventana vacía y el hilo principal se queda
++/// esperando. Las peticiones que llegan antes se reencolan, no se pierden.
++const REOPEN_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(400);
+ 
+ /// Ventanas cerradas por el usuario: (pista, fue_destruida). Las escribe el
+ /// handler del host; las consume el hilo principal para llamar a destroy.
+@@ -88,6 +96,8 @@ pub struct GuiState {
+     pub created: [bool; MAX_PLUGIN_SLOTS],
+     /// La GUI de esta pista ya colgo una vez esta sesion: no reintentar.
+     pub broken: [bool; MAX_PLUGIN_SLOTS],
++    /// Cuándo se cerró por última vez la GUI de cada hueco (para el enfriamiento de reapertura).
++    pub last_close: [Option<std::time::Instant>; MAX_PLUGIN_SLOTS],
+ }
+ 
+ pub static GUI_STATE: Mutex<GuiState> = Mutex::new(GuiState {
+@@ -95,6 +105,7 @@ pub static GUI_STATE: Mutex<GuiState> = Mutex::new(GuiState {
+     open: [false; MAX_PLUGIN_SLOTS],
+     created: [false; MAX_PLUGIN_SLOTS],
+     broken: [false; MAX_PLUGIN_SLOTS],
++    last_close: [None; MAX_PLUGIN_SLOTS],
+ });
+ 
+ /// Mensaje para mostrar en la barra de estado de la UI (errores de GUI /
+@@ -120,9 +131,10 @@ static RESIZES: Mutex<Vec<(usize, u32, u32)>> = Mutex::new(Vec::new());
+ 
+ /// El plugin pide otro tamano (puede llegar fuera del hilo principal).
+ pub fn note_resize(track: usize, w: u32, h: u32) {
+-    if let Ok(mut q) = RESIZES.try_lock() {
+-        q.push((track, w, h));
+-    }
++    RESIZES
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .push((track, w, h));
+ }
+ 
+ pub fn take_resizes() -> Vec<(usize, u32, u32)> {
+@@ -155,27 +167,38 @@ pub fn state(track: usize) -> (bool, bool) {
+ 
+ /// Pide abrir/cerrar la GUI de una pista. Lo llama la UI.
+ pub fn request_toggle(track: usize) {
+-    if let Ok(mut g) = GUI_TOGGLE.lock() {
+-        *g = Some(track);
++    let mut g = GUI_TOGGLE.lock().unwrap_or_else(|e| e.into_inner());
++    // Un clic impaciente mientras la petición sigue en cola no debe abrir y cerrar a la vez.
++    if !g.contains(&track) && g.len() < 16 {
++        g.push(track);
+     }
+ }
+ 
+ /// true si hay una peticion de abrir/cerrar sin atender (para pedir repintado).
+ pub fn has_pending_request() -> bool {
+-    GUI_TOGGLE.lock().map(|g| g.is_some()).unwrap_or(false)
++    GUI_TOGGLE.lock().map(|g| !g.is_empty()).unwrap_or(false)
+ }
+ 
+ /// Consume la peticion pendiente, si la hay.
+ pub fn take_request() -> Option<usize> {
+-    GUI_TOGGLE.lock().ok().and_then(|mut g| g.take())
++    let mut g = GUI_TOGGLE.lock().unwrap_or_else(|e| e.into_inner());
++    if g.is_empty() {
++        None
++    } else {
++        Some(g.remove(0))
++    }
+ }
+ 
+-/// El plugin avisa de que su ventana se cerro. Puede llegar fuera del hilo
+-/// principal: try_lock y se descarta si esta ocupado (mejor eso que bloquear).
++/// El plugin avisa de que su ventana se cerro. Antes se usaba `try_lock` y el aviso se
++/// DESCARTABA si el cerrojo estaba ocupado: el hueco quedaba «abierto» sin ventana, el
++/// siguiente clic intentaba cerrar (hide+destroy sobre una GUI ya destruida) y de ahí venían
++/// las ventanas vacías y los bloqueos en la 2.ª o 3.ª apertura. El cerrojo solo se retiene
++/// unos instantes, así que se espera.
+ pub fn note_closed(track: usize, was_destroyed: bool) {
+-    if let Ok(mut q) = GUI_CLOSED.try_lock() {
+-        q.push((track, was_destroyed));
+-    }
++    GUI_CLOSED
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .push((track, was_destroyed));
+ }
+ 
+ /// Drena los avisos de cierre.
+@@ -193,6 +216,11 @@ pub fn take_closed() -> Vec<(usize, bool)> {
+ pub fn ack_closed(instance: &mut crate::clap_host::Instance, track: usize, was_destroyed: bool) {
+     use clack_extensions::gui::PluginGui;
+     let main = instance.plugin_handle();
++    if !is_created(track) && !state(track).1 {
++        // Aviso tardío de una GUI que el host ya destruyó: no se vuelve a llamar al plugin.
++        set_open(track, false);
++        return;
++    }
+     if let Some(gui) = main.get_extension::<PluginGui>() {
+         if was_destroyed {
+             let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+@@ -225,11 +253,40 @@ pub fn set_avail(track: usize, v: bool) {
+ pub fn set_open(track: usize, v: bool) {
+     if let Ok(mut s) = GUI_STATE.lock() {
+         if track < MAX_PLUGIN_SLOTS {
++            if !v && s.open[track] {
++                s.last_close[track] = Some(std::time::Instant::now());
++            }
+             s.open[track] = v;
+         }
+     }
+ }
+ 
++/// Si la GUI de este hueco se cerró hace poco, cuánto falta para poder recrearla.
++pub fn reopen_wait(track: usize) -> Option<std::time::Duration> {
++    let s = GUI_STATE.lock().ok()?;
++    if track >= MAX_PLUGIN_SLOTS {
++        return None;
++    }
++    let since = s.last_close[track]?.elapsed();
++    REOPEN_COOLDOWN.checked_sub(since)
++}
++
++/// Limita a ~8 Hz el reflejo de parámetros GUI→Lanzadera. Antes se leían TODOS los parámetros
++/// de cada plugin con GUI abierta en cada frame (cientos en sintes grandes) y se reescribía el
++/// estado de la sesión, lo que disparaba además instantáneas de historial continuas y dejaba al
++/// hilo principal sin aire para atender a la propia GUI del plugin.
++pub fn reflect_due() -> bool {
++    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
++    let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner());
++    let due = l
++        .map(|t| t.elapsed() >= std::time::Duration::from_millis(120))
++        .unwrap_or(true);
++    if due {
++        *l = Some(std::time::Instant::now());
++    }
++    due
++}
++
+ pub fn set_created(track: usize, v: bool) {
+     if let Ok(mut s) = GUI_STATE.lock() {
+         if track < MAX_PLUGIN_SLOTS {
+@@ -252,6 +309,7 @@ pub fn clear_slot(track: usize) {
+             s.open[track] = false;
+             s.created[track] = false;
+             s.broken[track] = false;
++            s.last_close[track] = None;
+         }
+     }
+ }
+@@ -412,12 +470,16 @@ pub fn toggle(
+     };
+ 
+     if state(track).1 {
+-        // Cierre explícito por usuario: destruir para garantizar reapertura limpia.
+-        let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
+-            let _ = gui.hide(&main);
+-            gui.destroy(&main);
+-            Ok(())
+-        }));
++        // Cierre explícito por usuario: destruir para garantizar reapertura limpia. Si la GUI
++        // ya no existe (aviso de cierre tardío), solo se limpia el estado: un segundo
++        // `destroy` sobre una GUI inexistente cuelga a algunos plugins.
++        if is_created(track) {
++            let _ = guard_gui(std::panic::AssertUnwindSafe(|| {
++                let _ = gui.hide(&main);
++                gui.destroy(&main);
++                Ok(())
++            }));
++        }
+         embed.remove(track);
+         set_open(track, false);
+         set_created(track, false);
+@@ -633,6 +695,10 @@ pub fn toggle(
+         set_created(track, false);
+         return Err("la GUI del plugin tardó demasiado en responder; se marcó como insegura para esta sesión".into());
+     }
++    // Una ventana anfitriona vieja de este hueco (si quedó alguna) se suelta antes de
++    // registrar la nueva: dos entradas con la misma pista aplicaban los resizes a la ventana
++    // equivocada.
++    embed.remove(track);
+     embed.wins.push((track, win));
+     set_open(track, true);
+     set_created(track, true);
+@@ -740,3 +806,34 @@ pub fn close_slot(
+     set_open(slot, false);
+     set_created(slot, false);
+ }
++
++#[cfg(test)]
++mod reopen_tests {
++    use super::*;
++
++    #[test]
++    fn cerrar_una_gui_activa_el_enfriamiento_de_reapertura() {
++        let t = MAX_TRACKS + 3; // hueco propio de esta prueba
++        clear_slot(t);
++        assert!(reopen_wait(t).is_none());
++        set_open(t, true);
++        assert!(reopen_wait(t).is_none(), "abierta: no hay espera");
++        set_open(t, false);
++        let w = reopen_wait(t).expect("recién cerrada: hay que esperar");
++        assert!(w <= REOPEN_COOLDOWN);
++        // cerrar de nuevo algo ya cerrado no reinicia el reloj
++        set_open(t, false);
++        clear_slot(t);
++        assert!(reopen_wait(t).is_none());
++    }
++
++    #[test]
++    fn la_cola_no_duplica_peticiones_del_mismo_hueco() {
++        let t = MAX_TRACKS + 4;
++        request_toggle(t);
++        request_toggle(t);
++        let n = GUI_TOGGLE.lock().unwrap().iter().filter(|&&x| x == t).count();
++        assert_eq!(n, 1);
++        GUI_TOGGLE.lock().unwrap().retain(|&x| x != t);
++    }
++}

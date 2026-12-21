@@ -8,14 +8,14 @@
 //! compone un WAV nuevo (`<nombre>_cortes.wav`) y el clip lo recarga; el original no se toca.
 //! «Descartar» vuelve a la muestra cargada. Todo en frames del original; la línea de tiempo
 //! trabaja en ticks (480 PPQ) al tempo del proyecto.
-use crate::sample_timeline::{SampleTimeline, TlAction, TlClip, TlCtx};
+use crate::sample_timeline::{SampleTimeline, TlAction, TlClip, TlCommand, TlCtx};
 use egui::RichText;
 use lanzadera_core::PPQ;
 use lanzadera_engine::sample_edit::{render_pieces, PieceSpec};
 use lanzadera_engine::shared::{SampleData, SessionShared};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Piece {
     id: u64,
     src_lo: i64,
@@ -33,7 +33,15 @@ pub struct PieceEditor {
     next_id: u64,
     selected: Option<u64>,
     dirty: bool,
+    /// Piezas de la muestra cargada (sin cambios): `dirty` = las piezas actuales difieren.
+    base: Vec<Piece>,
+    /// Historial local de los cortes sin aplicar (Ctrl+Z / Ctrl+Y). Al aplicar o descartar se
+    /// vacía: a partir de ahí el deshacer es el del proyecto, que restaura también el audio.
+    undo_stack: Vec<Vec<Piece>>,
+    redo_stack: Vec<Vec<Piece>>,
 }
+
+const MAX_LOCAL_HISTORY: usize = 100;
 
 /// Rejilla de los cortes: semicorchea.
 const SNAP_TICKS: f64 = PPQ as f64 / 4.0;
@@ -53,6 +61,62 @@ impl PieceEditor {
         }];
         self.selected = Some(1);
         self.dirty = false;
+        self.base = self.pieces.clone();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    /// El puntero está sobre la línea de tiempo de cortes.
+    pub fn hot(&self, frame: u64) -> bool {
+        self.tl.is_hot(frame)
+    }
+
+    /// Apaga el estado «caliente» (se vuelve a encender en `show` si la sección está visible).
+    pub fn clear_hot(&mut self) {
+        self.tl.hot = false;
+    }
+
+    /// Orden de un atajo de teclado para la línea de tiempo.
+    pub fn command(&mut self, c: TlCommand) {
+        self.tl.command(c);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    fn fix_selection(&mut self) {
+        if !self.selected.map(|id| self.pieces.iter().any(|p| p.id == id)).unwrap_or(false) {
+            self.selected = self.pieces.last().map(|p| p.id);
+        }
+    }
+
+    /// Deshace el último cambio local de cortes. `false` si no hay nada que deshacer aquí.
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        let cur = std::mem::replace(&mut self.pieces, prev);
+        self.redo_stack.push(cur);
+        self.dirty = self.pieces != self.base;
+        self.fix_selection();
+        true
+    }
+
+    /// Rehace el último cambio local deshecho.
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let cur = std::mem::replace(&mut self.pieces, next);
+        self.undo_stack.push(cur);
+        self.dirty = self.pieces != self.base;
+        self.fix_selection();
+        true
     }
 
     /// Dibuja el editor de piezas. Devuelve un mensaje de estado si se aplicó algo.
@@ -106,6 +170,7 @@ impl PieceEditor {
             self.tl.show(ui, &cx)
         };
 
+        let before = self.pieces.clone();
         for a in actions {
             match a {
                 TlAction::Select(id) => self.selected = Some(id),
@@ -187,6 +252,16 @@ impl PieceEditor {
             }
         }
 
+        if self.pieces != before {
+            self.undo_stack.push(before);
+            if self.undo_stack.len() > MAX_LOCAL_HISTORY {
+                self.undo_stack.remove(0);
+            }
+            self.redo_stack.clear();
+            self.fix_selection();
+        }
+        self.dirty = self.pieces != self.base;
+
         let mut msg = None;
         ui.horizontal(|ui| {
             if self.dirty {
@@ -219,6 +294,9 @@ impl PieceEditor {
                 msg = Some(match render_pieces(shared, t, s, &orig, &specs) {
                     Ok(m) => {
                         self.dirty = false;
+                        self.base = self.pieces.clone();
+                        self.undo_stack.clear();
+                        self.redo_stack.clear();
                         format!("Cortes aplicados: {}", m)
                     }
                     Err(e) => format!("⚠ {}", e),

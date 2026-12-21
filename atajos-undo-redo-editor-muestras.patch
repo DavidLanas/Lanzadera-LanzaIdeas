@@ -1,0 +1,648 @@
+diff --git a/docs/ARRANGER_SHORTCUTS.md b/docs/ARRANGER_SHORTCUTS.md
+index 63cc995..0c1df03 100644
+--- a/docs/ARRANGER_SHORTCUTS.md
++++ b/docs/ARRANGER_SHORTCUTS.md
+@@ -96,7 +96,15 @@
+ 
+ | Tecla | Acción |
+ |---|---|
+-| *(sin atajos por ahora)* | — |
++| `Ctrl/Cmd+Shift+Z` | Rehacer |
++| `Ctrl/Cmd+Z` | Deshacer |
++| `Ctrl/Cmd+Y` | Rehacer |
++| `V` | Herramienta Puntero (muestra) |
++| `S` | Herramienta Selección (muestra) |
++| `K` | Herramienta Cuchillo (muestra) |
++| `Ctrl/Cmd+E` | Dividir en la selección (muestra) |
++| `Delete` | Borrar clip / pieza (muestra) |
++| `F` | Ajustar vista (muestra) |
+ 
+ ## Groove / Step Sequencer
+ 
+diff --git a/ui/src/sample_editor.rs b/ui/src/sample_editor.rs
+index 454cdc0..9f041eb 100644
+--- a/ui/src/sample_editor.rs
++++ b/ui/src/sample_editor.rs
+@@ -187,6 +187,8 @@ pub struct SampleEditor {
+     grab: Option<Grab>,
+     /// Cortes y piezas del clip del lanzador (cuchillo, bordes, mover).
+     pieces: crate::sample_pieces::PieceEditor,
++    /// El puntero está sobre la ventana flotante del editor (activa sus atajos).
++    pub hovered: bool,
+     /// Ayuda del control bajo el ratón: (texto, valor). Consumir con take_hover_hint().
+     hint: Option<(String, Option<String>)>,
+     pyr: Pyramid,
+@@ -210,6 +212,7 @@ impl Default for SampleEditor {
+             overlay_edit: None,
+             grab: None,
+             pieces: crate::sample_pieces::PieceEditor::default(),
++            hovered: false,
+             hint: None,
+             pyr: Pyramid::default(),
+             wave_cache: ((0, 0, 0, 0), Vec::new()),
+@@ -493,6 +496,8 @@ impl SampleEditor {
+     }
+ 
+     fn render(&mut self, ui: &mut egui::Ui, shared: &SessionShared) {
++        // Se vuelve a encender en `PieceEditor::show` solo si la sección de cortes está visible.
++        self.pieces.clear_hot();
+         let is_launcher = self.target.is_some();
+         if !is_launcher && self.path_target.is_none() {
+             ui.label("Selecciona un clip de audio para ver su muestra.");
+@@ -1593,8 +1598,38 @@ impl SampleEditor {
+         }
+     }
+ 
++    /// Deshace un cambio local de cortes/piezas sin aplicar (`false` si no hay).
++    pub fn pieces_undo(&mut self) -> bool {
++        self.pieces.undo()
++    }
++
++    /// Rehace un cambio local de cortes/piezas (`false` si no hay).
++    pub fn pieces_redo(&mut self) -> bool {
++        self.pieces.redo()
++    }
++
++    pub fn pieces_can_undo(&self) -> bool {
++        self.pieces.can_undo()
++    }
++
++    pub fn pieces_can_redo(&self) -> bool {
++        self.pieces.can_redo()
++    }
++
++    /// El puntero está sobre la línea de tiempo de cortes del editor de clips.
++    pub fn pieces_hot(&self, frame: u64) -> bool {
++        self.pieces.hot(frame)
++    }
++
++    /// Orden de teclado para la línea de tiempo de cortes del editor de clips.
++    pub fn pieces_command(&mut self, c: crate::sample_timeline::TlCommand) {
++        self.pieces.command(c);
++    }
++
+     pub fn show(&mut self, ctx: &egui::Context, shared: &SessionShared) {
+         if !self.open {
++            self.hovered = false;
++            self.pieces.clear_hot();
+             return;
+         }
+         let is_launcher = self.target.is_some();
+@@ -1607,7 +1642,7 @@ impl SampleEditor {
+         } else {
+             "Editor de muestra".to_string()
+         };
+-        egui::Window::new(title)
++        let win = egui::Window::new(title)
+             .open(&mut open)
+             .default_size([920.0, 480.0])
+             .min_size([540.0, 300.0])
+@@ -1615,6 +1650,12 @@ impl SampleEditor {
+             .show(ctx, |ui| {
+                 self.render(ui, shared);
+             });
++        self.hovered = win
++            .and_then(|w| {
++                ctx.pointer_hover_pos()
++                    .map(|p| w.response.rect.contains(p))
++            })
++            .unwrap_or(false);
+         self.open = open;
+     }
+ }
+diff --git a/ui/src/sample_pieces.rs b/ui/src/sample_pieces.rs
+index 1a51a6b..253ca62 100644
+--- a/ui/src/sample_pieces.rs
++++ b/ui/src/sample_pieces.rs
+@@ -8,14 +8,14 @@
+ //! compone un WAV nuevo (`<nombre>_cortes.wav`) y el clip lo recarga; el original no se toca.
+ //! «Descartar» vuelve a la muestra cargada. Todo en frames del original; la línea de tiempo
+ //! trabaja en ticks (480 PPQ) al tempo del proyecto.
+-use crate::sample_timeline::{SampleTimeline, TlAction, TlClip, TlCtx};
++use crate::sample_timeline::{SampleTimeline, TlAction, TlClip, TlCommand, TlCtx};
+ use egui::RichText;
+ use lanzadera_core::PPQ;
+ use lanzadera_engine::sample_edit::{render_pieces, PieceSpec};
+ use lanzadera_engine::shared::{SampleData, SessionShared};
+ use std::sync::Arc;
+ 
+-#[derive(Clone, Copy, Debug)]
++#[derive(Clone, Copy, Debug, PartialEq)]
+ struct Piece {
+     id: u64,
+     src_lo: i64,
+@@ -33,8 +33,16 @@ pub struct PieceEditor {
+     next_id: u64,
+     selected: Option<u64>,
+     dirty: bool,
++    /// Piezas de la muestra cargada (sin cambios): `dirty` = las piezas actuales difieren.
++    base: Vec<Piece>,
++    /// Historial local de los cortes sin aplicar (Ctrl+Z / Ctrl+Y). Al aplicar o descartar se
++    /// vacía: a partir de ahí el deshacer es el del proyecto, que restaura también el audio.
++    undo_stack: Vec<Vec<Piece>>,
++    redo_stack: Vec<Vec<Piece>>,
+ }
+ 
++const MAX_LOCAL_HISTORY: usize = 100;
++
+ /// Rejilla de los cortes: semicorchea.
+ const SNAP_TICKS: f64 = PPQ as f64 / 4.0;
+ 
+@@ -53,6 +61,62 @@ impl PieceEditor {
+         }];
+         self.selected = Some(1);
+         self.dirty = false;
++        self.base = self.pieces.clone();
++        self.undo_stack.clear();
++        self.redo_stack.clear();
++    }
++
++    /// El puntero está sobre la línea de tiempo de cortes.
++    pub fn hot(&self, frame: u64) -> bool {
++        self.tl.is_hot(frame)
++    }
++
++    /// Apaga el estado «caliente» (se vuelve a encender en `show` si la sección está visible).
++    pub fn clear_hot(&mut self) {
++        self.tl.hot = false;
++    }
++
++    /// Orden de un atajo de teclado para la línea de tiempo.
++    pub fn command(&mut self, c: TlCommand) {
++        self.tl.command(c);
++    }
++
++    pub fn can_undo(&self) -> bool {
++        !self.undo_stack.is_empty()
++    }
++
++    pub fn can_redo(&self) -> bool {
++        !self.redo_stack.is_empty()
++    }
++
++    fn fix_selection(&mut self) {
++        if !self.selected.map(|id| self.pieces.iter().any(|p| p.id == id)).unwrap_or(false) {
++            self.selected = self.pieces.last().map(|p| p.id);
++        }
++    }
++
++    /// Deshace el último cambio local de cortes. `false` si no hay nada que deshacer aquí.
++    pub fn undo(&mut self) -> bool {
++        let Some(prev) = self.undo_stack.pop() else {
++            return false;
++        };
++        let cur = std::mem::replace(&mut self.pieces, prev);
++        self.redo_stack.push(cur);
++        self.dirty = self.pieces != self.base;
++        self.fix_selection();
++        true
++    }
++
++    /// Rehace el último cambio local deshecho.
++    pub fn redo(&mut self) -> bool {
++        let Some(next) = self.redo_stack.pop() else {
++            return false;
++        };
++        let cur = std::mem::replace(&mut self.pieces, next);
++        self.undo_stack.push(cur);
++        self.dirty = self.pieces != self.base;
++        self.fix_selection();
++        true
+     }
+ 
+     /// Dibuja el editor de piezas. Devuelve un mensaje de estado si se aplicó algo.
+@@ -106,6 +170,7 @@ impl PieceEditor {
+             self.tl.show(ui, &cx)
+         };
+ 
++        let before = self.pieces.clone();
+         for a in actions {
+             match a {
+                 TlAction::Select(id) => self.selected = Some(id),
+@@ -187,6 +252,16 @@ impl PieceEditor {
+             }
+         }
+ 
++        if self.pieces != before {
++            self.undo_stack.push(before);
++            if self.undo_stack.len() > MAX_LOCAL_HISTORY {
++                self.undo_stack.remove(0);
++            }
++            self.redo_stack.clear();
++            self.fix_selection();
++        }
++        self.dirty = self.pieces != self.base;
++
+         let mut msg = None;
+         ui.horizontal(|ui| {
+             if self.dirty {
+@@ -219,6 +294,9 @@ impl PieceEditor {
+                 msg = Some(match render_pieces(shared, t, s, &orig, &specs) {
+                     Ok(m) => {
+                         self.dirty = false;
++                        self.base = self.pieces.clone();
++                        self.undo_stack.clear();
++                        self.redo_stack.clear();
+                         format!("Cortes aplicados: {}", m)
+                     }
+                     Err(e) => format!("⚠ {}", e),
+diff --git a/ui/src/sample_timeline.rs b/ui/src/sample_timeline.rs
+index 796ccf3..96ecb63 100644
+--- a/ui/src/sample_timeline.rs
++++ b/ui/src/sample_timeline.rs
+@@ -85,6 +85,15 @@ pub struct TlCtx<'a> {
+     pub fit_key: u64,
+ }
+ 
++/// Órdenes que llegan desde atajos de teclado (se aplican en el siguiente `show`).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum TlCommand {
++    Tool(TlTool),
++    DeleteSelected,
++    SplitRange,
++    Fit,
++}
++
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ enum Zone {
+     Left,
+@@ -116,6 +125,11 @@ struct Drag {
+ 
+ pub struct SampleTimeline {
+     pub tool: TlTool,
++    /// El puntero está sobre la línea de tiempo (o se está arrastrando): activa el contexto de
++    /// atajos «Sample Editor». Se actualiza en cada `show`.
++    pub hot: bool,
++    hot_frame: u64,
++    pending: Vec<TlCommand>,
+     ppt: f32,
+     scroll_tick: f32,
+     drag: Option<Drag>,
+@@ -130,6 +144,9 @@ impl Default for SampleTimeline {
+     fn default() -> Self {
+         SampleTimeline {
+             tool: TlTool::Pointer,
++            hot: false,
++            hot_frame: 0,
++            pending: Vec::new(),
+             ppt: 0.1,
+             scroll_tick: 0.0,
+             drag: None,
+@@ -229,6 +246,40 @@ impl SampleTimeline {
+         None
+     }
+ 
++    /// Corta los clips en el inicio y el final del rango marcado.
++    fn split_range(&mut self, cx: &TlCtx, out: &mut Vec<TlAction>) {
++        if let Some((lo, hi)) = self.range {
++            // El final primero: así los dos cortes apuntan al mismo clip original.
++            for c in cx.clips {
++                let end = c.start_tick + c.length_tick;
++                if hi > c.start_tick && hi < end {
++                    out.push(TlAction::Split {
++                        id: c.id,
++                        at_tick: hi,
++                    });
++                }
++                if lo > c.start_tick && lo < end {
++                    out.push(TlAction::Split {
++                        id: c.id,
++                        at_tick: lo,
++                    });
++                }
++            }
++            self.range = None;
++        }
++    }
++
++    /// ¿Estaba el puntero sobre la línea de tiempo en el fotograma anterior? (si no se dibujó
++    /// hace poco, no cuenta: evita atajos pegados cuando el editor se oculta).
++    pub fn is_hot(&self, frame: u64) -> bool {
++        self.hot && frame.saturating_sub(self.hot_frame) <= 1
++    }
++
++    /// Encola una orden (atajo de teclado) para el siguiente `show`.
++    pub fn command(&mut self, c: TlCommand) {
++        self.pending.push(c);
++    }
++
+     /// Cabecera con el diseño del piano roll: título dorado · herramientas · acciones · ayuda.
+     fn header(&mut self, ui: &mut egui::Ui, cx: &TlCtx, out: &mut Vec<TlAction>) {
+         let sel_clip = cx
+@@ -244,23 +295,26 @@ impl SampleTimeline {
+                         .color(theme().accent_gold),
+                 );
+                 roll_ui::vsep(ui);
+-                for (tool, icon, name, help) in [
++                for (tool, icon, name, key, help) in [
+                     (
+                         TlTool::Pointer,
+                         Icon::Pointer,
+                         "Puntero",
++                        "V",
+                         "selecciona, mueve el clip y estira o reduce desde los bordes (el cursor cambia a ↔)",
+                     ),
+                     (
+                         TlTool::Select,
+                         Icon::TimeSelect,
+                         "Selección",
++                        "S",
+                         "arrastra para marcar un rango de tiempo; «Dividir en selección» lo separa",
+                     ),
+                     (
+                         TlTool::Knife,
+                         Icon::Knife,
+                         "Cuchillo",
++                        "K",
+                         "clic sobre un clip lo corta en ese punto (ajustado a la rejilla)",
+                     ),
+                 ] {
+@@ -271,7 +325,7 @@ impl SampleTimeline {
+                         self.tool == tool,
+                         true,
+                         name,
+-                        None,
++                        Some(key),
+                         help,
+                         None,
+                     ) {
+@@ -286,29 +340,11 @@ impl SampleTimeline {
+                     false,
+                     has_range,
+                     "Dividir en selección",
+-                    None,
++                    Some("Ctrl+E"),
+                     "corta los clips en el inicio y el final del rango marcado",
+                     None,
+                 ) {
+-                    if let Some((lo, hi)) = self.range {
+-                        // El final primero: así los dos cortes apuntan al mismo clip original.
+-                        for c in cx.clips {
+-                            let end = c.start_tick + c.length_tick;
+-                            if hi > c.start_tick && hi < end {
+-                                out.push(TlAction::Split {
+-                                    id: c.id,
+-                                    at_tick: hi,
+-                                });
+-                            }
+-                            if lo > c.start_tick && lo < end {
+-                                out.push(TlAction::Split {
+-                                    id: c.id,
+-                                    at_tick: lo,
+-                                });
+-                            }
+-                        }
+-                        self.range = None;
+-                    }
++                    self.split_range(cx, out);
+                 }
+                 if roll_ui::tool_button(
+                     ui,
+@@ -317,7 +353,7 @@ impl SampleTimeline {
+                     false,
+                     sel_clip.is_some(),
+                     "Borrar clip",
+-                    None,
++                    Some("Supr"),
+                     "elimina el clip seleccionado de la línea de tiempo",
+                     None,
+                 ) {
+@@ -359,7 +395,7 @@ impl SampleTimeline {
+                     false,
+                     true,
+                     "Ajustar",
+-                    None,
++                    Some("F"),
+                     "encuadra todos los clips de esta muestra",
+                     None,
+                 ) {
+@@ -383,6 +419,18 @@ impl SampleTimeline {
+             self.drag = None;
+         }
+         self.header(ui, cx, &mut out);
++        for c in std::mem::take(&mut self.pending) {
++            match c {
++                TlCommand::Tool(t) => self.tool = t,
++                TlCommand::Fit => self.pending_fit = true,
++                TlCommand::DeleteSelected => {
++                    if let Some(id) = cx.selected {
++                        out.push(TlAction::Remove(id));
++                    }
++                }
++                TlCommand::SplitRange => self.split_range(cx, &mut out),
++            }
++        }
+ 
+         let w = ui.available_width().max(160.0);
+         let (rect, resp) =
+@@ -424,6 +472,8 @@ impl SampleTimeline {
+         // ── entrada ──
+         let snap = cx.snap;
+         let hover = resp.hover_pos();
++        self.hot = resp.hovered() || self.drag.is_some();
++        self.hot_frame = ui.ctx().frame_nr();
+         let hovered_hit = hover.and_then(|h| self.hit(lane, cx, h));
+         let mut cursor = egui::CursorIcon::Default;
+ 
+diff --git a/ui/src/view.rs b/ui/src/view.rs
+index 73afc11..2867b5a 100644
+--- a/ui/src/view.rs
++++ b/ui/src/view.rs
+@@ -2072,8 +2072,8 @@ impl SessionView {
+                     ui.close_menu();
+                 }
+                 ui.separator();
+-                let can_undo = !self.undo_stack.is_empty();
+-                let can_redo = !self.redo_stack.is_empty();
++                let can_undo = !self.undo_stack.is_empty() || self.sample_editor.pieces_can_undo();
++                let can_redo = !self.redo_stack.is_empty() || self.sample_editor.pieces_can_redo();
+                 if ui
+                     .add_enabled(can_undo, egui::Button::new("Deshacer          Ctrl+Z"))
+                     .clicked()
+diff --git a/ui/src/view/keymap.rs b/ui/src/view/keymap.rs
+index 6fa6a68..49cc330 100644
+--- a/ui/src/view/keymap.rs
++++ b/ui/src/view/keymap.rs
+@@ -210,6 +210,9 @@ pub enum Action {
+     RollSelectAll, RollCopy, RollCut, RollPaste, RollDuplicate, RollDelete,
+     // Groove / Pads
+     PadCopy, PadCut, PadPaste, PadDuplicate,
++    // Editor de muestras (línea de tiempo de clips / cortes)
++    SampleToolPointer, SampleToolSelect, SampleToolKnife,
++    SampleDelete, SampleSplitRange, SampleFit,
+ }
+ 
+ impl Action {
+@@ -234,6 +237,8 @@ impl Action {
+             Self::RollDraw => "roll_draw", Self::RollSelect => "roll_select", Self::RollCutMode => "roll_cut_mode", Self::RollKnife => "roll_knife",
+             Self::RollSelectAll => "roll_select_all", Self::RollCopy => "roll_copy", Self::RollCut => "roll_cut", Self::RollPaste => "roll_paste", Self::RollDuplicate => "roll_duplicate", Self::RollDelete => "roll_delete",
+             Self::PadCopy => "pad_copy", Self::PadCut => "pad_cut", Self::PadPaste => "pad_paste", Self::PadDuplicate => "pad_duplicate",
++            Self::SampleToolPointer => "sample_tool_pointer", Self::SampleToolSelect => "sample_tool_select", Self::SampleToolKnife => "sample_tool_knife",
++            Self::SampleDelete => "sample_delete", Self::SampleSplitRange => "sample_split_range", Self::SampleFit => "sample_fit",
+         }
+     }
+     pub const fn label(self) -> &'static str {
+@@ -289,6 +294,12 @@ impl Action {
+             Self::PadCut => "Cortar pad (Groove)",
+             Self::PadPaste => "Pegar muestra en pad (Groove)",
+             Self::PadDuplicate => "Duplicar pad (Groove)",
++            Self::SampleToolPointer => "Herramienta Puntero (muestra)",
++            Self::SampleToolSelect => "Herramienta Selección (muestra)",
++            Self::SampleToolKnife => "Herramienta Cuchillo (muestra)",
++            Self::SampleDelete => "Borrar clip / pieza (muestra)",
++            Self::SampleSplitRange => "Dividir en la selección (muestra)",
++            Self::SampleFit => "Ajustar vista (muestra)",
+         }
+     }
+ }
+@@ -451,6 +462,8 @@ pub fn action_from_id(id: &str) -> Option<Action> {
+         Action::RollDraw, Action::RollSelect, Action::RollCutMode, Action::RollKnife,
+         Action::RollSelectAll, Action::RollCopy, Action::RollCut, Action::RollPaste, Action::RollDuplicate, Action::RollDelete,
+         Action::PadCopy, Action::PadCut, Action::PadPaste, Action::PadDuplicate,
++        Action::SampleToolPointer, Action::SampleToolSelect, Action::SampleToolKnife,
++        Action::SampleDelete, Action::SampleSplitRange, Action::SampleFit,
+     ];
+     all.into_iter().find(|a| a.id() == id)
+ }
+@@ -580,7 +593,16 @@ pub fn default_bindings() -> &'static [Binding] {
+         Binding::new(ShortcutCtx::GrooveEditor, COMMAND, Key::X, Action::PadCut, "Ctrl/Cmd+X"),
+         Binding::new(ShortcutCtx::GrooveEditor, COMMAND, Key::V, Action::PadPaste, "Ctrl/Cmd+V"),
+         Binding::new(ShortcutCtx::GrooveEditor, COMMAND, Key::D, Action::PadDuplicate, "Ctrl/Cmd+D"),
+-        // SampleEditor: sin atajos por ahora (contexto reservado).
++        // ---- Sample Editor (activo con el puntero sobre la línea de tiempo de clips/cortes) ----
++        Binding::new(ShortcutCtx::SampleEditor, CMD_SHIFT, Key::Z, Action::Redo, "Ctrl/Cmd+Shift+Z"),
++        Binding::new(ShortcutCtx::SampleEditor, COMMAND, Key::Z, Action::Undo, "Ctrl/Cmd+Z"),
++        Binding::new(ShortcutCtx::SampleEditor, COMMAND, Key::Y, Action::Redo, "Ctrl/Cmd+Y"),
++        Binding::new(ShortcutCtx::SampleEditor, NONE, Key::V, Action::SampleToolPointer, "V"),
++        Binding::new(ShortcutCtx::SampleEditor, NONE, Key::S, Action::SampleToolSelect, "S"),
++        Binding::new(ShortcutCtx::SampleEditor, NONE, Key::K, Action::SampleToolKnife, "K"),
++        Binding::new(ShortcutCtx::SampleEditor, COMMAND, Key::E, Action::SampleSplitRange, "Ctrl/Cmd+E"),
++        Binding::new(ShortcutCtx::SampleEditor, NONE, Key::Delete, Action::SampleDelete, "Delete"),
++        Binding::new(ShortcutCtx::SampleEditor, NONE, Key::F, Action::SampleFit, "F"),
+     ];
+     B
+ }
+@@ -644,7 +666,15 @@ fn active_contexts(view: &SessionView, ctx: &egui::Context, shared: &SessionShar
+             }
+         }
+     }
+-    if view.sample_editor.open { v.push(ShortcutCtx::SampleEditor); }
++    // Los atajos del editor de muestras solo valen con el puntero sobre su ventana o su línea de
++    // tiempo (si no, V/S/K/Supr se tragarían los atajos del launcher y del arranger).
++    let frame = ctx.frame_nr();
++    if view.sample_editor.hovered
++        || view.sample_timeline.is_hot(frame)
++        || view.sample_editor.pieces_hot(frame)
++    {
++        v.push(ShortcutCtx::SampleEditor);
++    }
+     if view.windows.groove_machine_visible && view.groove_window_hovered {
+         if !v.contains(&ShortcutCtx::GrooveEditor) {
+             v.push(ShortcutCtx::GrooveEditor);
+@@ -774,6 +804,16 @@ impl SessionView {
+         debug::record(ctx, &activos_s, &focused, editing, wants, &dock, &resultado);
+     }
+ 
++    /// Envía una orden de teclado a la línea de tiempo del editor de muestras que tenga el
++    /// puntero encima (la del arranger o la de cortes del editor de clips).
++    fn sample_cmd(&mut self, frame: u64, c: crate::sample_timeline::TlCommand) {
++        if self.sample_timeline.is_hot(frame) {
++            self.sample_timeline.command(c);
++        } else {
++            self.sample_editor.pieces_command(c);
++        }
++    }
++
+     fn exec_action(&mut self, _ctx: &egui::Context, shared: &Arc<SessionShared>, action: Action) {
+         match action {
+             Action::Undo => self.undo(shared),
+@@ -840,6 +880,13 @@ impl SessionView {
+                 arranger::run_shortcut(shared, self, _ctx, action);
+             }
+ 
++            Action::SampleToolPointer => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::Tool(crate::sample_timeline::TlTool::Pointer)),
++            Action::SampleToolSelect => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::Tool(crate::sample_timeline::TlTool::Select)),
++            Action::SampleToolKnife => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::Tool(crate::sample_timeline::TlTool::Knife)),
++            Action::SampleDelete => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::DeleteSelected),
++            Action::SampleSplitRange => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::SplitRange),
++            Action::SampleFit => self.sample_cmd(_ctx.frame_nr(), crate::sample_timeline::TlCommand::Fit),
++
+             Action::PadCopy => self.groove_pad_copy(shared),
+             Action::PadCut => self.groove_pad_cut(shared),
+             Action::PadPaste => self.groove_pad_paste(shared),
+diff --git a/ui/src/view/project.rs b/ui/src/view/project.rs
+index b28271d..71cdbd7 100644
+--- a/ui/src/view/project.rs
++++ b/ui/src/view/project.rs
+@@ -302,7 +302,33 @@ impl SessionView {
+         let groove_json = st.groove_json.clone();
+         let groove_pad_tone = st.groove_pad_tone;
+         let groove_pad_punch = st.groove_pad_punch;
++        // Rutas de audio de los clips antes y después: el historial guarda el estado, no los
++        // datos; si una edición cambió el archivo (recortar, ganancia, cortes…), al deshacer o
++        // rehacer hay que recargar el audio de ese slot o seguiría sonando el archivo editado.
++        let audio_map = |st: &lanzadera_core::SessionState| -> std::collections::HashMap<(usize, usize), String> {
++            let mut m = std::collections::HashMap::new();
++            for (t, tr) in st.tracks.iter().enumerate() {
++                for (s, c) in tr.clips.iter().enumerate() {
++                    if let Some(p) = c.as_ref().and_then(|c| c.audio_path.clone()) {
++                        m.insert((t, s), p);
++                    }
++                }
++            }
++            m
++        };
++        let before_audio = audio_map(&shared.state.lock().unwrap_or_else(|e| e.into_inner()));
++        let after_audio = audio_map(&st);
+         shared.edit(|cur| *cur = st);
++        for (&(t, s), path) in after_audio.iter() {
++            if before_audio.get(&(t, s)) != Some(path) {
++                shared.request_load(t, s, path.clone());
++            }
++        }
++        for &(t, s) in before_audio.keys() {
++            if !after_audio.contains_key(&(t, s)) {
++                shared.samples.clear(t, s);
++            }
++        }
+         if !groove_json.trim().is_empty() {
+             let _ = shared.groove.load_json(&groove_json);
+         }
+@@ -315,6 +341,11 @@ impl SessionView {
+     }
+ 
+     pub fn undo(&mut self, shared: &SessionShared) {
++        // Cortes/piezas del editor de muestras aún sin aplicar: se deshacen primero.
++        if self.sample_editor.pieces_undo() {
++            self.msg = "Deshacer: cortes del editor de muestras".into();
++            return;
++        }
+         let Some(prev) = self.undo_stack.pop() else {
+             self.msg = "Nada que deshacer".into();
+             return;
+@@ -327,6 +358,10 @@ impl SessionView {
+     }
+ 
+     pub fn redo(&mut self, shared: &SessionShared) {
++        if self.sample_editor.pieces_redo() {
++            self.msg = "Rehacer: cortes del editor de muestras".into();
++            return;
++        }
+         let Some(next) = self.redo_stack.pop() else {
+             self.msg = "Nada que rehacer".into();
+             return;
+diff --git a/ui/src/view/top_bar.rs b/ui/src/view/top_bar.rs
+index 008c892..ef729bc 100644
+--- a/ui/src/view/top_bar.rs
++++ b/ui/src/view/top_bar.rs
+@@ -947,8 +947,8 @@ impl SessionView {
+         do_dup: &mut bool,
+         do_del: &mut bool,
+     ) {
+-        let can_undo = !self.undo_stack.is_empty();
+-        let can_redo = !self.redo_stack.is_empty();
++        let can_undo = !self.undo_stack.is_empty() || self.sample_editor.pieces_can_undo();
++        let can_redo = !self.redo_stack.is_empty() || self.sample_editor.pieces_can_redo();
+         if op_button(ui, OpGlyph::Undo, can_undo, "Deshacer (Ctrl+Z)") {
+             *do_undo = true;
+         }

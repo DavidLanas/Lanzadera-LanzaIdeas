@@ -85,6 +85,15 @@ pub struct TlCtx<'a> {
     pub fit_key: u64,
 }
 
+/// Órdenes que llegan desde atajos de teclado (se aplican en el siguiente `show`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TlCommand {
+    Tool(TlTool),
+    DeleteSelected,
+    SplitRange,
+    Fit,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone {
     Left,
@@ -116,6 +125,11 @@ struct Drag {
 
 pub struct SampleTimeline {
     pub tool: TlTool,
+    /// El puntero está sobre la línea de tiempo (o se está arrastrando): activa el contexto de
+    /// atajos «Sample Editor». Se actualiza en cada `show`.
+    pub hot: bool,
+    hot_frame: u64,
+    pending: Vec<TlCommand>,
     ppt: f32,
     scroll_tick: f32,
     drag: Option<Drag>,
@@ -130,6 +144,9 @@ impl Default for SampleTimeline {
     fn default() -> Self {
         SampleTimeline {
             tool: TlTool::Pointer,
+            hot: false,
+            hot_frame: 0,
+            pending: Vec::new(),
             ppt: 0.1,
             scroll_tick: 0.0,
             drag: None,
@@ -229,6 +246,40 @@ impl SampleTimeline {
         None
     }
 
+    /// Corta los clips en el inicio y el final del rango marcado.
+    fn split_range(&mut self, cx: &TlCtx, out: &mut Vec<TlAction>) {
+        if let Some((lo, hi)) = self.range {
+            // El final primero: así los dos cortes apuntan al mismo clip original.
+            for c in cx.clips {
+                let end = c.start_tick + c.length_tick;
+                if hi > c.start_tick && hi < end {
+                    out.push(TlAction::Split {
+                        id: c.id,
+                        at_tick: hi,
+                    });
+                }
+                if lo > c.start_tick && lo < end {
+                    out.push(TlAction::Split {
+                        id: c.id,
+                        at_tick: lo,
+                    });
+                }
+            }
+            self.range = None;
+        }
+    }
+
+    /// ¿Estaba el puntero sobre la línea de tiempo en el fotograma anterior? (si no se dibujó
+    /// hace poco, no cuenta: evita atajos pegados cuando el editor se oculta).
+    pub fn is_hot(&self, frame: u64) -> bool {
+        self.hot && frame.saturating_sub(self.hot_frame) <= 1
+    }
+
+    /// Encola una orden (atajo de teclado) para el siguiente `show`.
+    pub fn command(&mut self, c: TlCommand) {
+        self.pending.push(c);
+    }
+
     /// Cabecera con el diseño del piano roll: título dorado · herramientas · acciones · ayuda.
     fn header(&mut self, ui: &mut egui::Ui, cx: &TlCtx, out: &mut Vec<TlAction>) {
         let sel_clip = cx
@@ -244,23 +295,26 @@ impl SampleTimeline {
                         .color(theme().accent_gold),
                 );
                 roll_ui::vsep(ui);
-                for (tool, icon, name, help) in [
+                for (tool, icon, name, key, help) in [
                     (
                         TlTool::Pointer,
                         Icon::Pointer,
                         "Puntero",
+                        "V",
                         "selecciona, mueve el clip y estira o reduce desde los bordes (el cursor cambia a ↔)",
                     ),
                     (
                         TlTool::Select,
                         Icon::TimeSelect,
                         "Selección",
+                        "S",
                         "arrastra para marcar un rango de tiempo; «Dividir en selección» lo separa",
                     ),
                     (
                         TlTool::Knife,
                         Icon::Knife,
                         "Cuchillo",
+                        "K",
                         "clic sobre un clip lo corta en ese punto (ajustado a la rejilla)",
                     ),
                 ] {
@@ -271,7 +325,7 @@ impl SampleTimeline {
                         self.tool == tool,
                         true,
                         name,
-                        None,
+                        Some(key),
                         help,
                         None,
                     ) {
@@ -286,29 +340,11 @@ impl SampleTimeline {
                     false,
                     has_range,
                     "Dividir en selección",
-                    None,
+                    Some("Ctrl+E"),
                     "corta los clips en el inicio y el final del rango marcado",
                     None,
                 ) {
-                    if let Some((lo, hi)) = self.range {
-                        // El final primero: así los dos cortes apuntan al mismo clip original.
-                        for c in cx.clips {
-                            let end = c.start_tick + c.length_tick;
-                            if hi > c.start_tick && hi < end {
-                                out.push(TlAction::Split {
-                                    id: c.id,
-                                    at_tick: hi,
-                                });
-                            }
-                            if lo > c.start_tick && lo < end {
-                                out.push(TlAction::Split {
-                                    id: c.id,
-                                    at_tick: lo,
-                                });
-                            }
-                        }
-                        self.range = None;
-                    }
+                    self.split_range(cx, out);
                 }
                 if roll_ui::tool_button(
                     ui,
@@ -317,7 +353,7 @@ impl SampleTimeline {
                     false,
                     sel_clip.is_some(),
                     "Borrar clip",
-                    None,
+                    Some("Supr"),
                     "elimina el clip seleccionado de la línea de tiempo",
                     None,
                 ) {
@@ -359,7 +395,7 @@ impl SampleTimeline {
                     false,
                     true,
                     "Ajustar",
-                    None,
+                    Some("F"),
                     "encuadra todos los clips de esta muestra",
                     None,
                 ) {
@@ -383,6 +419,18 @@ impl SampleTimeline {
             self.drag = None;
         }
         self.header(ui, cx, &mut out);
+        for c in std::mem::take(&mut self.pending) {
+            match c {
+                TlCommand::Tool(t) => self.tool = t,
+                TlCommand::Fit => self.pending_fit = true,
+                TlCommand::DeleteSelected => {
+                    if let Some(id) = cx.selected {
+                        out.push(TlAction::Remove(id));
+                    }
+                }
+                TlCommand::SplitRange => self.split_range(cx, &mut out),
+            }
+        }
 
         let w = ui.available_width().max(160.0);
         let (rect, resp) =
@@ -424,6 +472,8 @@ impl SampleTimeline {
         // ── entrada ──
         let snap = cx.snap;
         let hover = resp.hover_pos();
+        self.hot = resp.hovered() || self.drag.is_some();
+        self.hot_frame = ui.ctx().frame_nr();
         let hovered_hit = hover.and_then(|h| self.hit(lane, cx, h));
         let mut cursor = egui::CursorIcon::Default;
 

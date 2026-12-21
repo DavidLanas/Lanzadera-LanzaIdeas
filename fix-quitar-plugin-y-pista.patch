@@ -1,0 +1,358 @@
+diff --git a/app/src/main.rs b/app/src/main.rs
+index 00591e2..82fc050 100644
+--- a/app/src/main.rs
++++ b/app/src/main.rs
+@@ -419,6 +419,11 @@ impl eframe::App for LanzaderaApp {
+                 if let Some(a) = self._audio.as_mut() {
+                     a.capture_plugin_states(&self.shared);
+                 }
++                // Reinicio por cambio de plugins/pistas: el motor nuevo retoma la reproducción
++                // donde iba en vez de arrancar parado.
++                self.shared
++                    .restore_playback
++                    .store(self._audio.is_some(), std::sync::atomic::Ordering::Relaxed);
+             }
+             self._audio = None; // desactiva los plugins viejos ordenadamente
+             match audio_io::start(self.shared.clone()) {
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index 796dc0e..7c26319 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -720,6 +720,10 @@ fn recorded_duration(overdub: bool, loop_ticks: u32, start: u32, now: u32) -> u3
+ 
+ pub(crate) struct Renderer {
+     engine: ClipEngine,
++    /// Para dejar el estado de reproducción al destruirse el motor (reinicio de audio).
++    snap_sink: Option<std::sync::Arc<SessionShared>>,
++    /// Eventos de reanudación que se inyectan en el primer bloque tras un reinicio.
++    restore_events: Vec<ClipEvent>,
+     arrange: crate::arrange_engine::ArrangeEngine,
+     arrange_rt_arc: Option<std::sync::Arc<crate::arrange_engine::ArrangementRt>>,
+     synth: Synth,
+@@ -881,6 +885,11 @@ fn bus_label(t: usize) -> String {
+ #[cfg(feature = "clap")]
+ impl Drop for Renderer {
+     fn drop(&mut self) {
++        if let Some(sh) = &self.snap_sink {
++            if let Ok(mut g) = sh.playback_snap.lock() {
++                *g = Some(self.engine.snapshot());
++            }
++        }
+         if let Some(tx) = &self.retire {
+             for slot in self.plugins.iter_mut() {
+                 if let Some(p) = slot.take() {
+@@ -932,6 +941,8 @@ impl Renderer {
+     ) -> Self {
+         Self {
+             engine: ClipEngine::new(sample_rate as f64),
++            snap_sink: None,
++            restore_events: Vec::new(),
+             arrange: crate::arrange_engine::ArrangeEngine::new(),
+             arrange_rt_arc: None,
+             synth: Synth::new(sample_rate as f32),
+@@ -2029,6 +2040,10 @@ impl Renderer {
+             &mut self.events,
+         );
+         self.arrange_rt_arc = rt_arc.clone();
++        if !self.restore_events.is_empty() {
++            // Primer bloque tras reiniciar el audio: recrea las voces de los clips que sonaban.
++            self.events.extend(self.restore_events.drain(..));
++        }
+         for f in 0..frames {
+             self.engine
+                 .process(audio, &shared.trig_rx, &mut self.events, 1);
+@@ -4070,6 +4085,28 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+         #[cfg(feature = "clap")] retire_tx,
+     );
+     let _ = &mut renderer;
++    // Reanudar la reproducción si este arranque viene de un reinicio por plugins/pistas
++    // (no al abrir proyectos: ahí `restore_playback` está apagado).
++    renderer.snap_sink = Some(shared.clone());
++    if shared
++        .restore_playback
++        .swap(false, std::sync::atomic::Ordering::Relaxed)
++    {
++        let removed = shared
++            .restore_removed_track
++            .swap(usize::MAX, std::sync::atomic::Ordering::Relaxed);
++        let snap = shared
++            .playback_snap
++            .lock()
++            .ok()
++            .and_then(|mut g| g.take());
++        if let Some(snap) = snap {
++            let rm = if removed == usize::MAX { None } else { Some(removed) };
++            let mut ev = Vec::with_capacity(MAX_TRACKS);
++            renderer.engine.restore(&snap, rm, &mut ev);
++            renderer.restore_events = ev;
++        }
++    }
+ 
+     let cb_shared = shared.clone();
+     let cb_shared2 = shared.clone();
+diff --git a/engine/src/clip_engine.rs b/engine/src/clip_engine.rs
+index cf5c1ba..67c6e1d 100644
+--- a/engine/src/clip_engine.rs
++++ b/engine/src/clip_engine.rs
+@@ -79,6 +79,18 @@ struct PendingTrigger {
+     restart: bool,
+ }
+ 
++/// Estado de reproducción del motor de clips (POD) para conservarlo cuando el audio se
++/// reinicia (p. ej. al quitar o añadir un plugin): sin esto el motor nuevo arranca vacío y la
++/// reproducción se detiene.
++#[derive(Clone, Copy)]
++pub struct PlaybackSnapshot {
++    active: [Option<ActiveClip>; MAX_TRACKS],
++    pending: [Option<PendingTrigger>; MAX_TRACKS],
++    global_ticks: u64,
++    timeline_base: u64,
++    fractional: f64,
++}
++
+ pub struct ClipEngine {
+     active: [Option<ActiveClip>; MAX_TRACKS],
+     pending: [Option<PendingTrigger>; MAX_TRACKS],
+@@ -123,6 +135,56 @@ impl ClipEngine {
+         }
+     }
+ 
++    /// Copia el estado de reproducción (para reanudarlo tras reiniciar el audio).
++    pub fn snapshot(&self) -> PlaybackSnapshot {
++        PlaybackSnapshot {
++            active: self.active,
++            pending: self.pending,
++            global_ticks: self.global_ticks,
++            timeline_base: self.timeline_base,
++            fractional: self.fractional,
++        }
++    }
++
++    /// Reanuda desde `snap`. `removed_track`: pista eliminada justo antes del reinicio (las
++    /// siguientes suben un puesto y la eliminada no suena). Devuelve, en `out`, un
++    /// `StateChange::Playing` por clip activo para que el audio recree sus voces.
++    pub fn restore(
++        &mut self,
++        snap: &PlaybackSnapshot,
++        removed_track: Option<usize>,
++        out: &mut Vec<ClipEvent>,
++    ) {
++        self.global_ticks = snap.global_ticks;
++        self.timeline_base = snap.timeline_base;
++        self.fractional = snap.fractional;
++        for t in 0..MAX_TRACKS {
++            let src = match removed_track {
++                Some(r) if t >= r => t + 1,
++                _ => t,
++            };
++            let (a, p) = if src < MAX_TRACKS {
++                (snap.active[src], snap.pending[src])
++            } else {
++                (None, None)
++            };
++            self.pending[t] = p;
++            self.active[t] = a.map(|mut a| {
++                a.track = t as u8;
++                a
++            });
++            if let Some(a) = self.active[t] {
++                if matches!(a.state, ClipState::Playing | ClipState::Stopping) {
++                    out.push(ClipEvent::StateChange {
++                        track: t as u8,
++                        scene: a.scene,
++                        new_state: ClipState::Playing,
++                    });
++                }
++            }
++        }
++    }
++
+     /// Actualiza el ciclo de Groove Machine (llamar cada bloque desde el audio).
+     pub fn set_groove_loop_ticks(&mut self, ticks: u32) {
+         self.groove_loop_ticks = ticks;
+diff --git a/engine/src/shared.rs b/engine/src/shared.rs
+index 05f6db7..d6e7d21 100644
+--- a/engine/src/shared.rs
++++ b/engine/src/shared.rs
+@@ -170,6 +170,12 @@ pub struct SessionShared {
+     pub loader_stop: AtomicBool,
+     /// La UI pide reiniciar el stream (cambio de plugins CLAP).
+     pub audio_restart: AtomicBool,
++    /// Estado de reproducción que el motor de audio saliente deja al destruirse.
++    pub playback_snap: Mutex<Option<crate::clip_engine::PlaybackSnapshot>>,
++    /// El próximo arranque de audio debe reanudar la reproducción (reinicio por plugins/pistas).
++    pub restore_playback: AtomicBool,
++    /// Pista eliminada justo antes del reinicio (`usize::MAX` = ninguna): reajusta el snapshot.
++    pub restore_removed_track: std::sync::atomic::AtomicUsize,
+     /// Motor de patrones de Caja: calendario + step publicado.
+     pub caja_sched: Arc<CajaSchedulerShared>,
+     /// Almacén de muestras de Groove Machine. Compartido con el loader y la
+@@ -422,6 +428,9 @@ impl SessionShared {
+             remote_learn: Mutex::new(None),
+             loader_stop: AtomicBool::new(false),
+             audio_restart: AtomicBool::new(false),
++            playback_snap: Mutex::new(None),
++            restore_playback: AtomicBool::new(false),
++            restore_removed_track: std::sync::atomic::AtomicUsize::new(usize::MAX),
+             caja_sched: groove_sched.clone(),
+             caja_store: Arc::new(CajaStore::new()),
+             groove: groove_model,
+diff --git a/ui/src/view.rs b/ui/src/view.rs
+index 2867b5a..ad4b0e9 100644
+--- a/ui/src/view.rs
++++ b/ui/src/view.rs
+@@ -2616,6 +2616,9 @@ impl SessionView {
+         }
+         if actions.remove_track {
+             let sel = { shared.state.lock().unwrap().selected_track };
++            // Paso de historial propio ANTES de borrar: deshacer devuelve la pista aunque se
++            // pulse enseguida (sin esperar a la agrupación de 0,35 s).
++            self.history_push_now(shared);
+             if remove_track_at(shared, sel) {
+                 self.msg = format!("Pista {} eliminada", sel + 1);
+             } else {
+@@ -4492,9 +4495,18 @@ fn add_track_at_end(shared: &SessionShared) -> bool {
+ }
+ 
+ /// Elimina la pista `idx` si queda más de una. Devuelve true si se eliminó.
++///
++/// Además de quitarla de la sesión hay que reajustar todo lo que se indexa por pista:
++/// - los almacenes de muestras y notas por slot (si no, la pista que baja un puesto hereda el
++///   audio de la eliminada y suena como «clip fantasma» junto a su propio clip),
++/// - el estado de clips del hilo de audio (rt),
++/// - las referencias a pistas de la sesión (clips del arranger, grupos, salidas, sidechain),
++/// - el motor de audio: se reinicia (los plugins se cargan por índice de pista) conservando la
++///   reproducción en curso.
+ fn remove_track_at(shared: &SessionShared, idx: usize) -> bool {
+-    shared.edit(|st| {
++    let ok = shared.edit(|st| {
+         if st.tracks.len() > 1 && idx < st.tracks.len() {
++            let rid = st.tracks[idx].id;
+             st.tracks.remove(idx);
+             if st.selected_track >= st.tracks.len() {
+                 st.selected_track = st.tracks.len().saturating_sub(1);
+@@ -4508,11 +4520,76 @@ fn remove_track_at(shared: &SessionShared, idx: usize) -> bool {
+                     Some((t, s))
+                 };
+             }
++            // Clips del arranger de la pista eliminada y referencias a su id.
++            st.arrangement.clips.retain(|c| c.track_id != rid);
++            for g in st.arrangement.groups.iter_mut() {
++                g.track_ids.retain(|&x| x != rid);
++            }
++            for tr in st.tracks.iter_mut() {
++                if tr.output == Some(rid) {
++                    tr.output = None;
++                }
++            }
++            // Fuente de sidechain (índice de pista): la eliminada se suelta y las siguientes
++            // suben un puesto.
++            let fix = |sc: &mut Option<u8>| {
++                if let Some(i) = *sc {
++                    if i as usize == idx {
++                        *sc = None;
++                    } else if i as usize > idx && i != 255 {
++                        *sc = Some(i - 1);
++                    }
++                }
++            };
++            for tr in st.tracks.iter_mut() {
++                for sl in tr.note_fx_chain.iter_mut().chain(tr.fx_chain.iter_mut()) {
++                    fix(&mut sl.sidechain_source);
++                }
++            }
++            for sl in st
++                .master_fx_chain
++                .iter_mut()
++                .chain(st.groove_fx_chain.iter_mut())
++            {
++                fix(&mut sl.sidechain_source);
++            }
+             true
+         } else {
+             false
+         }
+-    })
++    });
++    if ok {
++        // Reindexar los almacenes por slot: lo de la pista idx+1 pasa a idx, etc.
++        for t in idx..MAX_TRACKS - 1 {
++            for s in 0..lanzadera_core::MAX_SCENES {
++                match shared.notes.load(t + 1, s) {
++                    Some(a) => shared.notes.store(t, s, a),
++                    None => shared.notes.clear(t, s),
++                }
++                match shared.samples.load(t + 1, s) {
++                    Some(a) => shared.samples.store(t, s, a),
++                    None => shared.samples.clear(t, s),
++                }
++                let st = shared.rt.clip_state(t + 1, s);
++                shared.rt.set_clip_state(t, s, st);
++            }
++        }
++        for s in 0..lanzadera_core::MAX_SCENES {
++            shared.notes.clear(MAX_TRACKS - 1, s);
++            shared.samples.clear(MAX_TRACKS - 1, s);
++            shared
++                .rt
++                .set_clip_state(MAX_TRACKS - 1, s, lanzadera_core::ClipState::Empty);
++        }
++        // Reiniciar el audio (plugins por índice) y que la reproducción continúe sin la pista.
++        shared
++            .restore_removed_track
++            .store(idx, std::sync::atomic::Ordering::Relaxed);
++        shared
++            .audio_restart
++            .store(true, std::sync::atomic::Ordering::Relaxed);
++    }
++    ok
+ }
+ 
+ /// Reparto horizontal de la fila superior del Groove Machine (pads | editor de
+diff --git a/ui/src/view/project.rs b/ui/src/view/project.rs
+index 71cdbd7..07c18c2 100644
+--- a/ui/src/view/project.rs
++++ b/ui/src/view/project.rs
+@@ -316,9 +316,42 @@ impl SessionView {
+             }
+             m
+         };
++        // Firma de plugins por pista (instrumento, Note FX, FX) y de los buses: si cambia (o
++        // cambia el número de pistas) el motor de audio debe recargarlos, porque se cargan por
++        // índice de pista al arrancar. Sin esto, deshacer «eliminar pista» o «quitar plugin»
++        // dejaba la sesión restaurada pero con el audio de antes.
++        let audio_sig = |st: &lanzadera_core::SessionState| -> String {
++            let mut v = format!("{}|", st.tracks.len());
++            for tr in st.tracks.iter() {
++                v.push_str(tr.plugin_path.as_deref().unwrap_or(""));
++                v.push('#');
++                for sl in tr.note_fx_chain.iter() {
++                    v.push_str(&sl.path);
++                    v.push(',');
++                }
++                v.push('#');
++                for sl in tr.fx_chain.iter() {
++                    v.push_str(&sl.path);
++                    v.push(',');
++                }
++                v.push(';');
++            }
++            for sl in st.master_fx_chain.iter().chain(st.groove_fx_chain.iter()) {
++                v.push_str(&sl.path);
++                v.push(',');
++            }
++            v
++        };
+         let before_audio = audio_map(&shared.state.lock().unwrap_or_else(|e| e.into_inner()));
++        let before_sig = audio_sig(&shared.state.lock().unwrap_or_else(|e| e.into_inner()));
+         let after_audio = audio_map(&st);
++        let restart_audio = audio_sig(&st) != before_sig;
+         shared.edit(|cur| *cur = st);
++        if restart_audio {
++            shared
++                .audio_restart
++                .store(true, std::sync::atomic::Ordering::Relaxed);
++        }
+         for (&(t, s), path) in after_audio.iter() {
+             if before_audio.get(&(t, s)) != Some(path) {
+                 shared.request_load(t, s, path.clone());

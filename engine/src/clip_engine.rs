@@ -79,6 +79,18 @@ struct PendingTrigger {
     restart: bool,
 }
 
+/// Estado de reproducción del motor de clips (POD) para conservarlo cuando el audio se
+/// reinicia (p. ej. al quitar o añadir un plugin): sin esto el motor nuevo arranca vacío y la
+/// reproducción se detiene.
+#[derive(Clone, Copy)]
+pub struct PlaybackSnapshot {
+    active: [Option<ActiveClip>; MAX_TRACKS],
+    pending: [Option<PendingTrigger>; MAX_TRACKS],
+    global_ticks: u64,
+    timeline_base: u64,
+    fractional: f64,
+}
+
 pub struct ClipEngine {
     active: [Option<ActiveClip>; MAX_TRACKS],
     pending: [Option<PendingTrigger>; MAX_TRACKS],
@@ -120,6 +132,56 @@ impl ClipEngine {
             restart_q: None,
             force_restart: false,
             quantize_align_full_cycle: false,
+        }
+    }
+
+    /// Copia el estado de reproducción (para reanudarlo tras reiniciar el audio).
+    pub fn snapshot(&self) -> PlaybackSnapshot {
+        PlaybackSnapshot {
+            active: self.active,
+            pending: self.pending,
+            global_ticks: self.global_ticks,
+            timeline_base: self.timeline_base,
+            fractional: self.fractional,
+        }
+    }
+
+    /// Reanuda desde `snap`. `removed_track`: pista eliminada justo antes del reinicio (las
+    /// siguientes suben un puesto y la eliminada no suena). Devuelve, en `out`, un
+    /// `StateChange::Playing` por clip activo para que el audio recree sus voces.
+    pub fn restore(
+        &mut self,
+        snap: &PlaybackSnapshot,
+        removed_track: Option<usize>,
+        out: &mut Vec<ClipEvent>,
+    ) {
+        self.global_ticks = snap.global_ticks;
+        self.timeline_base = snap.timeline_base;
+        self.fractional = snap.fractional;
+        for t in 0..MAX_TRACKS {
+            let src = match removed_track {
+                Some(r) if t >= r => t + 1,
+                _ => t,
+            };
+            let (a, p) = if src < MAX_TRACKS {
+                (snap.active[src], snap.pending[src])
+            } else {
+                (None, None)
+            };
+            self.pending[t] = p;
+            self.active[t] = a.map(|mut a| {
+                a.track = t as u8;
+                a
+            });
+            if let Some(a) = self.active[t] {
+                if matches!(a.state, ClipState::Playing | ClipState::Stopping) {
+                    out.push(ClipEvent::StateChange {
+                        track: t as u8,
+                        scene: a.scene,
+                        new_state: ClipState::Playing,
+                    });
+                }
+            }
         }
     }
 

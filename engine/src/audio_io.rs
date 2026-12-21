@@ -348,8 +348,10 @@ impl AudioHandle {
         }
 
         // Reflejar cambios de GUI -> parámetros expuestos (ventana params / Device).
+        // Limitado a ~8 Hz: leer todos los parámetros cada frame bloqueaba el hilo principal.
+        let reflect = crate::clap_gui::reflect_due();
         for (t, inst) in self.instances.iter_mut() {
-            if crate::clap_gui::state(*t).1 {
+            if reflect && crate::clap_gui::state(*t).1 {
                 let params = crate::clap_host::read_params(inst);
                 if !params.is_empty() {
                     let v: Vec<(String, String, f32)> = params
@@ -361,7 +363,7 @@ impl AudioHandle {
             }
         }
         for (id, inst) in self.fx_instances.iter_mut() {
-            if crate::clap_gui::state(*id).1 {
+            if reflect && crate::clap_gui::state(*id).1 {
                 let params = crate::clap_host::read_params(inst);
                 if !params.is_empty() {
                     if let Some((t, kind, slot)) = crate::clap_gui::gui_id_slot(*id) {
@@ -390,7 +392,7 @@ impl AudioHandle {
         }
         #[cfg(feature = "vst3")]
         for (t, handle) in self.vst3_handles.iter() {
-            if crate::clap_gui::state(*t).1 {
+            if reflect && crate::clap_gui::state(*t).1 {
                 if let Ok(pl) = handle.try_lock() {
                     let params = crate::vst3_slot::describe_params(&pl);
                     if !params.is_empty() {
@@ -406,7 +408,7 @@ impl AudioHandle {
         }
         #[cfg(feature = "vst3")]
         for (id, handle) in self.fx_vst3_handles.iter() {
-            if crate::clap_gui::state(*id).1 {
+            if reflect && crate::clap_gui::state(*id).1 {
                 if let Ok(pl) = handle.try_lock() {
                     let params = crate::vst3_slot::describe_params(&pl);
                     if !params.is_empty() {
@@ -440,6 +442,12 @@ impl AudioHandle {
         let Some(t) = crate::clap_gui::take_request() else {
             return;
         };
+        // Abrir una GUI recién cerrada: esperar a que el plugin termine de desmontar la
+        // anterior (ventana, hilo, contexto GL). La petición se reencola y se reintenta.
+        if !crate::clap_gui::state(t).1 && crate::clap_gui::reopen_wait(t).is_some() {
+            crate::clap_gui::request_toggle(t);
+            return;
+        }
         let title = if t == crate::clap_gui::MASTER_BUS {
             "Lanzadera · Master FX".to_string()
         } else if t == crate::clap_gui::GROOVE_BUS {
@@ -712,6 +720,10 @@ fn recorded_duration(overdub: bool, loop_ticks: u32, start: u32, now: u32) -> u3
 
 pub(crate) struct Renderer {
     engine: ClipEngine,
+    /// Para dejar el estado de reproducción al destruirse el motor (reinicio de audio).
+    snap_sink: Option<std::sync::Arc<SessionShared>>,
+    /// Eventos de reanudación que se inyectan en el primer bloque tras un reinicio.
+    restore_events: Vec<ClipEvent>,
     arrange: crate::arrange_engine::ArrangeEngine,
     arrange_rt_arc: Option<std::sync::Arc<crate::arrange_engine::ArrangementRt>>,
     synth: Synth,
@@ -873,6 +885,11 @@ fn bus_label(t: usize) -> String {
 #[cfg(feature = "clap")]
 impl Drop for Renderer {
     fn drop(&mut self) {
+        if let Some(sh) = &self.snap_sink {
+            if let Ok(mut g) = sh.playback_snap.lock() {
+                *g = Some(self.engine.snapshot());
+            }
+        }
         if let Some(tx) = &self.retire {
             for slot in self.plugins.iter_mut() {
                 if let Some(p) = slot.take() {
@@ -924,6 +941,8 @@ impl Renderer {
     ) -> Self {
         Self {
             engine: ClipEngine::new(sample_rate as f64),
+            snap_sink: None,
+            restore_events: Vec::new(),
             arrange: crate::arrange_engine::ArrangeEngine::new(),
             arrange_rt_arc: None,
             synth: Synth::new(sample_rate as f32),
@@ -2021,6 +2040,10 @@ impl Renderer {
             &mut self.events,
         );
         self.arrange_rt_arc = rt_arc.clone();
+        if !self.restore_events.is_empty() {
+            // Primer bloque tras reiniciar el audio: recrea las voces de los clips que sonaban.
+            self.events.extend(self.restore_events.drain(..));
+        }
         for f in 0..frames {
             self.engine
                 .process(audio, &shared.trig_rx, &mut self.events, 1);
@@ -4062,6 +4085,28 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         #[cfg(feature = "clap")] retire_tx,
     );
     let _ = &mut renderer;
+    // Reanudar la reproducción si este arranque viene de un reinicio por plugins/pistas
+    // (no al abrir proyectos: ahí `restore_playback` está apagado).
+    renderer.snap_sink = Some(shared.clone());
+    if shared
+        .restore_playback
+        .swap(false, std::sync::atomic::Ordering::Relaxed)
+    {
+        let removed = shared
+            .restore_removed_track
+            .swap(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+        let snap = shared
+            .playback_snap
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(snap) = snap {
+            let rm = if removed == usize::MAX { None } else { Some(removed) };
+            let mut ev = Vec::with_capacity(MAX_TRACKS);
+            renderer.engine.restore(&snap, rm, &mut ev);
+            renderer.restore_events = ev;
+        }
+    }
 
     let cb_shared = shared.clone();
     let cb_shared2 = shared.clone();

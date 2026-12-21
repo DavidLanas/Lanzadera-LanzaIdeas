@@ -96,7 +96,15 @@
 
 | Tecla | Acción |
 |---|---|
-| *(sin atajos por ahora)* | — |
+| `Ctrl/Cmd+Shift+Z` | Rehacer |
+| `Ctrl/Cmd+Z` | Deshacer |
+| `Ctrl/Cmd+Y` | Rehacer |
+| `V` | Herramienta Puntero (muestra) |
+| `S` | Herramienta Selección (muestra) |
+| `K` | Herramienta Cuchillo (muestra) |
+| `Ctrl/Cmd+E` | Dividir en la selección (muestra) |
+| `Delete` | Borrar clip / pieza (muestra) |
+| `F` | Ajustar vista (muestra) |
 
 ## Groove / Step Sequencer
 
