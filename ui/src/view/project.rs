@@ -89,10 +89,34 @@ impl SessionView {
     }
 
     pub fn project_open(&mut self, shared: &SessionShared, path: String) {
+        self.project_open_inner(shared, path, false);
+    }
+
+    /// Pantalla de bienvenida: proyecto nuevo con la disposición de fábrica.
+    pub fn welcome_new(&mut self, shared: &SessionShared) {
+        self.project_new(shared);
+    }
+
+    /// Pantalla de bienvenida: diálogo «Abrir…».
+    pub fn welcome_open_dialog(&mut self, shared: &SessionShared) {
+        self.request_action(shared, PendingAction::Open);
+    }
+
+    /// Pantalla de bienvenida: parte de una plantilla. Se carga como un proyecto cualquiera pero
+    /// queda «sin título» (no se añade a recientes y Guardar pide un nombre nuevo).
+    pub fn welcome_open_template(&mut self, shared: &SessionShared, path: String) {
+        self.project_open_inner(shared, path, true);
+    }
+
+    fn project_open_inner(&mut self, shared: &SessionShared, path: String, as_template: bool) {
         self.msg = match shared.load_from_file(&path) {
             Ok(()) => {
-                self.project_path = path.clone();
-                self.push_recent(&path);
+                if as_template {
+                    self.project_path = "sin_titulo.lanzadera".into();
+                } else {
+                    self.project_path = path.clone();
+                    self.push_recent(&path);
+                }
                 self.window_layout_apply_frames = 3;
                 self.apply_window_layout_from_state(shared);
                 let groove_msg = self.apply_groove_samples_root_from_state(shared);
@@ -102,10 +126,11 @@ impl SessionView {
                     .audio_restart
                     .store(true, std::sync::atomic::Ordering::Relaxed);
                 self.reset_dirty_baseline();
+                let what = if as_template { "Plantilla" } else { "Abierto" };
                 if groove_msg.is_empty() {
-                    format!("Abierto {}", path)
+                    format!("{} {}", what, path)
                 } else {
-                    format!("Abierto {} — {}", path, groove_msg)
+                    format!("{} {} — {}", what, path, groove_msg)
                 }
             }
             Err(e) => format!("⚠ No se pudo abrir: {}", e),

@@ -930,6 +930,23 @@ impl SessionShared {
         ) {
             let _ = self.trig_rx.push(resolved.encode());
         }
+        // Overdub sobre un clip parado: el reductor del núcleo lo deja anotado y aquí se le
+        // pide al motor que lo lance (con su quantize), igual que un LaunchClip normal.
+        let overdub_launch = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending_engine_launch
+            .take();
+        if let Some((t, s)) = overdub_launch {
+            let _ = self.trig_rx.push(
+                ControlCmd::LaunchClip {
+                    track: t as u8,
+                    scene: s as u8,
+                }
+                .encode(),
+            );
+        }
         if matches!(
             resolved,
             ControlCmd::LiveNoteOn { .. }

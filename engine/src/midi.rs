@@ -123,6 +123,14 @@ impl MidiVoice {
         Self::new_with_seed_pass(data, loop_ticks, start_tick, seed, pass, steps_len, steps_mask)
     }
 
+    /// Cambia las notas del clip en vivo (overdub, edición en el piano roll) sin tocar el
+    /// estado de reproducción: solo si el `Arc` es otro, así que es barato llamarla cada bloque.
+    pub fn refresh_data(&mut self, data: Arc<MidiNoteData>) {
+        if !Arc::ptr_eq(&self.data, &data) {
+            self.data = data;
+        }
+    }
+
     pub fn set_loop_steps(&mut self, len: u8, mask: u8) {
         self.steps_len = len.clamp(1, 8);
         self.steps_mask = if mask == 0 { 0b1 } else { mask };

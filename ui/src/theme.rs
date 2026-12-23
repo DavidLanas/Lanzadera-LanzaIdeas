@@ -83,8 +83,8 @@ impl Density {
     }
     pub fn button_padding(self) -> egui::Vec2 {
         match self {
-            Density::Compact => egui::vec2(6.0, 2.0),
-            Density::Comfortable => egui::vec2(8.0, 4.0),
+            Density::Compact => egui::vec2(8.0, 3.0),
+            Density::Comfortable => egui::vec2(10.0, 5.0),
         }
     }
     pub fn as_str(self) -> &'static str {
@@ -1055,9 +1055,14 @@ pub fn apply_mode(ctx: &egui::Context, mode: ExtendedThemeMode) {
 
     let mut s = (*ctx.style()).clone();
     s.spacing.item_spacing = vec2(6.0, 5.0);
-    s.spacing.button_padding = vec2(8.0, 4.0);
-    s.spacing.indent = 12.0;
-    s.spacing.interact_size.y = 24.0;
+    s.spacing.button_padding = vec2(10.0, 5.0);
+    s.spacing.indent = 14.0;
+    s.spacing.interact_size.y = 26.0;
+    // Aire entre el texto y los bordes de ventanas, menús y tooltips (antes iba pegado).
+    s.spacing.window_margin = egui::Margin::same(14.0);
+    s.spacing.menu_margin = egui::Margin::symmetric(8.0, 6.0);
+    s.spacing.menu_spacing = 3.0;
+    s.spacing.tooltip_width = 360.0;
     s.text_styles
         .insert(egui::TextStyle::Body, egui::FontId::proportional(13.5));
     s.text_styles

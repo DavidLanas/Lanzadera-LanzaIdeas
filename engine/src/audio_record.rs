@@ -47,6 +47,10 @@ pub struct RecordedClip {
     pub samples: Vec<f32>,
     pub sample_rate: u32,
     pub channels: u16,
+    /// Posición del clip (frames desde el inicio de su loop) cuando empezó la toma.
+    pub phase_frames: usize,
+    /// Overdub sobre un clip con audio: la toma se SUMA al audio existente en vez de sustituirlo.
+    pub mix_into_existing: bool,
 }
 
 struct Active {
@@ -54,6 +58,8 @@ struct Active {
     scene: usize,
     channels: u16,
     sample_rate: u32,
+    phase_frames: usize,
+    mix_into_existing: bool,
 }
 
 pub struct RecordEngine {
@@ -85,7 +91,15 @@ impl RecordEngine {
 
     /// Arma la grabacion. Si no hay buffer con capacidad, se rechaza con
     /// aviso: nunca se asigna memoria en el callback de audio.
-    pub fn start_recording(&mut self, track: usize, scene: usize, channels: u16, sample_rate: u32) {
+    pub fn start_recording(
+        &mut self,
+        track: usize,
+        scene: usize,
+        channels: u16,
+        sample_rate: u32,
+        phase_frames: usize,
+        mix_into_existing: bool,
+    ) {
         if self.active.is_some() {
             return;
         }
@@ -104,6 +118,8 @@ impl RecordEngine {
             scene,
             channels,
             sample_rate,
+            phase_frames,
+            mix_into_existing,
         });
     }
 
@@ -129,6 +145,8 @@ impl RecordEngine {
             samples: filled,
             sample_rate: a.sample_rate,
             channels: a.channels,
+            phase_frames: a.phase_frames,
+            mix_into_existing: a.mix_into_existing,
         })
     }
 

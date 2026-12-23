@@ -3947,11 +3947,14 @@ impl SessionView {
         } else {
             egui::Stroke::new(1.0, theme().strip_border)
         };
+        // Y donde empieza el fader/medidor: el tinte de color de pista llega hasta justo antes,
+        // sin pisar el indicador de nivel.
+        let mut fader_top_y = f32::NAN;
         let frame_resp = egui::Frame::none()
             .fill(theme().strip_bg)
             .rounding(Rounding::same(6.0))
             .stroke(border)
-            .inner_margin(6.0)
+            .inner_margin(8.0)
             .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(strip_w);
@@ -4012,6 +4015,7 @@ impl SessionView {
                 if raw_peak >= 0.98 { self.meter_clip_latch[peak_idx] = true; }
                 let hold = self.meter_peak_hold[peak_idx];
                 let clip = self.meter_clip_latch[peak_idx];
+                fader_top_y = ui.cursor().top();
                 if widgets::fader_mixer(ui, &mut vol, 120.0, level, eff_vol, wide, meter_scale, hold, clip) {
                     cmds.push(match track {
                         Some(t) => ControlCmd::SetVolume { track: t as u8, value: vol },
@@ -4136,16 +4140,57 @@ impl SessionView {
                 let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.tracks.get(t).map(|tr| egui::Color32::from_rgb(tr.color[0], tr.color[1], tr.color[2])).unwrap_or(theme().strip_bg)
             };
-            // Altura hasta justo antes del fader (fader mide 120px y está al fondo).
-            let top_h = (rect.height() - 150.0).clamp(90.0, rect.height() * 0.62);
-            let top = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + top_h));
-            ui.painter().rect_filled(top, egui::Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 }, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 58));
-            let y = top.max.y;
-            ui.painter().line_segment([egui::pos2(rect.left()+4.0, y), egui::pos2(rect.right()-4.0, y)], egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 110)));
+            // Tinte de la pista: franja de color arriba + degradado suave que termina ANTES del
+            // fader. Antes la altura se calculaba con un número fijo (alto − 150) y, según los
+            // controles visibles, el color tapaba la parte alta del medidor de dB.
+            let fy = if fader_top_y.is_finite() {
+                fader_top_y
+            } else {
+                rect.min.y + (rect.height() - 150.0).max(90.0)
+            };
+            let bottom = (fy - 5.0).max(rect.min.y + 24.0);
+            let inner = Rect::from_min_max(
+                egui::pos2(rect.min.x + 1.0, rect.min.y + 1.0),
+                egui::pos2(rect.max.x - 1.0, bottom),
+            );
+            let bar = Rect::from_min_size(inner.min, egui::vec2(inner.width(), 4.0));
+            ui.painter().rect_filled(
+                bar,
+                egui::Rounding { nw: 5.0, ne: 5.0, sw: 0.0, se: 0.0 },
+                col,
+            );
+            let grad = Rect::from_min_max(egui::pos2(inner.min.x, inner.min.y + 4.0), inner.max);
+            let c_top = egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 78);
+            let c_bot = egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 10);
+            let mut mesh = egui::epaint::Mesh::default();
+            mesh.colored_vertex(grad.left_top(), c_top);
+            mesh.colored_vertex(grad.right_top(), c_top);
+            mesh.colored_vertex(grad.right_bottom(), c_bot);
+            mesh.colored_vertex(grad.left_bottom(), c_bot);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            ui.painter().add(egui::Shape::mesh(mesh));
+            ui.painter().line_segment(
+                [egui::pos2(rect.left() + 6.0, bottom), egui::pos2(rect.right() - 6.0, bottom)],
+                egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 90)),
+            );
         } else {
-            let top_h = (rect.height() - 150.0).clamp(70.0, rect.height() * 0.45);
-            let top = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + top_h));
-            ui.painter().rect_filled(top, egui::Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 }, egui::Color32::from_rgba_unmultiplied(120, 120, 130, 24));
+            // MASTER: tinte neutro con el mismo criterio (termina antes del fader).
+            let fy = if fader_top_y.is_finite() {
+                fader_top_y
+            } else {
+                rect.min.y + (rect.height() - 150.0).max(70.0)
+            };
+            let bottom = (fy - 5.0).max(rect.min.y + 24.0);
+            let top = Rect::from_min_max(
+                egui::pos2(rect.min.x + 1.0, rect.min.y + 1.0),
+                egui::pos2(rect.max.x - 1.0, bottom),
+            );
+            ui.painter().rect_filled(
+                top,
+                egui::Rounding { nw: 5.0, ne: 5.0, sw: 0.0, se: 0.0 },
+                egui::Color32::from_rgba_unmultiplied(120, 120, 130, 26),
+            );
         }
         // Solo clic cambia foco/inspector (no hover).
         if frame_resp.response.clicked() {

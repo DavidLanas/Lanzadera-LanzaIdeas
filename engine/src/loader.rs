@@ -237,6 +237,104 @@ fn rec_latency_frames(sample_rate: u32) -> usize {
     ((ms.max(0.0) / 1000.0) * sample_rate as f32) as usize
 }
 
+/// Suma una toma mono (`take`) sobre el audio existente (`base`, entrelazado, `ch` canales) en
+/// la posición `start` (frames desde el inicio del archivo), dando la vuelta dentro de
+/// `loop_start..loop_start+loop_len`. `lat` adelanta la toma esos frames (compensación de
+/// latencia). Función pura (sin E/S) para poder probarla.
+pub(crate) fn mix_take_into(
+    base: &[f32],
+    ch: usize,
+    take: &[f32],
+    start: usize,
+    loop_start: usize,
+    loop_len: usize,
+    lat: usize,
+) -> Vec<f32> {
+    let ch = ch.max(1);
+    let frames = base.len() / ch;
+    let mut out = base.to_vec();
+    if frames == 0 || loop_len == 0 {
+        return out;
+    }
+    let loop_start = loop_start.min(frames - 1);
+    let loop_len = loop_len.min(frames - loop_start).max(1);
+    for (i, &v) in take.iter().enumerate() {
+        // posición dentro del loop, con la latencia restada y dando la vuelta
+        let pos = (start + i + loop_len - (lat % loop_len)) % loop_len;
+        let f = loop_start + pos;
+        for c in 0..ch {
+            out[f * ch + c] += v;
+        }
+    }
+    out
+}
+
+static OVERDUB_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Overdub de audio: mezcla la toma con el audio que ya tiene el clip. Devuelve la ruta del WAV
+/// mezclado si se pudo (el clip conserva largo, loop y arranque).
+fn mix_overdub_take(
+    shared: &SessionShared,
+    t: usize,
+    s: usize,
+    clip: &crate::audio_record::RecordedClip,
+    lat_frames: usize,
+) -> Option<String> {
+    let existing = shared.samples.load(t, s)?;
+    let (tempo, bars, loop_start_sec, rate, warped) = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let c = st.tracks.get(t)?.clips.get(s)?.as_ref()?;
+        (
+            st.tempo.max(20.0),
+            c.loop_bars.max(1) as f64,
+            c.loop_start_sec.max(0.0) as f64,
+            c.playback_rate,
+            !c.warp_markers.is_empty(),
+        )
+    };
+    if (rate - 1.0).abs() > 1e-3 || warped {
+        eprintln!("[record] overdub de audio no disponible con velocidad ≠ 1 o warp: se sustituye");
+        return None;
+    }
+    let ch = existing.channels.max(1) as usize;
+    let frames = existing.data.len() / ch;
+    if frames == 0 {
+        return None;
+    }
+    let sr = existing.sample_rate.max(1) as f64;
+    // La toma está al sample rate del motor; si el archivo difiere se remuestrea (vecino).
+    let take: Vec<f32> = if clip.sample_rate == existing.sample_rate {
+        clip.samples.clone()
+    } else {
+        let ratio = sr / clip.sample_rate.max(1) as f64;
+        let n = (clip.samples.len() as f64 * ratio) as usize;
+        (0..n)
+            .map(|i| clip.samples[((i as f64 / ratio) as usize).min(clip.samples.len() - 1)])
+            .collect()
+    };
+    let loop_start = (loop_start_sec * sr) as usize;
+    let loop_len = ((bars * 240.0 / tempo) * sr) as usize;
+    let phase = (clip.phase_frames as f64 * sr / clip.sample_rate.max(1) as f64) as usize;
+    let lat = (lat_frames as f64 * sr / clip.sample_rate.max(1) as f64) as usize;
+    let mixed = mix_take_into(&existing.data, ch, &take, phase, loop_start, loop_len, lat);
+
+    let n = OVERDUB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let wav_path = format!("/tmp/lanzadera_ovd_{}_{}_{}.wav", t, s, n);
+    let spec = hound::WavSpec {
+        channels: ch as u16,
+        sample_rate: existing.sample_rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(&wav_path, spec).ok()?;
+    for &v in &mixed {
+        w.write_sample(v).ok()?;
+    }
+    w.finalize().ok()?;
+    println!("[record] overdub de audio mezclado: {}", wav_path);
+    Some(wav_path)
+}
+
 fn drain_rec_slot(shared: &SessionShared) {
     let taken = {
         let mut slot = crate::audio_io::REC_SLOT
@@ -255,6 +353,36 @@ fn drain_rec_slot(shared: &SessionShared) {
     // toma aparece en el arranque del loop siguiente).
     let lat_frames = rec_latency_frames(clip.sample_rate);
     let ch_n = clip.channels.max(1) as usize;
+
+    // Overdub sobre un clip que ya tiene audio: la toma se SUMA al audio existente.
+    if clip.mix_into_existing {
+        let take_peak = clip.samples.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+        if take_peak >= 0.0005 {
+            if let Some(wav_path) = mix_overdub_take(shared, t, s, &clip, lat_frames) {
+                shared.edit(|st| {
+                    if let Some(tr) = st.tracks.get_mut(t) {
+                        if let Some(Some(c)) = tr.clips.get_mut(s) {
+                            c.audio_path = Some(wav_path.clone());
+                        }
+                    }
+                });
+                if let Ok(mut q) = shared.load_queue.lock() {
+                    q.push_back(crate::shared::LoadRequest {
+                        track: t,
+                        scene: s,
+                        path: wav_path,
+                    });
+                }
+                crate::audio_record::recycle_buffer(clip.samples);
+                return;
+            }
+        } else {
+            println!("[record] overdub descartado por silencio");
+            crate::audio_record::recycle_buffer(clip.samples);
+            return;
+        }
+    }
+
     if lat_frames > 0 && lat_frames * ch_n < clip.samples.len() {
         clip.samples.rotate_left(lat_frames * ch_n);
         println!(
@@ -372,4 +500,44 @@ fn drain_rec_slot(shared: &SessionShared) {
     // Devolver el buffer al pool para que la siguiente grabacion no asigne
     // memoria en el callback RT. Estamos fuera de RT (hilo del loader).
     crate::audio_record::recycle_buffer(clip.samples);
+}
+
+#[cfg(test)]
+mod overdub_mix_tests {
+    use super::mix_take_into;
+
+    #[test]
+    fn la_toma_se_suma_en_su_posicion_y_da_la_vuelta_en_el_loop() {
+        // Base mono de 8 frames a 1.0; toma de 4 frames a 0.5 que empieza en el frame 6.
+        let base = vec![1.0f32; 8];
+        let take = vec![0.5f32; 4];
+        let out = mix_take_into(&base, 1, &take, 6, 0, 8, 0);
+        assert_eq!(out, vec![1.5, 1.5, 1.0, 1.0, 1.0, 1.0, 1.5, 1.5]);
+    }
+
+    #[test]
+    fn la_latencia_adelanta_la_toma_y_el_estereo_recibe_la_toma_mono_en_ambos_canales() {
+        let base = vec![0.0f32; 8]; // 4 frames estéreo
+        let take = vec![1.0f32, 0.0, 0.0, 0.0];
+        // empieza en el frame 1 con 1 frame de latencia: cae en el frame 0
+        let out = mix_take_into(&base, 2, &take, 1, 0, 4, 1);
+        assert_eq!(out, vec![1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn el_loop_de_un_archivo_mas_largo_respeta_su_inicio() {
+        // Archivo de 8 frames, loop de 4 frames desde el frame 2: nada fuera de 2..6.
+        let base = vec![0.0f32; 8];
+        let take = vec![1.0f32; 6];
+        let out = mix_take_into(&base, 1, &take, 0, 2, 4, 0);
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[1], 0.0);
+        assert_eq!(out[6], 0.0);
+        assert_eq!(out[7], 0.0);
+        // 6 frames de toma sobre un loop de 4: los 2 primeros se suman dos veces
+        assert_eq!(out[2], 2.0);
+        assert_eq!(out[3], 2.0);
+        assert_eq!(out[4], 1.0);
+        assert_eq!(out[5], 1.0);
+    }
 }

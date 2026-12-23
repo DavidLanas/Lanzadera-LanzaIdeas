@@ -44,6 +44,8 @@ struct LanzaderaApp {
     _kl_leds: Option<lanzadera_controller::keylab_leds::KeylabLedHandle>,
     #[allow(dead_code)] // El hilo vive hasta que el programa termina
     taps: Vec<Instant>,
+    /// Logo de arranque y ventana de bienvenida (None cuando ya terminaron o se desactivaron).
+    startup: Option<lanzadera_ui::welcome::Startup>,
 }
 
 impl LanzaderaApp {
@@ -390,6 +392,26 @@ impl LanzaderaApp {
 
 impl eframe::App for LanzaderaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Arranque: logo y ventana de bienvenida antes de enseñar el programa.
+        if let Some(st) = self.startup.as_mut() {
+            use lanzadera_ui::welcome::{StartupStep, WelcomeAction};
+            match st.show(ctx, &self.view.recent_projects) {
+                StartupStep::Pending => return,
+                StartupStep::Done(action) => {
+                    self.startup = None;
+                    match action {
+                        Some(WelcomeAction::New) => self.view.welcome_new(&self.shared),
+                        Some(WelcomeAction::Open) => self.view.welcome_open_dialog(&self.shared),
+                        Some(WelcomeAction::OpenPath(p)) => self.view.project_open(&self.shared, p),
+                        Some(WelcomeAction::OpenTemplate(p)) => {
+                            self.view.welcome_open_template(&self.shared, p)
+                        }
+                        None => {}
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        }
         // Reinicio del stream cuando cambia el set de plugins CLAP.
         self.service_midi();
         // Captura del estado de los plugins (guardar proyecto, autoguardado).
@@ -602,12 +624,14 @@ impl eframe::App for LanzaderaApp {
                 let overdub = st.overdub;
                 if let Some(tr) = st.tracks.get_mut(t) {
                     if let Some(Some(c)) = tr.clips.get_mut(s) {
+                        // Grabar sobre un clip que ya tiene notas es overdub: el largo no cambia.
+                        let had_content = !c.midi_notes.is_empty();
                         for n in &notes {
                             if n.note > 0 || n.vel > 0 {
                                 c.midi_notes.push(*n);
                             }
                         }
-                        if !overdub && tmax > 0 {
+                        if !overdub && !had_content && tmax > 0 {
                             let bars = ((tmax as u64 + lanzadera_core::TICKS_PER_BAR - 1)
                                 / lanzadera_core::TICKS_PER_BAR)
                                 .max(1) as u8;
@@ -735,6 +759,13 @@ fn main() {
     // LCD/LEDs del KeyLab activos por defecto (usa --no-keylab-leds para desactivar).
     let kl_leds_on = !args.iter().any(|a| a == "--no-keylab-leds");
     let project = args.iter().find(|a| !a.starts_with("--")).cloned();
+    // Pantalla de inicio: logo siempre; ventana de bienvenida solo sin proyecto en la línea de
+    // comandos y si el usuario no la desactivó. `--no-splash` salta ambas.
+    let no_splash = args.iter().any(|a| a == "--no-splash");
+    let show_welcome = !no_splash
+        && project.is_none()
+        && !args.iter().any(|a| a == "--no-welcome")
+        && !lanzadera_ui::welcome::welcome_disabled();
 
     let shared = SessionShared::new();
     if let Some(p) = &project {
@@ -835,6 +866,27 @@ fn main() {
                 lanzadera_engine::clap_services::mark_main_thread();
             }
 
+            // Logo de arranque (PNG incluido en el binario).
+            let logo = {
+                let bytes = include_bytes!("../assets/logo.png");
+                image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+                    .ok()
+                    .map(|img| {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        cc.egui_ctx.load_texture(
+                            "lanzadera_logo",
+                            egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
+                            egui::TextureOptions::LINEAR,
+                        )
+                    })
+            };
+            let startup = if no_splash {
+                None
+            } else {
+                Some(lanzadera_ui::welcome::Startup::new(logo, true, show_welcome))
+            };
+
             let initial_json = app_shared.snapshot_json().unwrap_or_else(|_| "{}".into());
             let initial_tab = ProjectTab { view: SessionView::default(), state_json: initial_json };
             Ok(Box::new(LanzaderaApp {
@@ -852,6 +904,7 @@ fn main() {
                 _leds: leds,
                 _kl_leds: kl_leds,
                 taps: Vec::new(),
+                startup,
             }))
         }),
     ) {

@@ -267,6 +267,10 @@ pub struct SessionState {
     /// detectar «grabación nueva sin haber parado la anterior».
     #[serde(skip)]
     pub rec_seq: u32,
+    /// Clip que el motor de audio debe lanzar tras el último comando (overdub sobre un clip
+    /// parado). Runtime: lo consume `SessionShared::apply_control`.
+    #[serde(skip)]
+    pub pending_engine_launch: Option<(usize, usize)>,
     // ── Arranger (formato v4; serde default = proyectos antiguos) ──
     /// Arranger / timeline completo (clips, sources, marcadores, automatización, vista).
     /// Groove Machine global `PatternId` bank (format v5). Existing `groove_json` Caja state still migrates.
@@ -377,6 +381,7 @@ impl Default for SessionState {
             window_layout: WindowLayoutState::default(),
             overdub: false,
             rec_seq: 0,
+            pending_engine_launch: None,
             groove_pattern_bank: crate::groove::GroovePatternBank::default(),
             arrangement: crate::arrangement::Arrangement::default(),
             arrangements: vec![crate::arrange_versions::ArrangementSlot {
@@ -893,7 +898,31 @@ impl SessionState {
                     // en esta pista, se detiene de inmediato antes de armar el
                     // nuevo destino. Regla de Session View inspirada en MAGDA
                     // (GPL-3): hybrid tracks + clip launching.
-                    self.stop_track_now(t);
+                    // Overdub sobre un clip que ya tiene contenido (MIDI o audio), estilo
+                    // Bitwig: el clip sigue sonando y lo nuevo se suma encima, con el largo del
+                    // loop intacto. Si estaba parado, se lanza y la grabación entra con él.
+                    let existing = self
+                        .tracks
+                        .get(t)
+                        .filter(|tr| !crate::track::is_groove_track(tr))
+                        .and_then(|tr| tr.clips.get(s))
+                        .and_then(|c| c.as_ref())
+                        .map(|c| {
+                            (
+                                !c.midi_notes.is_empty() || c.audio_path.is_some(),
+                                c.state == ClipState::Playing,
+                            )
+                        });
+                    let overdub_existing = matches!(existing, Some((true, _)));
+                    if overdub_existing {
+                        if !existing.map(|e| e.1).unwrap_or(false) {
+                            self.launch_clip(t, s);
+                            self.recording = true; // launch_clip desarma si había toma en la pista
+                            self.pending_engine_launch = Some((t, s));
+                        }
+                    } else {
+                        self.stop_track_now(t);
+                    }
 
                     if let Some(tr) = self.tracks.get_mut(t) {
                         if let Some(slot) = tr.clips.get_mut(s) {
@@ -908,7 +937,9 @@ impl SessionState {
                             // Con quantize ≠ Immediate la captura espera la
                             // frontera: el audio abre la puerta en ese tick.
                             if let Some(c) = slot.as_mut() {
-                                c.state = if q == Quantize::Immediate {
+                                c.state = if overdub_existing {
+                                    ClipState::Overdubbing
+                                } else if q == Quantize::Immediate {
                                     ClipState::Recording
                                 } else {
                                     ClipState::RecQueued

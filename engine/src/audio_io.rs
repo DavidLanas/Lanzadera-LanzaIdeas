@@ -1400,7 +1400,7 @@ impl Renderer {
     /// Overdub ON: envuelve en el loop del clip. Overdub OFF: grabación libre,
     /// el tick crece sin envolver para que el músico decida la duración.
     fn rec_tick(&self, audio: &SessionAudio, t: usize) -> u32 {
-        if !audio.overdub {
+        if !(audio.overdub || audio.rec_into_existing) {
             let abs = self
                 .engine
                 .global_ticks()
@@ -1427,7 +1427,13 @@ impl Renderer {
             .rec_clip
             .unwrap_or((audio.rec_track as usize, audio.rec_scene as usize));
         let now = self.rec_tick(audio, t);
-        let dur = recorded_duration(audio.overdub, audio.rec_loop_ticks, p.tick, now).max(1);
+        let dur = recorded_duration(
+            audio.overdub || audio.rec_into_existing,
+            audio.rec_loop_ticks,
+            p.tick,
+            now,
+        )
+        .max(1);
         let _ = shared.rec_rx.push(RecNote {
             track: t as u8,
             scene: sc as u8,
@@ -1864,6 +1870,17 @@ impl Renderer {
             let period = gcd(audio.rec_loop_ticks.max(1) as u64, groove_loop as u64);
             rec_q = (q / gcd(q, period) * period) as u32;
         }
+        // Overdub sobre un clip que YA está sonando: se graba al instante, sin esperar la
+        // frontera (como Bitwig). Si estaba parado, se lanza y la puerta espera con él.
+        if audio.rec_into_existing
+            && self
+                .engine
+                .active(audio.rec_track as usize)
+                .map(|a| a.scene == audio.rec_scene)
+                .unwrap_or(false)
+        {
+            rec_q = 0;
+        }
         // Anticipación de la puerta de captura. `rec_gate` se evalúa una vez por bloque con el
         // tick del INICIO del bloque, así que la puerta abría hasta un bloque después de la
         // frontera y descartaba las notas tocadas justo en el 1.1 (o un poco antes, por la
@@ -1912,7 +1929,12 @@ impl Renderer {
                 if !rec_live {
                     shared.rt.set_clip_state(rt_t, rt_s, ClipState::RecQueued);
                 } else if !self.rec_on {
-                    shared.rt.set_clip_state(rt_t, rt_s, ClipState::Recording);
+                    let st = if audio.rec_into_existing {
+                        ClipState::Overdubbing
+                    } else {
+                        ClipState::Recording
+                    };
+                    shared.rt.set_clip_state(rt_t, rt_s, st);
                 }
             } else {
                 let displaced =
@@ -1927,7 +1949,8 @@ impl Renderer {
         }
 
         // Final de grabación libre (overdub OFF): emitir marcador con duración real para ajustar loop_bars.
-        let free_rec_now = audio.recording && !audio.overdub;
+        // Sobre un clip con contenido el loop es fijo (overdub), con el ajuste global o sin él.
+        let free_rec_now = audio.recording && !(audio.overdub || audio.rec_into_existing);
         let was_free_midi = self.rec_free_midi.is_some();
         if let Some((ft, fs)) = self.rec_free_midi {
             if !(free_rec_now && rec_live) {
@@ -1963,7 +1986,7 @@ impl Renderer {
                     self.flush_rec_note(shared, audio, slot);
                 }
             }
-            if !audio.overdub {
+            if !(audio.overdub || audio.rec_into_existing) {
                 let _ = shared.rec_rx.push(RecNote {
                     track: t as u8,
                     scene: sc as u8,
@@ -1998,7 +2021,7 @@ impl Renderer {
             };
         }
         let mut force_stop_track: Option<usize> = None;
-        if rec_live && !old_rec_on {
+        if rec_live && !old_rec_on && !audio.rec_into_existing {
             force_stop_track = Some(audio.rec_track as usize);
             let now = gate_now;
             self.rec_origin_ticks = if rec_q > 0 {
@@ -2188,6 +2211,27 @@ impl Renderer {
 
             self.events.clear();
 
+            // Audio del clip activo: tras un overdub de audio el loader publica la mezcla nueva;
+            // se enchufa sin relanzar (mismo largo, la posición sale del playhead).
+            if f == 0 {
+                for t in 0..n {
+                    if let Some(a) = self.engine.active(t) {
+                        if self.voices[t].audio.is_some() {
+                            if let Some(cur) = shared.samples.load(t, a.scene as usize) {
+                                let same = self.voices[t]
+                                    .audio
+                                    .as_ref()
+                                    .map(|v| std::sync::Arc::ptr_eq(v, &cur))
+                                    .unwrap_or(false);
+                                if !same {
+                                    self.voices[t].audio = Some(cur);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Notas del clip activo (playhead del motor).
             for t in 0..n {
                 if audio.tracks[t].source_mode == 1 {
@@ -2200,6 +2244,13 @@ impl Renderer {
                     continue;
                 };
                 let meta = audio.clip_meta(t, a.scene as usize);
+                if f == 0 {
+                    // Las notas nuevas (overdub, piano roll) suenan en la siguiente pasada sin
+                    // relanzar el clip: la voz cambia de `Arc` si el almacén se actualizó.
+                    if let Some(cur) = shared.notes.load(t, a.scene as usize) {
+                        mv.refresh_data(cur);
+                    }
+                }
                 mv.set_loop_steps(meta.steps_len, meta.steps_mask);
                 self.midi_out.clear();
                 mv.advance(a.playhead, a.loop_ticks, &mut self.midi_out);
@@ -3344,8 +3395,21 @@ impl Renderer {
             let rt = audio.rec_track as usize;
             let rs = audio.rec_scene as usize;
             self.rec_audio_slot = Some((rt, rs));
-            self.record_engine
-                .start_recording(rt, rs, 1, self.sample_rate);
+            // Posición del clip cuando empieza la toma: el overdub de audio se suma justo ahí.
+            let phase_frames = self
+                .engine
+                .active(rt)
+                .filter(|a| a.scene as usize == rs)
+                .map(|a| (a.playhead as f64 * self.engine.samples_per_tick()).max(0.0) as usize)
+                .unwrap_or(0);
+            self.record_engine.start_recording(
+                rt,
+                rs,
+                1,
+                self.sample_rate,
+                phase_frames,
+                audio.rec_into_existing,
+            );
             println!("[record] inicio: pista {} escena {}", rt + 1, rs + 1);
         } else if !self.rec_on && self.was_recording {
             // La toma se cierra en el clip donde EMPEZÓ, aunque el cursor se haya movido.

@@ -216,6 +216,9 @@ pub struct SessionAudio {
     pub rec_q_ticks: u32,
     /// Overdub en grabación: true = loop fijo; false = grabación libre (el largo lo decide el músico).
     pub overdub: bool,
+    /// La grabación va SOBRE un clip que ya tiene contenido (MIDI o audio): el clip sigue
+    /// sonando, el largo del loop no cambia y lo nuevo se suma a lo existente (como Bitwig).
+    pub rec_into_existing: bool,
     /// Longitud del loop de Groove Machine en ticks (0 = apagado / desconocido).
     /// El launcher alinea el quantize de lanzamiento a este ciclo para que
     /// clips y batería compartan el mismo downbeat de frase.
@@ -253,6 +256,7 @@ impl Default for SessionAudio {
             rec_loop_ticks: 3840,
             rec_q_ticks: 0,
             overdub: false,
+            rec_into_existing: false,
             groove_loop_ticks: 0,
             clips: [ClipMeta::EMPTY; MAX_TRACKS * MAX_SCENES],
         }
@@ -270,6 +274,13 @@ impl SessionAudio {
             rec_loop_ticks: rl,
             rec_q_ticks: s.quantize.ticks() as u32,
             overdub: s.overdub,
+            rec_into_existing: s.recording
+                && s.tracks
+                    .get(rt)
+                    .and_then(|tr| tr.clips.get(rs))
+                    .and_then(|c| c.as_ref())
+                    .map(|c| c.state == ClipState::Overdubbing)
+                    .unwrap_or(false),
             tempo: s.tempo,
             playing: s.playing,
             master_volume: s.master_volume,
@@ -294,10 +305,9 @@ impl SessionAudio {
             for (si, slot) in tr.clips.iter().enumerate() {
                 if let Some(c) = slot {
                     out.clips[ti * MAX_SCENES + si] = ClipMeta {
-                        exists: !matches!(
-                            c.state,
-                            ClipState::Recording | ClipState::RecQueued | ClipState::Overdubbing
-                        ) && !c.muted,
+                        // Overdubbing = el clip sigue sonando mientras se graba encima.
+                        exists: !matches!(c.state, ClipState::Recording | ClipState::RecQueued)
+                            && !c.muted,
                         launch_mode: c.launch_mode,
                         quantize: c.quantize,
                         follow_action: c.follow_action,
@@ -432,6 +442,47 @@ mod rec_clip_no_launch_tests {
             audio2.clip_meta(t, s).exists,
             "al desarmar vuelve a ser lanzable"
         );
+    }
+
+    #[test]
+    fn grabar_sobre_un_clip_con_notas_es_overdub_y_el_clip_sigue_sonando() {
+        let mut st = SessionState::default();
+        st.tracks[0].arm = true;
+        st.quantize = crate::Quantize::One;
+        // Clip existente con una nota, sonando.
+        st.tracks[0].clips[0] = Some(crate::Clip {
+            midi_notes: vec![crate::MidiNote {
+                tick_start: 0,
+                tick_dur: 120,
+                note: 60,
+                vel: 100,
+                channel: 0,
+                occurrence: 0,
+                probability: 1.0,
+                muted: false,
+                release_vel: 64,
+                gain: 1.0,
+                pan: 0.0,
+                pitch_cents: 0.0,
+                timbre: 0.0,
+                pressure: 0.0,
+            }],
+            state: ClipState::Playing,
+            ..Default::default()
+        });
+        st.selected_clip = Some((0, 0));
+        st.apply_control(ControlCmd::Record);
+        let audio = SessionAudio::from_state(&st);
+        assert!(audio.recording);
+        assert!(audio.rec_into_existing, "grabar sobre contenido = overdub en sitio");
+        assert!(
+            audio.clip_meta(0, 0).exists,
+            "el clip sigue siendo lanzable/audible durante el overdub"
+        );
+        assert_eq!(st.tracks[0].clips[0].as_ref().unwrap().state, ClipState::Overdubbing);
+        // Al terminar sigue sonando.
+        st.apply_control(ControlCmd::Record);
+        assert_eq!(st.tracks[0].clips[0].as_ref().unwrap().state, ClipState::Playing);
     }
 
     #[test]

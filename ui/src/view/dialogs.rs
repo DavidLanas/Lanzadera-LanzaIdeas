@@ -1,29 +1,141 @@
 use super::*;
 
+/// Entrada de la barra lateral de Preferencias: título, descripción corta y barra de acento.
+fn prefs_nav_item(ui: &mut egui::Ui, label: &str, hint: &str, selected: bool) -> bool {
+    let t = theme();
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), egui::Sense::click());
+    let bg = if selected {
+        t.accent_dim.gamma_multiply(0.30)
+    } else if resp.hovered() {
+        t.surface_3.gamma_multiply(0.7)
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, egui::Rounding::same(7.0), bg);
+    if selected {
+        p.rect_filled(
+            egui::Rect::from_min_size(
+                rect.min + egui::vec2(0.0, 8.0),
+                egui::vec2(3.0, rect.height() - 16.0),
+            ),
+            egui::Rounding::same(2.0),
+            t.accent,
+        );
+    }
+    p.text(
+        rect.min + egui::vec2(16.0, 12.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.5),
+        if selected { t.text_bright } else { t.text_secondary },
+    );
+    p.text(
+        rect.min + egui::vec2(16.0, 29.0),
+        egui::Align2::LEFT_CENTER,
+        hint,
+        egui::FontId::proportional(10.0),
+        t.text_dim,
+    );
+    ui.add_space(2.0);
+    resp.clicked()
+}
+
 impl SessionView {
     pub(super) fn prefs_window(&mut self, ctx: &egui::Context, shared: &Arc<lanzadera_engine::shared::SessionShared>) {
         if !self.prefs_open {
             return;
         }
         let mut open = true;
+        let t = theme();
+        // Marco propio: el margen lo ponen los paneles interiores (barra lateral + contenido),
+        // así el texto nunca queda pegado al borde de la ventana.
+        let frame = egui::Frame::window(&ctx.style())
+            .inner_margin(egui::Margin::same(0.0))
+            .rounding(egui::Rounding::same(12.0))
+            .stroke(egui::Stroke::new(1.0, t.border_strong));
         egui::Window::new("Preferencias")
             .open(&mut open)
-            .default_size([580.0, 440.0])
+            .default_size([700.0, 520.0])
+            .min_size([560.0, 380.0])
+            .frame(frame)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.prefs_tab, PrefsTab::Plugins, "Plugins");
-                    ui.selectable_value(&mut self.prefs_tab, PrefsTab::Midi, "Controladores MIDI");
-                    ui.selectable_value(&mut self.prefs_tab, PrefsTab::Audio, "Audio");
-                    ui.selectable_value(&mut self.prefs_tab, PrefsTab::Apariencia, "Apariencia");
-                });
-                ui.separator();
-                match self.prefs_tab {
-                    PrefsTab::Plugins => self.prefs_plugins(ui),
-                    PrefsTab::Midi => self.prefs_midi(ui, ctx),
-                    PrefsTab::Audio => self.prefs_audio(ui, shared),
-                    PrefsTab::Apariencia => self.prefs_look(ui, ctx),
-                }
+                egui::SidePanel::left("prefs_nav")
+                    .exact_width(190.0)
+                    .resizable(false)
+                    .frame(
+                        egui::Frame::none()
+                            .fill(t.panel_raised)
+                            .rounding(egui::Rounding {
+                                nw: 12.0,
+                                sw: 12.0,
+                                ne: 0.0,
+                                se: 0.0,
+                            })
+                            .inner_margin(egui::Margin::symmetric(12.0, 16.0)),
+                    )
+                    .show_inside(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("AJUSTES")
+                                .size(10.5)
+                                .strong()
+                                .color(t.text_dim),
+                        );
+                        ui.add_space(8.0);
+                        for (tab, name, hint) in [
+                            (PrefsTab::Plugins, "Plugins", "Carpetas y escaneo"),
+                            (PrefsTab::Midi, "Controladores MIDI", "Entradas y perfiles"),
+                            (PrefsTab::Audio, "Audio", "Dispositivo y latencia"),
+                            (PrefsTab::Apariencia, "Apariencia", "Tema, densidad, mixer"),
+                        ] {
+                            if prefs_nav_item(ui, name, hint, self.prefs_tab == tab) {
+                                self.prefs_tab = tab;
+                            }
+                        }
+                    });
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::none()
+                            .inner_margin(egui::Margin::symmetric(24.0, 18.0)),
+                    )
+                    .show_inside(ui, |ui| {
+                        let (title, sub) = match self.prefs_tab {
+                            PrefsTab::Plugins => ("Plugins", "Dónde buscar instrumentos y efectos CLAP / VST3."),
+                            PrefsTab::Midi => ("Controladores MIDI", "Conecta teclados y superficies de control."),
+                            PrefsTab::Audio => ("Audio", "Dispositivo de salida y entrada."),
+                            PrefsTab::Apariencia => ("Apariencia", "Tema, densidad y aspecto del mixer."),
+                        };
+                        ui.label(
+                            egui::RichText::new(title)
+                                .size(19.0)
+                                .strong()
+                                .color(t.accent_gold),
+                        );
+                        ui.label(egui::RichText::new(sub).size(11.5).color(t.text_dim));
+                        ui.add_space(10.0);
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                // Tarjeta: fondo y marco propios, con aire alrededor del texto.
+                                egui::Frame::none()
+                                    .fill(t.surface_1)
+                                    .stroke(egui::Stroke::new(1.0, t.border))
+                                    .rounding(egui::Rounding::same(10.0))
+                                    .inner_margin(egui::Margin::same(16.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        match self.prefs_tab {
+                                            PrefsTab::Plugins => self.prefs_plugins(ui),
+                                            PrefsTab::Midi => self.prefs_midi(ui, ctx),
+                                            PrefsTab::Audio => self.prefs_audio(ui, shared),
+                                            PrefsTab::Apariencia => self.prefs_look(ui, ctx),
+                                        }
+                                    });
+                                ui.add_space(8.0);
+                            });
+                    });
             });
         self.prefs_open = open;
     }

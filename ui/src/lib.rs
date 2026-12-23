@@ -7,6 +7,7 @@ pub mod icons;
 pub mod piano_roll;
 pub mod theme;
 pub mod view;
+pub mod welcome;
 pub mod widgets;
 
 pub use piano_roll::PianoRoll;

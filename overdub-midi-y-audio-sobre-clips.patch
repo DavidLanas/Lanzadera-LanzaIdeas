@@ -1,0 +1,635 @@
+diff --git a/app/src/main.rs b/app/src/main.rs
+index 82fc050..0245030 100644
+--- a/app/src/main.rs
++++ b/app/src/main.rs
+@@ -602,12 +602,14 @@ impl eframe::App for LanzaderaApp {
+                 let overdub = st.overdub;
+                 if let Some(tr) = st.tracks.get_mut(t) {
+                     if let Some(Some(c)) = tr.clips.get_mut(s) {
++                        // Grabar sobre un clip que ya tiene notas es overdub: el largo no cambia.
++                        let had_content = !c.midi_notes.is_empty();
+                         for n in &notes {
+                             if n.note > 0 || n.vel > 0 {
+                                 c.midi_notes.push(*n);
+                             }
+                         }
+-                        if !overdub && tmax > 0 {
++                        if !overdub && !had_content && tmax > 0 {
+                             let bars = ((tmax as u64 + lanzadera_core::TICKS_PER_BAR - 1)
+                                 / lanzadera_core::TICKS_PER_BAR)
+                                 .max(1) as u8;
+diff --git a/core/src/audio_state.rs b/core/src/audio_state.rs
+index 1e6bfff..6d21ad0 100644
+--- a/core/src/audio_state.rs
++++ b/core/src/audio_state.rs
+@@ -216,6 +216,9 @@ pub struct SessionAudio {
+     pub rec_q_ticks: u32,
+     /// Overdub en grabación: true = loop fijo; false = grabación libre (el largo lo decide el músico).
+     pub overdub: bool,
++    /// La grabación va SOBRE un clip que ya tiene contenido (MIDI o audio): el clip sigue
++    /// sonando, el largo del loop no cambia y lo nuevo se suma a lo existente (como Bitwig).
++    pub rec_into_existing: bool,
+     /// Longitud del loop de Groove Machine en ticks (0 = apagado / desconocido).
+     /// El launcher alinea el quantize de lanzamiento a este ciclo para que
+     /// clips y batería compartan el mismo downbeat de frase.
+@@ -253,6 +256,7 @@ impl Default for SessionAudio {
+             rec_loop_ticks: 3840,
+             rec_q_ticks: 0,
+             overdub: false,
++            rec_into_existing: false,
+             groove_loop_ticks: 0,
+             clips: [ClipMeta::EMPTY; MAX_TRACKS * MAX_SCENES],
+         }
+@@ -270,6 +274,13 @@ impl SessionAudio {
+             rec_loop_ticks: rl,
+             rec_q_ticks: s.quantize.ticks() as u32,
+             overdub: s.overdub,
++            rec_into_existing: s.recording
++                && s.tracks
++                    .get(rt)
++                    .and_then(|tr| tr.clips.get(rs))
++                    .and_then(|c| c.as_ref())
++                    .map(|c| c.state == ClipState::Overdubbing)
++                    .unwrap_or(false),
+             tempo: s.tempo,
+             playing: s.playing,
+             master_volume: s.master_volume,
+@@ -294,10 +305,9 @@ impl SessionAudio {
+             for (si, slot) in tr.clips.iter().enumerate() {
+                 if let Some(c) = slot {
+                     out.clips[ti * MAX_SCENES + si] = ClipMeta {
+-                        exists: !matches!(
+-                            c.state,
+-                            ClipState::Recording | ClipState::RecQueued | ClipState::Overdubbing
+-                        ) && !c.muted,
++                        // Overdubbing = el clip sigue sonando mientras se graba encima.
++                        exists: !matches!(c.state, ClipState::Recording | ClipState::RecQueued)
++                            && !c.muted,
+                         launch_mode: c.launch_mode,
+                         quantize: c.quantize,
+                         follow_action: c.follow_action,
+@@ -434,6 +444,47 @@ mod rec_clip_no_launch_tests {
+         );
+     }
+ 
++    #[test]
++    fn grabar_sobre_un_clip_con_notas_es_overdub_y_el_clip_sigue_sonando() {
++        let mut st = SessionState::default();
++        st.tracks[0].arm = true;
++        st.quantize = crate::Quantize::One;
++        // Clip existente con una nota, sonando.
++        st.tracks[0].clips[0] = Some(crate::Clip {
++            midi_notes: vec![crate::MidiNote {
++                tick_start: 0,
++                tick_dur: 120,
++                note: 60,
++                vel: 100,
++                channel: 0,
++                occurrence: 0,
++                probability: 1.0,
++                muted: false,
++                release_vel: 64,
++                gain: 1.0,
++                pan: 0.0,
++                pitch_cents: 0.0,
++                timbre: 0.0,
++                pressure: 0.0,
++            }],
++            state: ClipState::Playing,
++            ..Default::default()
++        });
++        st.selected_clip = Some((0, 0));
++        st.apply_control(ControlCmd::Record);
++        let audio = SessionAudio::from_state(&st);
++        assert!(audio.recording);
++        assert!(audio.rec_into_existing, "grabar sobre contenido = overdub en sitio");
++        assert!(
++            audio.clip_meta(0, 0).exists,
++            "el clip sigue siendo lanzable/audible durante el overdub"
++        );
++        assert_eq!(st.tracks[0].clips[0].as_ref().unwrap().state, ClipState::Overdubbing);
++        // Al terminar sigue sonando.
++        st.apply_control(ControlCmd::Record);
++        assert_eq!(st.tracks[0].clips[0].as_ref().unwrap().state, ClipState::Playing);
++    }
++
+     #[test]
+     fn lanzar_escena_con_pista_armada_deja_el_clip_en_espera() {
+         let mut st = SessionState::default();
+diff --git a/core/src/session.rs b/core/src/session.rs
+index 7a51ef1..80c75ea 100644
+--- a/core/src/session.rs
++++ b/core/src/session.rs
+@@ -267,6 +267,10 @@ pub struct SessionState {
+     /// detectar «grabación nueva sin haber parado la anterior».
+     #[serde(skip)]
+     pub rec_seq: u32,
++    /// Clip que el motor de audio debe lanzar tras el último comando (overdub sobre un clip
++    /// parado). Runtime: lo consume `SessionShared::apply_control`.
++    #[serde(skip)]
++    pub pending_engine_launch: Option<(usize, usize)>,
+     // ── Arranger (formato v4; serde default = proyectos antiguos) ──
+     /// Arranger / timeline completo (clips, sources, marcadores, automatización, vista).
+     /// Groove Machine global `PatternId` bank (format v5). Existing `groove_json` Caja state still migrates.
+@@ -377,6 +381,7 @@ impl Default for SessionState {
+             window_layout: WindowLayoutState::default(),
+             overdub: false,
+             rec_seq: 0,
++            pending_engine_launch: None,
+             groove_pattern_bank: crate::groove::GroovePatternBank::default(),
+             arrangement: crate::arrangement::Arrangement::default(),
+             arrangements: vec![crate::arrange_versions::ArrangementSlot {
+@@ -893,7 +898,31 @@ impl SessionState {
+                     // en esta pista, se detiene de inmediato antes de armar el
+                     // nuevo destino. Regla de Session View inspirada en MAGDA
+                     // (GPL-3): hybrid tracks + clip launching.
+-                    self.stop_track_now(t);
++                    // Overdub sobre un clip que ya tiene contenido (MIDI o audio), estilo
++                    // Bitwig: el clip sigue sonando y lo nuevo se suma encima, con el largo del
++                    // loop intacto. Si estaba parado, se lanza y la grabación entra con él.
++                    let existing = self
++                        .tracks
++                        .get(t)
++                        .filter(|tr| !crate::track::is_groove_track(tr))
++                        .and_then(|tr| tr.clips.get(s))
++                        .and_then(|c| c.as_ref())
++                        .map(|c| {
++                            (
++                                !c.midi_notes.is_empty() || c.audio_path.is_some(),
++                                c.state == ClipState::Playing,
++                            )
++                        });
++                    let overdub_existing = matches!(existing, Some((true, _)));
++                    if overdub_existing {
++                        if !existing.map(|e| e.1).unwrap_or(false) {
++                            self.launch_clip(t, s);
++                            self.recording = true; // launch_clip desarma si había toma en la pista
++                            self.pending_engine_launch = Some((t, s));
++                        }
++                    } else {
++                        self.stop_track_now(t);
++                    }
+ 
+                     if let Some(tr) = self.tracks.get_mut(t) {
+                         if let Some(slot) = tr.clips.get_mut(s) {
+@@ -908,7 +937,9 @@ impl SessionState {
+                             // Con quantize ≠ Immediate la captura espera la
+                             // frontera: el audio abre la puerta en ese tick.
+                             if let Some(c) = slot.as_mut() {
+-                                c.state = if q == Quantize::Immediate {
++                                c.state = if overdub_existing {
++                                    ClipState::Overdubbing
++                                } else if q == Quantize::Immediate {
+                                     ClipState::Recording
+                                 } else {
+                                     ClipState::RecQueued
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index 7c26319..2987c0e 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -1400,7 +1400,7 @@ impl Renderer {
+     /// Overdub ON: envuelve en el loop del clip. Overdub OFF: grabación libre,
+     /// el tick crece sin envolver para que el músico decida la duración.
+     fn rec_tick(&self, audio: &SessionAudio, t: usize) -> u32 {
+-        if !audio.overdub {
++        if !(audio.overdub || audio.rec_into_existing) {
+             let abs = self
+                 .engine
+                 .global_ticks()
+@@ -1427,7 +1427,13 @@ impl Renderer {
+             .rec_clip
+             .unwrap_or((audio.rec_track as usize, audio.rec_scene as usize));
+         let now = self.rec_tick(audio, t);
+-        let dur = recorded_duration(audio.overdub, audio.rec_loop_ticks, p.tick, now).max(1);
++        let dur = recorded_duration(
++            audio.overdub || audio.rec_into_existing,
++            audio.rec_loop_ticks,
++            p.tick,
++            now,
++        )
++        .max(1);
+         let _ = shared.rec_rx.push(RecNote {
+             track: t as u8,
+             scene: sc as u8,
+@@ -1864,6 +1870,17 @@ impl Renderer {
+             let period = gcd(audio.rec_loop_ticks.max(1) as u64, groove_loop as u64);
+             rec_q = (q / gcd(q, period) * period) as u32;
+         }
++        // Overdub sobre un clip que YA está sonando: se graba al instante, sin esperar la
++        // frontera (como Bitwig). Si estaba parado, se lanza y la puerta espera con él.
++        if audio.rec_into_existing
++            && self
++                .engine
++                .active(audio.rec_track as usize)
++                .map(|a| a.scene == audio.rec_scene)
++                .unwrap_or(false)
++        {
++            rec_q = 0;
++        }
+         // Anticipación de la puerta de captura. `rec_gate` se evalúa una vez por bloque con el
+         // tick del INICIO del bloque, así que la puerta abría hasta un bloque después de la
+         // frontera y descartaba las notas tocadas justo en el 1.1 (o un poco antes, por la
+@@ -1912,7 +1929,12 @@ impl Renderer {
+                 if !rec_live {
+                     shared.rt.set_clip_state(rt_t, rt_s, ClipState::RecQueued);
+                 } else if !self.rec_on {
+-                    shared.rt.set_clip_state(rt_t, rt_s, ClipState::Recording);
++                    let st = if audio.rec_into_existing {
++                        ClipState::Overdubbing
++                    } else {
++                        ClipState::Recording
++                    };
++                    shared.rt.set_clip_state(rt_t, rt_s, st);
+                 }
+             } else {
+                 let displaced =
+@@ -1927,7 +1949,8 @@ impl Renderer {
+         }
+ 
+         // Final de grabación libre (overdub OFF): emitir marcador con duración real para ajustar loop_bars.
+-        let free_rec_now = audio.recording && !audio.overdub;
++        // Sobre un clip con contenido el loop es fijo (overdub), con el ajuste global o sin él.
++        let free_rec_now = audio.recording && !(audio.overdub || audio.rec_into_existing);
+         let was_free_midi = self.rec_free_midi.is_some();
+         if let Some((ft, fs)) = self.rec_free_midi {
+             if !(free_rec_now && rec_live) {
+@@ -1963,7 +1986,7 @@ impl Renderer {
+                     self.flush_rec_note(shared, audio, slot);
+                 }
+             }
+-            if !audio.overdub {
++            if !(audio.overdub || audio.rec_into_existing) {
+                 let _ = shared.rec_rx.push(RecNote {
+                     track: t as u8,
+                     scene: sc as u8,
+@@ -1998,7 +2021,7 @@ impl Renderer {
+             };
+         }
+         let mut force_stop_track: Option<usize> = None;
+-        if rec_live && !old_rec_on {
++        if rec_live && !old_rec_on && !audio.rec_into_existing {
+             force_stop_track = Some(audio.rec_track as usize);
+             let now = gate_now;
+             self.rec_origin_ticks = if rec_q > 0 {
+@@ -2188,6 +2211,27 @@ impl Renderer {
+ 
+             self.events.clear();
+ 
++            // Audio del clip activo: tras un overdub de audio el loader publica la mezcla nueva;
++            // se enchufa sin relanzar (mismo largo, la posición sale del playhead).
++            if f == 0 {
++                for t in 0..n {
++                    if let Some(a) = self.engine.active(t) {
++                        if self.voices[t].audio.is_some() {
++                            if let Some(cur) = shared.samples.load(t, a.scene as usize) {
++                                let same = self.voices[t]
++                                    .audio
++                                    .as_ref()
++                                    .map(|v| std::sync::Arc::ptr_eq(v, &cur))
++                                    .unwrap_or(false);
++                                if !same {
++                                    self.voices[t].audio = Some(cur);
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++
+             // Notas del clip activo (playhead del motor).
+             for t in 0..n {
+                 if audio.tracks[t].source_mode == 1 {
+@@ -2200,6 +2244,13 @@ impl Renderer {
+                     continue;
+                 };
+                 let meta = audio.clip_meta(t, a.scene as usize);
++                if f == 0 {
++                    // Las notas nuevas (overdub, piano roll) suenan en la siguiente pasada sin
++                    // relanzar el clip: la voz cambia de `Arc` si el almacén se actualizó.
++                    if let Some(cur) = shared.notes.load(t, a.scene as usize) {
++                        mv.refresh_data(cur);
++                    }
++                }
+                 mv.set_loop_steps(meta.steps_len, meta.steps_mask);
+                 self.midi_out.clear();
+                 mv.advance(a.playhead, a.loop_ticks, &mut self.midi_out);
+@@ -3344,8 +3395,21 @@ impl Renderer {
+             let rt = audio.rec_track as usize;
+             let rs = audio.rec_scene as usize;
+             self.rec_audio_slot = Some((rt, rs));
+-            self.record_engine
+-                .start_recording(rt, rs, 1, self.sample_rate);
++            // Posición del clip cuando empieza la toma: el overdub de audio se suma justo ahí.
++            let phase_frames = self
++                .engine
++                .active(rt)
++                .filter(|a| a.scene as usize == rs)
++                .map(|a| (a.playhead as f64 * self.engine.samples_per_tick()).max(0.0) as usize)
++                .unwrap_or(0);
++            self.record_engine.start_recording(
++                rt,
++                rs,
++                1,
++                self.sample_rate,
++                phase_frames,
++                audio.rec_into_existing,
++            );
+             println!("[record] inicio: pista {} escena {}", rt + 1, rs + 1);
+         } else if !self.rec_on && self.was_recording {
+             // La toma se cierra en el clip donde EMPEZÓ, aunque el cursor se haya movido.
+diff --git a/engine/src/audio_record.rs b/engine/src/audio_record.rs
+index 1313dda..5ef6ba8 100644
+--- a/engine/src/audio_record.rs
++++ b/engine/src/audio_record.rs
+@@ -47,6 +47,10 @@ pub struct RecordedClip {
+     pub samples: Vec<f32>,
+     pub sample_rate: u32,
+     pub channels: u16,
++    /// Posición del clip (frames desde el inicio de su loop) cuando empezó la toma.
++    pub phase_frames: usize,
++    /// Overdub sobre un clip con audio: la toma se SUMA al audio existente en vez de sustituirlo.
++    pub mix_into_existing: bool,
+ }
+ 
+ struct Active {
+@@ -54,6 +58,8 @@ struct Active {
+     scene: usize,
+     channels: u16,
+     sample_rate: u32,
++    phase_frames: usize,
++    mix_into_existing: bool,
+ }
+ 
+ pub struct RecordEngine {
+@@ -85,7 +91,15 @@ impl RecordEngine {
+ 
+     /// Arma la grabacion. Si no hay buffer con capacidad, se rechaza con
+     /// aviso: nunca se asigna memoria en el callback de audio.
+-    pub fn start_recording(&mut self, track: usize, scene: usize, channels: u16, sample_rate: u32) {
++    pub fn start_recording(
++        &mut self,
++        track: usize,
++        scene: usize,
++        channels: u16,
++        sample_rate: u32,
++        phase_frames: usize,
++        mix_into_existing: bool,
++    ) {
+         if self.active.is_some() {
+             return;
+         }
+@@ -104,6 +118,8 @@ impl RecordEngine {
+             scene,
+             channels,
+             sample_rate,
++            phase_frames,
++            mix_into_existing,
+         });
+     }
+ 
+@@ -129,6 +145,8 @@ impl RecordEngine {
+             samples: filled,
+             sample_rate: a.sample_rate,
+             channels: a.channels,
++            phase_frames: a.phase_frames,
++            mix_into_existing: a.mix_into_existing,
+         })
+     }
+ 
+diff --git a/engine/src/loader.rs b/engine/src/loader.rs
+index 5ac1beb..5b6ace6 100644
+--- a/engine/src/loader.rs
++++ b/engine/src/loader.rs
+@@ -237,6 +237,104 @@ fn rec_latency_frames(sample_rate: u32) -> usize {
+     ((ms.max(0.0) / 1000.0) * sample_rate as f32) as usize
+ }
+ 
++/// Suma una toma mono (`take`) sobre el audio existente (`base`, entrelazado, `ch` canales) en
++/// la posición `start` (frames desde el inicio del archivo), dando la vuelta dentro de
++/// `loop_start..loop_start+loop_len`. `lat` adelanta la toma esos frames (compensación de
++/// latencia). Función pura (sin E/S) para poder probarla.
++pub(crate) fn mix_take_into(
++    base: &[f32],
++    ch: usize,
++    take: &[f32],
++    start: usize,
++    loop_start: usize,
++    loop_len: usize,
++    lat: usize,
++) -> Vec<f32> {
++    let ch = ch.max(1);
++    let frames = base.len() / ch;
++    let mut out = base.to_vec();
++    if frames == 0 || loop_len == 0 {
++        return out;
++    }
++    let loop_start = loop_start.min(frames - 1);
++    let loop_len = loop_len.min(frames - loop_start).max(1);
++    for (i, &v) in take.iter().enumerate() {
++        // posición dentro del loop, con la latencia restada y dando la vuelta
++        let pos = (start + i + loop_len - (lat % loop_len)) % loop_len;
++        let f = loop_start + pos;
++        for c in 0..ch {
++            out[f * ch + c] += v;
++        }
++    }
++    out
++}
++
++static OVERDUB_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// Overdub de audio: mezcla la toma con el audio que ya tiene el clip. Devuelve la ruta del WAV
++/// mezclado si se pudo (el clip conserva largo, loop y arranque).
++fn mix_overdub_take(
++    shared: &SessionShared,
++    t: usize,
++    s: usize,
++    clip: &crate::audio_record::RecordedClip,
++    lat_frames: usize,
++) -> Option<String> {
++    let existing = shared.samples.load(t, s)?;
++    let (tempo, bars, loop_start_sec, rate, warped) = {
++        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
++        let c = st.tracks.get(t)?.clips.get(s)?.as_ref()?;
++        (
++            st.tempo.max(20.0),
++            c.loop_bars.max(1) as f64,
++            c.loop_start_sec.max(0.0) as f64,
++            c.playback_rate,
++            !c.warp_markers.is_empty(),
++        )
++    };
++    if (rate - 1.0).abs() > 1e-3 || warped {
++        eprintln!("[record] overdub de audio no disponible con velocidad ≠ 1 o warp: se sustituye");
++        return None;
++    }
++    let ch = existing.channels.max(1) as usize;
++    let frames = existing.data.len() / ch;
++    if frames == 0 {
++        return None;
++    }
++    let sr = existing.sample_rate.max(1) as f64;
++    // La toma está al sample rate del motor; si el archivo difiere se remuestrea (vecino).
++    let take: Vec<f32> = if clip.sample_rate == existing.sample_rate {
++        clip.samples.clone()
++    } else {
++        let ratio = sr / clip.sample_rate.max(1) as f64;
++        let n = (clip.samples.len() as f64 * ratio) as usize;
++        (0..n)
++            .map(|i| clip.samples[((i as f64 / ratio) as usize).min(clip.samples.len() - 1)])
++            .collect()
++    };
++    let loop_start = (loop_start_sec * sr) as usize;
++    let loop_len = ((bars * 240.0 / tempo) * sr) as usize;
++    let phase = (clip.phase_frames as f64 * sr / clip.sample_rate.max(1) as f64) as usize;
++    let lat = (lat_frames as f64 * sr / clip.sample_rate.max(1) as f64) as usize;
++    let mixed = mix_take_into(&existing.data, ch, &take, phase, loop_start, loop_len, lat);
++
++    let n = OVERDUB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    let wav_path = format!("/tmp/lanzadera_ovd_{}_{}_{}.wav", t, s, n);
++    let spec = hound::WavSpec {
++        channels: ch as u16,
++        sample_rate: existing.sample_rate,
++        bits_per_sample: 32,
++        sample_format: hound::SampleFormat::Float,
++    };
++    let mut w = hound::WavWriter::create(&wav_path, spec).ok()?;
++    for &v in &mixed {
++        w.write_sample(v).ok()?;
++    }
++    w.finalize().ok()?;
++    println!("[record] overdub de audio mezclado: {}", wav_path);
++    Some(wav_path)
++}
++
+ fn drain_rec_slot(shared: &SessionShared) {
+     let taken = {
+         let mut slot = crate::audio_io::REC_SLOT
+@@ -255,6 +353,36 @@ fn drain_rec_slot(shared: &SessionShared) {
+     // toma aparece en el arranque del loop siguiente).
+     let lat_frames = rec_latency_frames(clip.sample_rate);
+     let ch_n = clip.channels.max(1) as usize;
++
++    // Overdub sobre un clip que ya tiene audio: la toma se SUMA al audio existente.
++    if clip.mix_into_existing {
++        let take_peak = clip.samples.iter().fold(0.0f32, |a, s| a.max(s.abs()));
++        if take_peak >= 0.0005 {
++            if let Some(wav_path) = mix_overdub_take(shared, t, s, &clip, lat_frames) {
++                shared.edit(|st| {
++                    if let Some(tr) = st.tracks.get_mut(t) {
++                        if let Some(Some(c)) = tr.clips.get_mut(s) {
++                            c.audio_path = Some(wav_path.clone());
++                        }
++                    }
++                });
++                if let Ok(mut q) = shared.load_queue.lock() {
++                    q.push_back(crate::shared::LoadRequest {
++                        track: t,
++                        scene: s,
++                        path: wav_path,
++                    });
++                }
++                crate::audio_record::recycle_buffer(clip.samples);
++                return;
++            }
++        } else {
++            println!("[record] overdub descartado por silencio");
++            crate::audio_record::recycle_buffer(clip.samples);
++            return;
++        }
++    }
++
+     if lat_frames > 0 && lat_frames * ch_n < clip.samples.len() {
+         clip.samples.rotate_left(lat_frames * ch_n);
+         println!(
+@@ -373,3 +501,43 @@ fn drain_rec_slot(shared: &SessionShared) {
+     // memoria en el callback RT. Estamos fuera de RT (hilo del loader).
+     crate::audio_record::recycle_buffer(clip.samples);
+ }
++
++#[cfg(test)]
++mod overdub_mix_tests {
++    use super::mix_take_into;
++
++    #[test]
++    fn la_toma_se_suma_en_su_posicion_y_da_la_vuelta_en_el_loop() {
++        // Base mono de 8 frames a 1.0; toma de 4 frames a 0.5 que empieza en el frame 6.
++        let base = vec![1.0f32; 8];
++        let take = vec![0.5f32; 4];
++        let out = mix_take_into(&base, 1, &take, 6, 0, 8, 0);
++        assert_eq!(out, vec![1.5, 1.5, 1.0, 1.0, 1.0, 1.0, 1.5, 1.5]);
++    }
++
++    #[test]
++    fn la_latencia_adelanta_la_toma_y_el_estereo_recibe_la_toma_mono_en_ambos_canales() {
++        let base = vec![0.0f32; 8]; // 4 frames estéreo
++        let take = vec![1.0f32, 0.0, 0.0, 0.0];
++        // empieza en el frame 1 con 1 frame de latencia: cae en el frame 0
++        let out = mix_take_into(&base, 2, &take, 1, 0, 4, 1);
++        assert_eq!(out, vec![1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
++    }
++
++    #[test]
++    fn el_loop_de_un_archivo_mas_largo_respeta_su_inicio() {
++        // Archivo de 8 frames, loop de 4 frames desde el frame 2: nada fuera de 2..6.
++        let base = vec![0.0f32; 8];
++        let take = vec![1.0f32; 6];
++        let out = mix_take_into(&base, 1, &take, 0, 2, 4, 0);
++        assert_eq!(out[0], 0.0);
++        assert_eq!(out[1], 0.0);
++        assert_eq!(out[6], 0.0);
++        assert_eq!(out[7], 0.0);
++        // 6 frames de toma sobre un loop de 4: los 2 primeros se suman dos veces
++        assert_eq!(out[2], 2.0);
++        assert_eq!(out[3], 2.0);
++        assert_eq!(out[4], 1.0);
++        assert_eq!(out[5], 1.0);
++    }
++}
+diff --git a/engine/src/midi.rs b/engine/src/midi.rs
+index 5e151d6..c6994a8 100644
+--- a/engine/src/midi.rs
++++ b/engine/src/midi.rs
+@@ -123,6 +123,14 @@ impl MidiVoice {
+         Self::new_with_seed_pass(data, loop_ticks, start_tick, seed, pass, steps_len, steps_mask)
+     }
+ 
++    /// Cambia las notas del clip en vivo (overdub, edición en el piano roll) sin tocar el
++    /// estado de reproducción: solo si el `Arc` es otro, así que es barato llamarla cada bloque.
++    pub fn refresh_data(&mut self, data: Arc<MidiNoteData>) {
++        if !Arc::ptr_eq(&self.data, &data) {
++            self.data = data;
++        }
++    }
++
+     pub fn set_loop_steps(&mut self, len: u8, mask: u8) {
+         self.steps_len = len.clamp(1, 8);
+         self.steps_mask = if mask == 0 { 0b1 } else { mask };
+diff --git a/engine/src/shared.rs b/engine/src/shared.rs
+index d6e7d21..3ed9b35 100644
+--- a/engine/src/shared.rs
++++ b/engine/src/shared.rs
+@@ -930,6 +930,23 @@ impl SessionShared {
+         ) {
+             let _ = self.trig_rx.push(resolved.encode());
+         }
++        // Overdub sobre un clip parado: el reductor del núcleo lo deja anotado y aquí se le
++        // pide al motor que lo lance (con su quantize), igual que un LaunchClip normal.
++        let overdub_launch = self
++            .state
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++            .pending_engine_launch
++            .take();
++        if let Some((t, s)) = overdub_launch {
++            let _ = self.trig_rx.push(
++                ControlCmd::LaunchClip {
++                    track: t as u8,
++                    scene: s as u8,
++                }
++                .encode(),
++            );
++        }
+         if matches!(
+             resolved,
+             ControlCmd::LiveNoteOn { .. }

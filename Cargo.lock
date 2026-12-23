@@ -1545,6 +1545,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "image",
  "lanzadera-controller",
  "lanzadera-core",
  "lanzadera-engine",
