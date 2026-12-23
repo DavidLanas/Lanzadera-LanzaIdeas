@@ -53,38 +53,14 @@ impl SessionView {
         shared: &Arc<SessionShared>,
         audio_on: bool,
     ) {
-        let mut open = self.windows.clip_launch_visible;
-        let apply_layout = self.window_layout_apply_frames > 0;
-        let default_sz = egui::vec2(980.0, 560.0);
-        let saved_sz = self
-            .windows
-            .clip_launch_size
-            .filter(|s| s.x > 100.0 && s.y > 100.0);
-        let mut win = egui::Window::new("Clip Launch")
-            .open(&mut open)
-            .min_size([320.0, 200.0])
-            .max_size([8000.0, 8000.0])
-            .constrain_to(Self::floating_area(ctx))
-            .resizable(true)
-            .frame(Self::window_frame());
-        if apply_layout {
-            let sz = saved_sz.unwrap_or(default_sz);
-            match self.windows.clip_launch_pos {
-                Some(p) => {
-                    let (p, sz) = Self::fit_window(p, sz, Self::floating_area(ctx));
-                    win = win.fixed_size(sz).current_pos(p);
-                }
-                None => {
-                    win = win.fixed_size(sz);
-                }
+        let visible = self.windows.clip_launch_visible;
+        let frame = egui::Frame::none()
+            .fill(theme().bg)
+            .inner_margin(egui::Margin::symmetric(4.0, 2.0));
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            if !visible {
+                return;
             }
-        } else {
-            win = win.default_size(saved_sz.unwrap_or(default_sz));
-            if let Some(p) = self.windows.clip_launch_pos {
-                win = win.default_pos(p);
-            }
-        }
-        let resp = win.show(ctx, |ui| {
             // Cabecera del grid: añadir/quitar pistas vive en el vértice
             // superior izquierdo del Clip Launch, así que aquí solo queda
             // la etiqueta y el recuento.
@@ -114,16 +90,6 @@ impl SessionView {
                 self.clip_grid(ui, ctx, shared, audio_on);
             });
         });
-        if resp.is_some() {
-            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("Clip Launch")));
-            if let Some(r) = rect {
-                self.windows.clip_launch_pos = Some(r.min);
-                if !apply_layout || self.window_layout_apply_frames == 1 {
-                    self.windows.clip_launch_size = Some(r.size());
-                }
-            }
-        }
-        self.windows.clip_launch_visible = open;
     }
 
     pub(super) fn export_groove_to_clip_launch(&mut self, shared: &SessionShared, scene: usize) {
@@ -341,39 +307,21 @@ impl SessionView {
         ctx: &egui::Context,
         shared: &Arc<SessionShared>,
     ) {
-        let mut open = self.windows.browser_visible;
         let apply_layout = self.window_layout_apply_frames > 0;
-        let default_sz = egui::vec2(560.0, 560.0);
-        let saved_sz = self
-            .windows
-            .browser_size
-            .filter(|s| s.x > 100.0 && s.y > 100.0);
-
-        let mut win = egui::Window::new("Browser")
-            .open(&mut open)
-            .constrain_to(Self::floating_area(ctx))
-            .max_size([8000.0, 8000.0])
-            .min_size([420.0, 360.0])
+        let w = self.windows.browser_size.map_or(320.0, |s| s.x).clamp(260.0, 560.0);
+        let mut panel = egui::SidePanel::right("dock_browser")
+            .frame(crate::bitwig::dock_frame())
             .resizable(true)
-            .frame(Self::window_frame_inspector_browser());
+            .default_width(w)
+            .width_range(260.0..=560.0);
         if apply_layout {
-            let sz = saved_sz.unwrap_or(default_sz);
-            match self.windows.browser_pos {
-                Some(p) => {
-                    let (p, sz) = Self::fit_window(p, sz, Self::floating_area(ctx));
-                    win = win.fixed_size(sz).current_pos(p);
-                }
-                None => {
-                    win = win.fixed_size(sz);
-                }
-            }
-        } else {
-            win = win.default_size(saved_sz.unwrap_or(default_sz));
-            if let Some(p) = self.windows.browser_pos {
-                win = win.default_pos(p);
-            }
+            panel = panel.exact_width(w);
         }
-        let resp = win.show(ctx, |ui| {
+        let resp = panel.show(ctx, |ui| {
+            if crate::bitwig::panel_header(ui, "Browser") {
+                self.windows.browser_visible = false;
+            }
+            egui::Frame::none().inner_margin(6.0).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.browser_tab, BrowserTab::Files, "📂 Directorio");
                 ui.selectable_value(
@@ -396,18 +344,11 @@ impl SessionView {
                 BrowserTab::Fx => self.browser_plugins_tab(ui, shared, BrowserTarget::Fx),
                 BrowserTab::Groove => self.browser_groove_tab(ui, shared),
             }
+            });
         });
-
-        if resp.is_some() {
-            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("Browser")));
-            if let Some(r) = rect {
-                self.windows.browser_pos = Some(r.min);
-                if !apply_layout || self.window_layout_apply_frames == 1 {
-                    self.windows.browser_size = Some(r.size());
-                }
-            }
+        if !apply_layout {
+            self.windows.browser_size = Some(resp.response.rect.size());
         }
-        self.windows.browser_visible = open;
     }
 
     pub(super) fn global_inspector_window(
@@ -415,40 +356,22 @@ impl SessionView {
         ctx: &egui::Context,
         shared: &Arc<SessionShared>,
     ) {
-        let mut open = self.windows.inspector_visible;
         let apply_layout = self.window_layout_apply_frames > 0;
-        let default_sz = egui::vec2(300.0, 560.0);
-        let saved_sz = self
-            .windows
-            .inspector_size
-            .filter(|s| s.x > 100.0 && s.y > 100.0);
-
-        let mut win = egui::Window::new("Inspector")
-            .open(&mut open)
-            .constrain_to(Self::floating_area(ctx))
-            .max_size([8000.0, 8000.0])
-            .min_size([240.0, 320.0])
+        let w = self.windows.inspector_size.map_or(280.0, |s| s.x).clamp(240.0, 460.0);
+        let mut panel = egui::SidePanel::left("dock_inspector")
+            .frame(crate::bitwig::dock_frame())
             .resizable(true)
-            .frame(Self::window_frame_inspector_browser());
+            .default_width(w)
+            .width_range(240.0..=460.0);
         if apply_layout {
-            let sz = saved_sz.unwrap_or(default_sz);
-            match self.windows.inspector_pos {
-                Some(p) => {
-                    let (p, sz) = Self::fit_window(p, sz, Self::floating_area(ctx));
-                    win = win.fixed_size(sz).current_pos(p);
-                }
-                None => {
-                    win = win.fixed_size(sz);
-                }
-            }
-        } else {
-            win = win.default_size(saved_sz.unwrap_or(default_sz));
-            if let Some(p) = self.windows.inspector_pos {
-                win = win.default_pos(p);
-            }
+            panel = panel.exact_width(w);
         }
-        let resp = win.show(ctx, |ui| {
-            egui::ScrollArea::vertical()
+        let resp = panel.show(ctx, |ui| {
+            if crate::bitwig::panel_header(ui, "Inspector") {
+                self.windows.inspector_visible = false;
+            }
+            egui::Frame::none().inner_margin(6.0).show(ui, |ui| {
+            egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     // El inspector sigue el FOCO, no la visibilidad de la ventana GM.
@@ -503,62 +426,10 @@ impl SessionView {
                         self.inspector_clip_body(ui, shared);
                     }
                 });
-        });
-
-        if resp.is_some() {
-            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("Inspector")));
-            if let Some(r) = rect {
-                self.windows.inspector_pos = Some(r.min);
-                if !apply_layout || self.window_layout_apply_frames == 1 {
-                    self.windows.inspector_size = Some(r.size());
-                }
-            }
-        }
-        self.windows.inspector_visible = open;
-
-        // Ventana desacoplada del analizador de espectro (Master).
-        self.master_spectrum.draw_window(ctx, shared, "master", "Espectro Master");
-
-        // Ventanas externas FX nativos (Delay/Reverb) por pista seleccionada
-        let t = {
-            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.selected_track.min(st.tracks.len().saturating_sub(1))
-        };
-        for (fx_name, is_delay) in [("Delay", true), ("Reverb", false)] {
-            let key = egui::Id::new((if is_delay { "fxwin_delay" } else { "fxwin_reverb" }, t));
-            let mut open = ctx.memory(|m| m.data.get_temp::<bool>(key).unwrap_or(false));
-            if !open { continue; }
-            let title = format!("{} · Pista {}", fx_name, t + 1);
-            egui::Window::new(title).id(egui::Id::new((fx_name, "win", t))).open(&mut open).default_size([320.0, 180.0]).resizable(true).show(ctx, |ui| {
-                let (mut d_on, mut d_mix, mut d_time, mut d_fb, mut r_on, mut r_mix, mut r_size, mut r_damp) = {
-                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                    let tr = &st.tracks[t.min(st.tracks.len()-1)];
-                    (tr.delay_on, tr.delay_mix, tr.delay_time_ms, tr.delay_feedback, tr.reverb_on, tr.reverb_mix, tr.reverb_size, tr.reverb_damp)
-                };
-                let mut changed = false;
-                if is_delay {
-                    changed |= ui.checkbox(&mut d_on, "Delay On").changed();
-                    ui.horizontal_wrapped(|ui| {
-                        changed |= widgets::knob(ui, &mut d_mix, 0.0, 1.0, 0.25, "Mix");
-                        changed |= widgets::knob(ui, &mut d_time, 10.0, 2000.0, 380.0, "Time ms");
-                        changed |= widgets::knob(ui, &mut d_fb, 0.0, 0.95, 0.35, "Feedback");
-                    });
-                } else {
-                    changed |= ui.checkbox(&mut r_on, "Reverb On").changed();
-                    ui.horizontal_wrapped(|ui| {
-                        changed |= widgets::knob(ui, &mut r_mix, 0.0, 1.0, 0.20, "Mix");
-                        changed |= widgets::knob(ui, &mut r_size, 0.0, 1.0, 0.70, "Size");
-                        changed |= widgets::knob(ui, &mut r_damp, 0.0, 1.0, 0.35, "Damp");
-                    });
-                }
-                if changed {
-                    shared.edit(|st| { if let Some(tr) = st.tracks.get_mut(t) {
-                        tr.delay_on=d_on; tr.delay_mix=d_mix.clamp(0.0,1.0); tr.delay_time_ms=d_time.clamp(10.0,2000.0); tr.delay_feedback=d_fb.clamp(0.0,0.95);
-                        tr.reverb_on=r_on; tr.reverb_mix=r_mix.clamp(0.0,1.0); tr.reverb_size=r_size.clamp(0.0,1.0); tr.reverb_damp=r_damp.clamp(0.0,1.0);
-                    }});
-                }
             });
-            ctx.memory_mut(|m| m.data.insert_temp(key, open));
+        });
+        if !apply_layout {
+            self.windows.inspector_size = Some(resp.response.rect.size());
         }
     }
 
@@ -568,61 +439,36 @@ impl SessionView {
         shared: &Arc<SessionShared>,
         audio_on: bool,
     ) {
-        let mut open = self.windows.mixer_visible;
         let apply_layout = self.window_layout_apply_frames > 0;
-        let default_sz = egui::vec2(900.0, 280.0);
-        let saved_sz = self
-            .windows
-            .mixer_size
-            .filter(|s| s.x > 100.0 && s.y > 100.0);
-
-        let mut win = egui::Window::new("Mixer")
-            .open(&mut open)
-            .constrain_to(Self::floating_area(ctx))
-            .max_size([8000.0, 8000.0])
-            .min_size([420.0, 180.0])
+        let max_h = (ctx.screen_rect().height() * 0.7).max(200.0);
+        let h = self.windows.mixer_size.map_or(340.0, |s| s.y).clamp(180.0, max_h);
+        let mut panel = egui::TopBottomPanel::bottom("dock_mixer")
+            .frame(crate::bitwig::dock_frame().inner_margin(6.0))
             .resizable(true)
-            .frame(Self::window_frame());
+            .default_height(h)
+            .height_range(180.0..=max_h);
         if apply_layout {
-            let sz = saved_sz.unwrap_or(default_sz);
-            match self.windows.mixer_pos {
-                Some(p) => {
-                    let (p, sz) = Self::fit_window(p, sz, Self::floating_area(ctx));
-                    win = win.fixed_size(sz).current_pos(p);
-                }
-                None => {
-                    win = win.fixed_size(sz);
-                }
-            }
-        } else {
-            win = win.default_size(saved_sz.unwrap_or(default_sz));
-            if let Some(p) = self.windows.mixer_pos {
-                win = win.default_pos(p);
-            }
+            panel = panel.exact_height(h);
         }
-        let resp = win.show(ctx, |ui| {
+        let resp = panel.show(ctx, |ui| {
             ui.horizontal(|ui| {
+                if ui.small_button("✕").on_hover_text("Cerrar panel").clicked() {
+                    self.windows.mixer_visible = false;
+                }
                 ui.selectable_value(&mut self.mixer_tab, MixerWindowTab::Mixer, "Mixer");
                 ui.selectable_value(&mut self.mixer_tab, MixerWindowTab::Device, "DEVICE");
                 ui.selectable_value(&mut self.mixer_tab, MixerWindowTab::Mod, "MOD");
             });
             ui.separator();
-            match self.mixer_tab {
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| match self.mixer_tab {
                 MixerWindowTab::Mixer => self.mixer(ui, shared, audio_on),
                 MixerWindowTab::Device => self.mixer_device_tab(ui, shared),
                 MixerWindowTab::Mod => self.mixer_mod_tab(ui, shared),
-            }
+            });
         });
-        if resp.is_some() {
-            let rect = ctx.memory(|mem| mem.area_rect(egui::Id::new("Mixer")));
-            if let Some(r) = rect {
-                self.windows.mixer_pos = Some(r.min);
-                if !apply_layout || self.window_layout_apply_frames == 1 {
-                    self.windows.mixer_size = Some(r.size());
-                }
-            }
+        if !apply_layout {
+            self.windows.mixer_size = Some(resp.response.rect.size());
         }
-
-        self.windows.mixer_visible = open;
     }
+
 }

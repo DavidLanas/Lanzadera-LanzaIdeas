@@ -35,6 +35,24 @@ pub struct Radius {
     pub lg: f32, // 8
 }
 
+/// Colores de ESTADO del monitoreo (DSP, audio, XRUN, PDC). No dependen del tema: en la mayoría
+/// de los temas `accent_green` es el color de acento (rojo/otro), y pintar con él la carga DSP
+/// rompía la lógica de alerta verde → ámbar → rojo.
+pub const STATUS_OK: Color32 = Color32::from_rgb(63, 212, 90);
+pub const STATUS_WARN: Color32 = Color32::from_rgb(232, 181, 58);
+pub const STATUS_CRIT: Color32 = Color32::from_rgb(229, 56, 59);
+
+/// Color de la carga DSP (en %): verde < 70, ámbar < 90, rojo a partir de ahí.
+pub fn dsp_status_color(dsp_pct: f32) -> Color32 {
+    if dsp_pct < 70.0 {
+        STATUS_OK
+    } else if dsp_pct < 90.0 {
+        STATUS_WARN
+    } else {
+        STATUS_CRIT
+    }
+}
+
 pub const RADIUS: Radius = Radius {
     sm: 4.0,
     md: 6.0,
@@ -331,11 +349,65 @@ impl Theme {
     }
 }
 
+// ── Tema Bitwig (paleta adaptada de Hikaru OpenLive, AGPL-3.0-or-later) ─────
+const fn rgb(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+pub const BITWIG: Theme = Theme {
+    surface_0: rgb(0x1F1F21),
+    surface_1: rgb(0x2B2C2F),
+    surface_2: rgb(0x46484E),
+    surface_3: rgb(0x565860),
+    border: rgb(0x151618),
+    border_strong: rgb(0x3A3C42),
+    text_primary: rgb(0xE6E8EC),
+    text_secondary: rgb(0xA6A9B0),
+    text_disabled: rgb(0x6C6F76),
+    accent: rgb(0xFF7A00),
+    accent_hover: rgb(0xFFA040),
+    accent_active: rgb(0xD96500),
+    accent_dim: rgb(0x7A3D08),
+    accent_hot: rgb(0xFFA040),
+    accent_on: rgb(0x121214),
+    state_play: rgb(0x1FEB54),
+    state_trigger: rgb(0xF2CA19),
+    state_stop: rgb(0xD9B32A),
+    state_rec: rgb(0xF02A2A),
+    selection: rgb(0xFF7A00),
+    clip_empty: rgb(0x262626),
+    clip_playing: rgb(0x1FEB54),
+    clip_triggered: rgb(0xF2CA19),
+    clip_stopping: rgb(0xD9B32A),
+    clip_rec: rgb(0xF02A2A),
+    strip_bg: rgb(0x2E2F33),
+    strip_border: rgb(0x151618),
+    fader_track: rgb(0x161618),
+    fader_thumb: rgb(0xFF7A00),
+    meter_low: rgb(0x1FEB54),
+    meter_mid: rgb(0xF2CA19),
+    meter_high: rgb(0xF02A2A),
+    knob_bg: rgb(0x5C5F66),
+    knob_arc: rgb(0xFF7A00),
+    piano_white: rgb(0xD8DADF),
+    piano_black: rgb(0x1C1D20),
+    piano_note: rgb(0xFF7A00),
+    piano_head: rgb(0x3AA8E0),
+    text_dim: rgb(0xA6A9B0),
+    text_bright: rgb(0xE6E8EC),
+    accent_gold: rgb(0xFF9A3C),
+    accent_green: rgb(0x1FEB54),
+    bg: rgb(0x0E0F11),
+    panel: rgb(0x2B2C2F),
+    panel_raised: rgb(0x46484E),
+    transport_bg: rgb(0x2E2F33),
+};
+
 pub const T: Theme = Theme::dark();
 pub const T_LIGHT: Theme = Theme::light();
 pub const T_HIGH_CONTRAST: Theme = Theme::high_contrast();
 
-static ACTIVE_THEME: std::sync::RwLock<&'static Theme> = std::sync::RwLock::new(&T);
+static ACTIVE_THEME: std::sync::RwLock<&'static Theme> = std::sync::RwLock::new(&BITWIG);
 
 /// Tema activo actual (lo usan todos los widgets pintados a mano).
 static THEME_HUE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -396,6 +468,7 @@ pub enum LynxTheme {
 /// Modo extendido que incluye los temas Lynx junto con los ThemeMode originales.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtendedThemeMode {
+    Bitwig,
     Dark,
     Light,
     HighContrast,
@@ -409,6 +482,7 @@ pub enum ExtendedThemeMode {
 impl ExtendedThemeMode {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Bitwig => "bitwig",
             Self::Dark => "dark",
             Self::Light => "light",
             Self::HighContrast => "high_contrast",
@@ -421,6 +495,8 @@ impl ExtendedThemeMode {
     }
     pub fn from_str(s: &str) -> Self {
         match s {
+            "bitwig" => Self::Bitwig,
+            "dark" => Self::Dark,
             "light" => Self::Light,
             "high_contrast" => Self::HighContrast,
             "lynx_dark" => Self::LynxDark,
@@ -428,7 +504,7 @@ impl ExtendedThemeMode {
             "lynx_ocean" => Self::LynxOcean,
             "lynx_purple" => Self::LynxPurple,
             "lynx_midnight" => Self::LynxMidnight,
-            _ => Self::Dark,
+            _ => Self::Bitwig,
         }
     }
 }
@@ -436,6 +512,7 @@ impl ExtendedThemeMode {
 /// Función auxiliar: obtiene un &'static Theme según ExtendedThemeMode.
 pub fn theme_for_extended(mode: ExtendedThemeMode) -> &'static Theme {
     match mode {
+        ExtendedThemeMode::Bitwig => &BITWIG,
         ExtendedThemeMode::Dark => &T,
         ExtendedThemeMode::Light => &T_LIGHT,
         ExtendedThemeMode::HighContrast => &T_HIGH_CONTRAST,
@@ -985,6 +1062,29 @@ fn install_fonts(ctx: &egui::Context) {
                 .push("dejavu_sans".to_owned());
         }
     }
+    // Barlow Semi Condensed (SIL OFL 1.1), la tipografía del estilo Bitwig.
+    fonts.font_data.insert(
+        "barlow_regular".to_owned(),
+        egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/Barlow/BarlowSemiCondensed-Regular.ttf"
+        )),
+    );
+    fonts.font_data.insert(
+        "barlow_semibold".to_owned(),
+        egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/Barlow/BarlowSemiCondensed-SemiBold.ttf"
+        )),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "barlow_regular".to_owned());
+    let mut semi = vec!["barlow_semibold".to_owned()];
+    semi.extend(fonts.families[&egui::FontFamily::Proportional].iter().cloned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("semibold".into()), semi);
     ctx.set_fonts(fonts);
 }
 
@@ -997,6 +1097,12 @@ pub fn mono_font(size: f32) -> egui::FontId {
 }
 
 pub fn apply(ctx: &egui::Context) {
+    if !lanzadera_core::config::get().bitwig_skin_applied {
+        lanzadera_core::config::update(|c| {
+            c.theme_mode = "bitwig".to_string();
+            c.bitwig_skin_applied = true;
+        });
+    }
     let cfg = lanzadera_core::config::get();
     let mode = ExtendedThemeMode::from_str(&cfg.theme_mode);
     let density = Density::from_str(&cfg.density);
@@ -1018,7 +1124,7 @@ pub fn apply_mode(ctx: &egui::Context, mode: ExtendedThemeMode) {
     let t = theme_for_extended(mode);
     let visuals = match mode {
         ExtendedThemeMode::Light | ExtendedThemeMode::LynxLight => egui::Visuals::light(),
-        ExtendedThemeMode::Dark | ExtendedThemeMode::HighContrast | ExtendedThemeMode::LynxDark | ExtendedThemeMode::LynxOcean | ExtendedThemeMode::LynxPurple | ExtendedThemeMode::LynxMidnight => egui::Visuals::dark(),
+        ExtendedThemeMode::Bitwig | ExtendedThemeMode::Dark | ExtendedThemeMode::HighContrast | ExtendedThemeMode::LynxDark | ExtendedThemeMode::LynxOcean | ExtendedThemeMode::LynxPurple | ExtendedThemeMode::LynxMidnight => egui::Visuals::dark(),
     };
     let mut v = visuals;
     let hue = theme_hue();
@@ -1051,6 +1157,23 @@ pub fn apply_mode(ctx: &egui::Context, mode: ExtendedThemeMode) {
     v.hyperlink_color = t.accent;
     v.warn_fg_color = Color32::from_rgb(240, 190, 55);
     v.error_fg_color = Color32::from_rgb(235, 80, 70);
+    if mode == ExtendedThemeMode::Bitwig {
+        let r = Rounding::same(crate::bitwig::RADIUS);
+        v.window_rounding = Rounding::same(4.0);
+        v.menu_rounding = r;
+        v.widgets.noninteractive.rounding = r;
+        v.widgets.inactive.rounding = r;
+        v.widgets.hovered.rounding = r;
+        v.widgets.active.rounding = r;
+        v.widgets.inactive.weak_bg_fill = t.surface_2;
+        v.widgets.hovered.weak_bg_fill = t.surface_3;
+        v.widgets.active.weak_bg_fill = t.accent;
+        v.widgets.active.fg_stroke.color = t.accent_on;
+        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, t.accent);
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, t.border);
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, t.border);
+        v.selection.bg_fill = Color32::from_rgba_unmultiplied(255, 122, 0, 80);
+    }
     ctx.set_visuals(v);
 
     let mut s = (*ctx.style()).clone();
@@ -1072,4 +1195,20 @@ pub fn apply_mode(ctx: &egui::Context, mode: ExtendedThemeMode) {
     s.text_styles
         .insert(egui::TextStyle::Heading, crate::theme::semibold_font(17.0));
     ctx.set_style(s);
+}
+
+#[cfg(test)]
+mod status_color_tests {
+    use super::*;
+
+    #[test]
+    fn la_alerta_del_dsp_es_igual_en_todos_los_temas() {
+        // No depende del tema: verde, ámbar y rojo fijos en los umbrales 70 y 90.
+        assert_eq!(dsp_status_color(0.0), STATUS_OK);
+        assert_eq!(dsp_status_color(69.9), STATUS_OK);
+        assert_eq!(dsp_status_color(70.0), STATUS_WARN);
+        assert_eq!(dsp_status_color(89.9), STATUS_WARN);
+        assert_eq!(dsp_status_color(90.0), STATUS_CRIT);
+        assert_eq!(dsp_status_color(100.0), STATUS_CRIT);
+    }
 }

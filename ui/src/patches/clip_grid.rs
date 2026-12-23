@@ -320,7 +320,8 @@ fn corner_controls(ui: &mut Ui, w: f32, h: f32, a: &mut ClipGridActions) {
 
 fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mut ClipGridActions) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    ui.painter().rect_filled(rect, 4.0, theme::SCENE_COL_BG());
+    ui.painter()
+        .rect_filled(rect, 3.0, crate::theme::theme().surface_2);
     ui.painter()
         .rect_stroke(rect, 4.0, Stroke::new(1.0, theme::GRID_LINE()));
 
@@ -425,7 +426,7 @@ fn track_header(
         p.rect_filled(
             Rect::from_min_size(outer.min, Vec2::new(w, name_h)),
             0.0,
-            t.color.gamma_multiply(0.25),
+            t.color,
         );
     }
 
@@ -453,7 +454,7 @@ fn track_header(
         Align2::LEFT_TOP,
         &t.name,
         crate::theme::semibold_font(theme::FONT_LARGE),
-        theme::TEXT_COLOR(),
+        crate::bitwig::text_on(t.color),
     );
 
     let m = Rect::from_min_size(
@@ -840,12 +841,8 @@ fn clip_cell(
 
     let track_tint = Color32::from_rgb(t.color[0], t.color[1], t.color[2]);
     let mut bg = if !has_clip {
-        // Celda vacía: tinte sutil del color de pista sobre fondo oscuro.
-        Color32::from_rgb(
-            24u8.saturating_add((track_tint.r() as u16 / 14) as u8),
-            26u8.saturating_add((track_tint.g() as u16 / 14) as u8),
-            31u8.saturating_add((track_tint.b() as u16 / 14) as u8),
-        )
+        // Celda vacía plana, como en Bitwig.
+        Color32::from_rgb(38, 38, 40)
     } else {
         let base = match st {
             ClipStateView::Empty => theme::CLIP_BG_STOPPED(),
@@ -878,7 +875,11 @@ fn clip_cell(
     let border = if is_selected_track {
         crate::theme::theme().accent_gold
     } else {
-        track_tint.gamma_multiply(0.45)
+        if has_clip {
+            track_tint.gamma_multiply(0.7)
+        } else {
+            crate::theme::theme().border
+        }
     };
     let border_w = if is_selected_track { 1.5 } else { 1.0 };
     ui.painter().rect_filled(rect, 4.0, paint(border));
@@ -888,10 +889,10 @@ fn clip_cell(
     if has_clip {
         let stripe = Rect::from_min_size(
             rect.shrink(border_w).min,
-            Vec2::new(rect.width() - border_w * 2.0, 3.0),
+            Vec2::new(rect.width() - border_w * 2.0, 24.0),
         );
         ui.painter()
-            .rect_filled(stripe, 0.0, paint(track_tint.gamma_multiply(0.9)));
+            .rect_filled(stripe, 0.0, paint(track_tint));
     }
 
     let btn = Rect::from_min_size(rect.min + Vec2::new(4.0, 4.0), Vec2::new(18.0, 18.0));
@@ -925,7 +926,7 @@ fn clip_cell(
 
     // Botón de estado: indicador + control de transporte/grabación.
     ui.painter()
-        .rect_filled(btn, 3.0, paint(crate::theme::theme().panel_raised));
+        .rect_filled(btn, 3.0, paint(Color32::from_rgb(24, 25, 28)));
     ui.painter()
         .rect_stroke(btn, 3.0, Stroke::new(1.0, paint(theme::GRID_LINE())));
     ui.painter().text(
@@ -949,14 +950,14 @@ fn clip_cell(
             FontId::proportional(theme::FONT_BASE),
             paint(name_col),
         );
-        // Leyenda tipo de clip (Audio/MIDI) entre nombre y compases/quant
+        // Leyenda tipo de clip (Audio/MIDI) abajo a la derecha, sin pisar el nombre
         if matches!(x.kind_label, "Audio" | "MIDI") {
             ui.painter().text(
-                rect.center_top() + Vec2::new(0.0, 5.0),
-                Align2::CENTER_TOP,
+                rect.right_bottom() + Vec2::new(-5.0, -9.0),
+                Align2::RIGHT_BOTTOM,
                 x.kind_label,
                 FontId::proportional(9.0),
-                paint(theme::BADGE_TEXT()),
+                paint(Color32::from_rgb(235, 236, 240)),
             );
         }
         if x.muted {
@@ -1040,7 +1041,7 @@ fn clip_cell(
             Align2::RIGHT_TOP,
             format!("{}b Q{}", x.loop_bars, x.quantize_bars),
             FontId::monospace(9.0),
-            paint(theme::BADGE_TEXT()),
+            paint(crate::bitwig::text_on(track_tint)),
         );
 
         if let Some(icon) = x.follow_icon {
@@ -1091,7 +1092,7 @@ fn clip_cell(
             let stroke_col = if copy_mode {
                 theme::PROGRESS_FILL()
             } else {
-                theme::TEXT_COLOR()
+                crate::bitwig::text_on(track_tint)
             };
             ui.painter()
                 .rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, stroke_col));

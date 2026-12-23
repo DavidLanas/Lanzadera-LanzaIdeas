@@ -145,7 +145,7 @@ impl Default for WindowLayoutState {
             clip_launch: true,
             groove_machine: false,
             inspector: true,
-            browser: false,
+            browser: true,
             mixer: true,
             clip_launch_pos: Some([392.0, 68.0]),
             groove_pos: Some([388.0, 68.0]),
@@ -154,9 +154,9 @@ impl Default for WindowLayoutState {
             mixer_pos: Some([388.0, 578.0]),
             clip_launch_size: Some([1527.0, 508.43066]),
             groove_size: Some([1532.0, 961.3303]),
-            inspector_size: Some([380.0, 949.43066]),
-            browser_size: Some([423.0, 435.0]),
-            mixer_size: Some([1532.0, 435.0]),
+            inspector_size: Some([280.0, 700.0]),
+            browser_size: Some([300.0, 700.0]),
+            mixer_size: Some([900.0, 320.0]),
             browser_pinned_path: None,
         }
     }

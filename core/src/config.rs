@@ -84,6 +84,8 @@ pub struct Config {
     #[serde(default = "yes")]
     pub toolbar_visible: bool,
     /// Tema de apariencia: "dark" | "light" | "high_contrast" | "lynx_dark" | ...
+    #[serde(default)]
+    pub bitwig_skin_applied: bool,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
     /// Densidad de la UI: "comfortable" | "compact".
@@ -120,7 +122,7 @@ fn default_toolbar_icon_size() -> String {
     "medium".to_string()
 }
 fn default_theme_mode() -> String {
-    "dark".to_string()
+    "bitwig".to_string()
 }
 fn default_density() -> String {
     "comfortable".to_string()
@@ -150,6 +152,7 @@ impl Default for Config {
             toolbar_order: String::new(),
             toolbar_icon_size: default_toolbar_icon_size(),
             toolbar_visible: true,
+            bitwig_skin_applied: false,
             theme_mode: default_theme_mode(),
             density: default_density(),
             theme_hue: 0.0,

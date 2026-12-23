@@ -1,0 +1,163 @@
+diff --git a/ui/src/theme.rs b/ui/src/theme.rs
+index a38993f..2804384 100644
+--- a/ui/src/theme.rs
++++ b/ui/src/theme.rs
+@@ -35,6 +35,24 @@ pub struct Radius {
+     pub lg: f32, // 8
+ }
+ 
++/// Colores de ESTADO del monitoreo (DSP, audio, XRUN, PDC). No dependen del tema: en la mayoría
++/// de los temas `accent_green` es el color de acento (rojo/otro), y pintar con él la carga DSP
++/// rompía la lógica de alerta verde → ámbar → rojo.
++pub const STATUS_OK: Color32 = Color32::from_rgb(63, 212, 90);
++pub const STATUS_WARN: Color32 = Color32::from_rgb(232, 181, 58);
++pub const STATUS_CRIT: Color32 = Color32::from_rgb(229, 56, 59);
++
++/// Color de la carga DSP (en %): verde < 70, ámbar < 90, rojo a partir de ahí.
++pub fn dsp_status_color(dsp_pct: f32) -> Color32 {
++    if dsp_pct < 70.0 {
++        STATUS_OK
++    } else if dsp_pct < 90.0 {
++        STATUS_WARN
++    } else {
++        STATUS_CRIT
++    }
++}
++
+ pub const RADIUS: Radius = Radius {
+     sm: 4.0,
+     md: 6.0,
+@@ -1073,3 +1091,19 @@ pub fn apply_mode(ctx: &egui::Context, mode: ExtendedThemeMode) {
+         .insert(egui::TextStyle::Heading, crate::theme::semibold_font(17.0));
+     ctx.set_style(s);
+ }
++
++#[cfg(test)]
++mod status_color_tests {
++    use super::*;
++
++    #[test]
++    fn la_alerta_del_dsp_es_igual_en_todos_los_temas() {
++        // No depende del tema: verde, ámbar y rojo fijos en los umbrales 70 y 90.
++        assert_eq!(dsp_status_color(0.0), STATUS_OK);
++        assert_eq!(dsp_status_color(69.9), STATUS_OK);
++        assert_eq!(dsp_status_color(70.0), STATUS_WARN);
++        assert_eq!(dsp_status_color(89.9), STATUS_WARN);
++        assert_eq!(dsp_status_color(90.0), STATUS_CRIT);
++        assert_eq!(dsp_status_color(100.0), STATUS_CRIT);
++    }
++}
+diff --git a/ui/src/view/groove/ui.rs b/ui/src/view/groove/ui.rs
+index bbc01e2..c8ca4af 100644
+--- a/ui/src/view/groove/ui.rs
++++ b/ui/src/view/groove/ui.rs
+@@ -66,14 +66,27 @@ impl SessionView {
+         ui: &mut egui::Ui,
+         shared: &Arc<SessionShared>,
+     ) {
++        // El contenido se reparte con la altura de la ventana. Antes `main_h` salía de
++        // `available_height() − rack_h − 8` pero debajo se sumaban cabecera, separadores y
++        // espacios (~30 px): el contenido siempre medía más que la ventana, egui la agrandaba
++        // para que cupiera, y al reducirla «volvía» al tamaño que se salía de la pantalla. Ahora
++        // se descuenta todo lo que ocupa y, si aun así no cabe (ventana pequeña), aparece scroll
++        // en lugar de forzar el tamaño de la ventana.
++        let viewport_h = ui.available_height();
++        egui::ScrollArea::vertical()
++            .id_source("gm_main_tab_scroll")
++            .auto_shrink([false, false])
++            .show(ui, |ui| {
+         ui.vertical(|ui| {
+             self.groove_header_bar(ui, shared);
+             ui.add_space(4.0);
+             ui.separator();
+-            let avail = ui.available_height().max(200.0);
++            let used = ui.min_rect().height();
++            // 4 (espacio) + separador (~11) + 8 (margen inferior) que se añaden tras `main_h`.
++            let avail = (viewport_h - used - 8.0).max(200.0);
+             let gap = 8.0;
+             let rack_h = 100.0_f32.min((avail * 0.14).max(88.0));
+-            let main_h = (avail - rack_h - 8.0).max(320.0);
++            let main_h = (avail - rack_h - 30.0).max(320.0);
+ 
+             // Layout principal: izquierda = SOURCE + pads/editor; derecha = Browser (alto).
+             ui.allocate_ui_with_layout(
+@@ -215,6 +228,7 @@ impl SessionView {
+                 },
+             );
+         });
++            });
+     }
+ 
+     pub(in crate::view) fn groove_header_bar(
+diff --git a/ui/src/view/groove/window.rs b/ui/src/view/groove/window.rs
+index 98caf4b..039c2b0 100644
+--- a/ui/src/view/groove/window.rs
++++ b/ui/src/view/groove/window.rs
+@@ -39,9 +39,14 @@ impl SessionView {
+             win = win.fixed_size(sz).current_pos(pos);
+         } else if !has_good_state {
+             // Primera apertura / estado inválido: ocupar pantalla, respetando barra superior.
+-            win = win
+-                .default_size(saved_sz.unwrap_or(default_sz))
+-                .current_pos(self.windows.groove_pos.unwrap_or(default_pos));
++            // También aquí se encaja en el área visible: con un tamaño guardado de otra pantalla
++            // (o el de fábrica en una pantalla pequeña) la ventana salía por abajo.
++            let (pos, sz) = Self::fit_window(
++                self.windows.groove_pos.unwrap_or(default_pos),
++                saved_sz.unwrap_or(default_sz),
++                area,
++            );
++            win = win.default_size(sz).current_pos(pos);
+         }
+         // Con estado válido y sin apply_layout: no forzar tamaño/posición;
+         // egui preserva el resize manual del usuario.
+diff --git a/ui/src/view/top_bar.rs b/ui/src/view/top_bar.rs
+index ef729bc..1047610 100644
+--- a/ui/src/view/top_bar.rs
++++ b/ui/src/view/top_bar.rs
+@@ -989,13 +989,8 @@ impl SessionView {
+         let pdc_applied = shared
+             .pdc_applied_samples
+             .load(std::sync::atomic::Ordering::Relaxed);
+-        let dsp_col = if dsp < 70.0 {
+-            theme().accent_green
+-        } else if dsp < 90.0 {
+-            theme().accent_gold
+-        } else {
+-            theme().clip_rec
+-        };
++        // Verde / ámbar / rojo fijos (no el color del tema): ver `theme::dsp_status_color`.
++        let dsp_col = crate::theme::dsp_status_color(dsp);
+ 
+         ui.scope(|ui| {
+             ui.spacing_mut().item_spacing.x = 6.0;
+@@ -1005,7 +1000,7 @@ impl SessionView {
+                 egui::Label::new(
+                     egui::RichText::new(if audio_on { "● AUDIO" } else { "○ SIN AUDIO" })
+                         .size(9.5)
+-                        .color(if audio_on { theme().accent_green } else { theme().text_dim }),
++                        .color(if audio_on { crate::theme::STATUS_OK } else { theme().text_dim }),
+                 )
+                 .truncate(),
+             );
+@@ -1026,9 +1021,9 @@ impl SessionView {
+                 format!("PDC {}", pdc)
+             };
+             let pdc_col = if pdc != pdc_applied {
+-                theme().clip_rec
++                crate::theme::STATUS_CRIT
+             } else if pdc > 0 {
+-                theme().accent_gold
++                crate::theme::STATUS_WARN
+             } else {
+                 theme().text_dim
+             };
+@@ -1040,7 +1035,7 @@ impl SessionView {
+                     egui::Label::new(
+                         egui::RichText::new(format!("XRUN {}", xruns))
+                             .size(9.5)
+-                            .color(theme().clip_rec),
++                            .color(crate::theme::STATUS_CRIT),
+                     )
+                     .truncate(),
+                 )

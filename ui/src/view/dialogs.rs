@@ -493,6 +493,7 @@ impl SessionView {
                 crate::theme::ExtendedThemeMode::Dark => "Oscuro",
                 crate::theme::ExtendedThemeMode::Light => "Claro",
                 crate::theme::ExtendedThemeMode::HighContrast => "Alto contraste",
+                crate::theme::ExtendedThemeMode::Bitwig => "Bitwig",
                 crate::theme::ExtendedThemeMode::LynxDark => "Lynx Dark",
                 crate::theme::ExtendedThemeMode::LynxLight => "Lynx Light",
                 crate::theme::ExtendedThemeMode::LynxOcean => "Lynx Ocean",
@@ -507,6 +508,7 @@ impl SessionView {
                     crate::theme::ExtendedThemeMode::HighContrast,
                     "Alto contraste",
                 );
+                ui.selectable_value(&mut mode, crate::theme::ExtendedThemeMode::Bitwig, "Bitwig");
                 ui.selectable_value(
                     &mut mode,
                     crate::theme::ExtendedThemeMode::LynxDark,

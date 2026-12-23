@@ -179,7 +179,7 @@ enum WindowGlyph {
 /// `gamma_multiply` tiene un `debug_assert` de factor en `0.0..=1.0`.
 fn window_toggle_fill(active: bool, hovered: bool) -> Color32 {
     if active {
-        theme().accent.gamma_multiply(0.38)
+        theme().accent
     } else if hovered {
         lighten(theme().panel_raised, 0.14)
     } else {
@@ -322,20 +322,20 @@ fn op_button(ui: &mut egui::Ui, glyph: OpGlyph, enabled: bool, tip: &str) -> boo
         // Sección edición: verde oscuro pastel (tema oscuro) para distinguirla.
         let dark = theme().bg.r() < 120;
         let base = if dark {
-            Color32::from_rgb(52, 84, 60)
+            theme().surface_2
         } else {
             theme().panel_raised
         };
         let fill = if !enabled {
             if dark { base.gamma_multiply(0.55) } else { theme().panel_raised }
         } else if hovered {
-            if dark { Color32::from_rgb(66, 104, 74) } else { lighten(theme().panel_raised, 0.14) }
+            if dark { theme().surface_3 } else { lighten(theme().panel_raised, 0.14) }
         } else {
             base
         };
         let col = if enabled { theme().text_bright } else { theme().text_dim };
         let border = if enabled {
-            if dark { Color32::from_rgb(78, 122, 86) } else { theme().strip_border }
+            theme().border
         } else {
             theme().strip_border.gamma_multiply(0.55)
         };
@@ -804,6 +804,7 @@ pub struct SessionView {
     pub midi_last_poll: f64,
     pub ui_scale_edit: f32,
     pub theme_mode: crate::theme::ExtendedThemeMode,
+    footer_audio_on: bool,
     pub density: crate::theme::Density,
     pub autosave_pending: bool,
     pub ctx_cache: Option<egui::Context>,
@@ -990,6 +991,7 @@ impl Default for SessionView {
             midi_last_poll: 0.0,
             ui_scale_edit: 1.0,
             theme_mode: crate::theme::ExtendedThemeMode::from_str(&cfg.theme_mode),
+            footer_audio_on: false,
             density: crate::theme::Density::from_str(&cfg.density),
             autosave_pending: false,
             ctx_cache: None,
@@ -1477,6 +1479,13 @@ impl SessionView {
         self.top_bar(ctx, shared, audio_on);
 
         if self.app_mode == crate::arranger::AppMode::Arranger {
+            self.footer_bar(ctx, shared);
+            if self.windows.inspector_visible {
+                self.global_inspector_window(ctx, shared);
+            }
+            if self.windows.browser_visible {
+                self.global_browser_window(ctx, shared);
+            }
             crate::arranger::render(ctx, shared, self, audio_on);
             // Diálogos/proyecto/autoguardado también en Arranger (si no, el popup
             // de "guardar cambios" no se muestra y queda invisible hasta salir).
@@ -1617,12 +1626,19 @@ impl SessionView {
             );
         }
 
-        // Fondo oscuro global estilo FL Studio / LMMS / Lemon Studio.
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(theme().bg))
-            .show(ctx, |_ui| {});
+        // Paneles acoplados estilo Bitwig. El orden importa: pie, inspector
+        // (izquierda), browser (derecha), mixer (abajo) y al final el centro.
+        self.footer_bar(ctx, shared);
+        if self.windows.inspector_visible {
+            self.global_inspector_window(ctx, shared);
+        }
+        if self.windows.browser_visible {
+            self.global_browser_window(ctx, shared);
+        }
+        if self.windows.mixer_visible {
+            self.mixer_window(ctx, shared, audio_on);
+        }
 
-        // Clip Launch: grid + mixer + piano roll.
         ctx.data_mut(|d| {
             d.insert_temp(
                 egui::Id::new("clip_clipboard_has"),
@@ -1631,9 +1647,7 @@ impl SessionView {
         });
         self.roll.show(ctx, shared);
         self.sync_inspector_focus_from_piano_roll();
-        if self.windows.clip_launch_visible {
-            self.clip_launch_window(ctx, shared, audio_on);
-        }
+        self.clip_launch_window(ctx, shared, audio_on);
 
         // Groove Machine: Pad / Mixer / Step.
         if self.windows.groove_machine_visible {
@@ -1663,21 +1677,6 @@ impl SessionView {
         shared
             .mk3_chords_mode
             .store(self.groove_chords, std::sync::atomic::Ordering::Relaxed);
-
-        // Browser global integrado (archivos + plugins).
-        if self.windows.browser_visible {
-            self.global_browser_window(ctx, shared);
-        }
-
-        // Mixer como ventana independiente.
-        if self.windows.mixer_visible {
-            self.mixer_window(ctx, shared, audio_on);
-        }
-
-        // Inspector global contextual.
-        if self.windows.inspector_visible {
-            self.global_inspector_window(ctx, shared);
-        }
 
         self.audio_modal_window(ctx, shared);
         self.sample_editor.show(ctx, shared.as_ref());

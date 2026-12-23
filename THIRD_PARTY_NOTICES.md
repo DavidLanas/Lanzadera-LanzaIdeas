@@ -42,3 +42,13 @@ Ver `README.md` (sección Componentes de terceros) y `vendor/vst3-host`.
 - `vendor/vst3-host` — propia licencia.
 - `vendor/caja-core` (`caja-core`, motor de Groove Machine / patrones y piezas) — GPL-3.0-or-later, Copyright (C) 2026 David Lanas. Vendorizado dentro de este repo para compilación autónoma; ver `vendor/caja-core/Cargo.toml`.
 - Symphonia (MPL-2.0), egui/eframe, cpal, midir, arc_swap, hound, ringbuf — permisivas.
+
+## Estética estilo Bitwig
+
+- **Hikaru OpenLive** (hikarucorporation/hikaru-openlive), AGPL-3.0-or-later,
+  Copyright (C) 2026 Hikaru OpenStudio Developers: paleta, forma de las cápsulas
+  y distribución de la interfaz, adaptadas en `ui/src/theme.rs` y `ui/src/bitwig.rs`.
+- **Barlow Semi Condensed**, SIL Open Font License 1.1: `ui/assets/fonts/Barlow/`
+  (texto de la licencia en `OFL.txt`).
+
+Lanzadera no está afiliada a Bitwig GmbH.

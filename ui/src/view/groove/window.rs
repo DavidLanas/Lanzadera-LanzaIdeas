@@ -39,9 +39,14 @@ impl SessionView {
             win = win.fixed_size(sz).current_pos(pos);
         } else if !has_good_state {
             // Primera apertura / estado inválido: ocupar pantalla, respetando barra superior.
-            win = win
-                .default_size(saved_sz.unwrap_or(default_sz))
-                .current_pos(self.windows.groove_pos.unwrap_or(default_pos));
+            // También aquí se encaja en el área visible: con un tamaño guardado de otra pantalla
+            // (o el de fábrica en una pantalla pequeña) la ventana salía por abajo.
+            let (pos, sz) = Self::fit_window(
+                self.windows.groove_pos.unwrap_or(default_pos),
+                saved_sz.unwrap_or(default_sz),
+                area,
+            );
+            win = win.default_size(sz).current_pos(pos);
         }
         // Con estado válido y sin apply_layout: no forzar tamaño/posición;
         // egui preserva el resize manual del usuario.

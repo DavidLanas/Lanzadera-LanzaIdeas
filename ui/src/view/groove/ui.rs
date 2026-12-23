@@ -66,14 +66,27 @@ impl SessionView {
         ui: &mut egui::Ui,
         shared: &Arc<SessionShared>,
     ) {
+        // El contenido se reparte con la altura de la ventana. Antes `main_h` salía de
+        // `available_height() − rack_h − 8` pero debajo se sumaban cabecera, separadores y
+        // espacios (~30 px): el contenido siempre medía más que la ventana, egui la agrandaba
+        // para que cupiera, y al reducirla «volvía» al tamaño que se salía de la pantalla. Ahora
+        // se descuenta todo lo que ocupa y, si aun así no cabe (ventana pequeña), aparece scroll
+        // en lugar de forzar el tamaño de la ventana.
+        let viewport_h = ui.available_height();
+        egui::ScrollArea::vertical()
+            .id_source("gm_main_tab_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
         ui.vertical(|ui| {
             self.groove_header_bar(ui, shared);
             ui.add_space(4.0);
             ui.separator();
-            let avail = ui.available_height().max(200.0);
+            let used = ui.min_rect().height();
+            // 4 (espacio) + separador (~11) + 8 (margen inferior) que se añaden tras `main_h`.
+            let avail = (viewport_h - used - 8.0).max(200.0);
             let gap = 8.0;
             let rack_h = 100.0_f32.min((avail * 0.14).max(88.0));
-            let main_h = (avail - rack_h - 8.0).max(320.0);
+            let main_h = (avail - rack_h - 30.0).max(320.0);
 
             // Layout principal: izquierda = SOURCE + pads/editor; derecha = Browser (alto).
             ui.allocate_ui_with_layout(
@@ -215,6 +228,7 @@ impl SessionView {
                 },
             );
         });
+            });
     }
 
     pub(in crate::view) fn groove_header_bar(

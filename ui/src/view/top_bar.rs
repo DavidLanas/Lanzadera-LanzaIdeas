@@ -43,6 +43,7 @@ impl SessionView {
     }
 
     pub(super) fn top_bar(&mut self, ctx: &egui::Context, shared: &SessionShared, audio_on: bool) {
+        self.footer_audio_on = audio_on;
         let mut cmds: Vec<ControlCmd> = Vec::new();
         let mut new_q: Option<Quantize> = None;
         let mut do_undo = false;
@@ -118,6 +119,165 @@ impl SessionView {
 
                     ui.separator();
 
+                });
+
+                // ── Fila 2: paneles agrupados ──
+                if !self.toolbar_layout.visible {
+                    // barra oculta (solo menú+hints)
+                } else {
+                    ui.add_space(1.0);
+                    let total_w = ui.available_width();
+                    let gap = 8.0_f32;
+                    let min_hint: i32 = 120;
+                    // Estimación de anchos por grupo (px). Conservador.
+                    let est_widths = lanzadera_core::widths_for_groups(|g| match g {
+                        lanzadera_core::ToolbarGroup::Transport => 620,
+                        lanzadera_core::ToolbarGroup::Master => 140,
+                        lanzadera_core::ToolbarGroup::Record => 150,
+                        lanzadera_core::ToolbarGroup::Snap => 140,
+                        lanzadera_core::ToolbarGroup::Windows => 0,
+                        lanzadera_core::ToolbarGroup::File => 210,
+                        lanzadera_core::ToolbarGroup::Meters => 220,
+                        lanzadera_core::ToolbarGroup::Output => 220,
+                    });
+                    let vis = lanzadera_core::fit(
+                        &self.toolbar_layout,
+                        &est_widths,
+                        gap as i32,
+                        total_w as i32,
+                        min_hint,
+                    );
+                    // calcular spare para extra gap
+                    let mut used: i32 = 0;
+                    let mut gaps_count: i32 = 0;
+                    for e in &self.toolbar_layout.entries {
+                        let gi = lanzadera_core::toolbar_layout::group_index(e.group);
+                        if vis[gi] {
+                            used += est_widths[gi] + gap as i32;
+                            gaps_count += 1;
+                        }
+                    }
+                    let spare = (total_w as i32 - used - min_hint).max(0);
+                    let extra = lanzadera_core::extra_gap(spare, gaps_count.max(1), 28);
+                    let panel_gap = gap + extra as f32;
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(panel_gap, sp.xs * 0.5);
+                        let entries: Vec<_> = self.toolbar_layout.entries.clone();
+                        // render left-aligned then right-aligned in order (keep simple: stable order with spacing)
+                        // We'll render in order but push right-aligned groups to right using right_to_left layout at end.
+                        // Simpler: render in order; right-aligned groups are naturally last in default order.
+                        for e in entries {
+                            let gi = lanzadera_core::toolbar_layout::group_index(e.group);
+                            if !vis[gi] || e.group == lanzadera_core::ToolbarGroup::Windows {
+                                continue;
+                            }
+                            match e.group {
+                                lanzadera_core::ToolbarGroup::Transport => {
+                                    self.toolbar_group_transport(
+                                        ui, ctx, shared, audio_on, &mut cmds, &mut new_q,
+                                    );
+                                }
+                                lanzadera_core::ToolbarGroup::Master => {
+                                    self.toolbar_group_master(ui, shared, &mut cmds);
+                                }
+                                lanzadera_core::ToolbarGroup::Record => {
+                                    self.toolbar_group_record(ui, shared, &mut cmds);
+                                }
+                                lanzadera_core::ToolbarGroup::Snap => {
+                                    self.toolbar_group_snap(ui, shared, &mut new_q);
+                                }
+                                lanzadera_core::ToolbarGroup::Windows => {}
+                                lanzadera_core::ToolbarGroup::File => {
+                                    self.toolbar_group_file(
+                                        ui,
+                                        has_clip,
+                                        can_paste,
+                                        &mut do_undo,
+                                        &mut do_redo,
+                                        &mut do_cut,
+                                        &mut do_copy,
+                                        &mut do_paste,
+                                        &mut do_dup,
+                                        &mut do_del,
+                                    );
+                                }
+                                lanzadera_core::ToolbarGroup::Meters => {
+                                    self.toolbar_group_meters(ui, shared, audio_on);
+                                }
+                                lanzadera_core::ToolbarGroup::Output => {
+                                    self.toolbar_group_output(ui, shared);
+                                }
+                            }
+                            ui.separator();
+                        }
+                    });
+                }
+            });
+        for c in cmds {
+            shared.apply_control(c);
+        }
+        if let Some(q) = new_q {
+            shared.edit(|st| st.quantize = q);
+        }
+        if do_undo {
+            self.undo(shared);
+        }
+        if do_redo {
+            self.redo(shared);
+        }
+        if do_copy {
+            self.copy_selected_clip(shared);
+        }
+        if do_cut {
+            self.cut_selected_clip(shared);
+        }
+        if do_paste {
+            self.paste_clip(shared);
+        }
+        if do_dup {
+            self.duplicate_selected_clip(shared);
+        }
+        if do_del {
+            self.delete_selected_clip(shared);
+        }
+        if layout_changed {
+            self.save_toolbar_layout();
+        }
+    }
+
+    /// Pie estilo Bitwig: vistas a la izquierda, ayuda al centro y paneles a la derecha.
+    pub(super) fn footer_bar(&mut self, ctx: &egui::Context, shared: &SessionShared) {
+        let audio_on = self.footer_audio_on;
+        let mut layout_changed = false;
+        let frame = egui::Frame::none()
+            .fill(theme().transport_bg)
+            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+            .stroke(egui::Stroke::new(1.0, theme().border));
+        egui::TopBottomPanel::bottom("footer_bar")
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let arranger = self.app_mode == crate::arranger::AppMode::Arranger;
+                    for (label, mode, on) in [
+                        ("ARRANGER", crate::arranger::AppMode::Arranger, arranger),
+                        ("LAUNCHER", crate::arranger::AppMode::Launcher, !arranger),
+                    ] {
+                        let color = if on { theme().accent } else { theme().text_secondary };
+                        let text = egui::RichText::new(label)
+                            .font(crate::theme::semibold_font(12.5))
+                            .color(color);
+                        let resp = ui.add(egui::Button::new(text).frame(false));
+                        if resp.clicked() {
+                            self.app_mode = mode;
+                        }
+                        if resp.hovered() {
+                            self.hover_hint = HoverHint::simple("Cambiar vista Launcher/Arranger (MK3: STAR)");
+                        }
+                        ui.add_space(8.0);
+                    }
+                    ui.separator();
                     // Hint / estado (ocupa el resto)
                     let ctx_hint = ctx
                         .data(|d| d.get_temp::<HoverHint>(egui::Id::new("hover_hint")))
@@ -135,7 +295,7 @@ impl SessionView {
                     // Ancho fijo para el área de ayuda: evita que la barra "salte" al pasar
                     // el mouse por el panel superior, ya que ui.available_width() puede
                     // variar según la posición del puntero y el contexto de layout.
-                    let fix_hint_w: f32 = 300.0;
+                    let fix_hint_w: f32 = (ui.available_width() - 240.0).clamp(80.0, 520.0);
                     // Fila de hint con altura EXACTA (18px): antes se usaba un layout
                     // horizontal cuya altura se calculaba por contenido, por lo que el
                     // panel superior (altura auto-contenido) "saltaba" al cambiar el hint
@@ -156,7 +316,7 @@ impl SessionView {
                             hint.text.clone()
                         };
                         let resp = hint_ui.add(
-                            egui::Label::new(egui::RichText::new(txt).size(9.5).color(
+                            egui::Label::new(egui::RichText::new(txt).size(11.5).color(
                                 if hint.active {
                                     theme().accent_hot
                                 } else {
@@ -177,7 +337,7 @@ impl SessionView {
                             [140.0, 16.0],
                             egui::Label::new(
                                 egui::RichText::new(vtxt)
-                                    .size(9.5)
+                                    .size(11.5)
                                     .strong()
                                     .color(theme().accent_gold),
                             )
@@ -188,7 +348,7 @@ impl SessionView {
                         hint_ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&resting)
-                                    .size(9.5)
+                                    .size(11.5)
                                     .color(theme().text_dim),
                             )
                             .truncate()
@@ -293,132 +453,14 @@ impl SessionView {
                     hint_resp.on_hover_text(
                         "Clic derecho: personalizar barra, mostrar/ocultar grupos, copiar",
                     );
+                    // Paneles acoplados, pegados al borde derecho.
+                    ui.add_space((ui.available_width() - 214.0).max(0.0));
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    self.toolbar_group_windows(ui, shared);
                 });
-                self.hover_hint.clear();
-                ctx.data_mut(|d| d.remove::<HoverHint>(egui::Id::new("hover_hint")));
-
-                // ── Fila 2: paneles agrupados ──
-                if !self.toolbar_layout.visible {
-                    // barra oculta (solo menú+hints)
-                } else {
-                    ui.add_space(1.0);
-                    let total_w = ui.available_width();
-                    let gap = 8.0_f32;
-                    let min_hint: i32 = 120;
-                    // Estimación de anchos por grupo (px). Conservador.
-                    let est_widths = lanzadera_core::widths_for_groups(|g| match g {
-                        lanzadera_core::ToolbarGroup::Transport => 620,
-                        lanzadera_core::ToolbarGroup::Master => 140,
-                        lanzadera_core::ToolbarGroup::Record => 150,
-                        lanzadera_core::ToolbarGroup::Snap => 140,
-                        lanzadera_core::ToolbarGroup::Windows => 260,
-                        lanzadera_core::ToolbarGroup::File => 210,
-                        lanzadera_core::ToolbarGroup::Meters => 220,
-                        lanzadera_core::ToolbarGroup::Output => 220,
-                    });
-                    let vis = lanzadera_core::fit(
-                        &self.toolbar_layout,
-                        &est_widths,
-                        gap as i32,
-                        total_w as i32,
-                        min_hint,
-                    );
-                    // calcular spare para extra gap
-                    let mut used: i32 = 0;
-                    let mut gaps_count: i32 = 0;
-                    for e in &self.toolbar_layout.entries {
-                        let gi = lanzadera_core::toolbar_layout::group_index(e.group);
-                        if vis[gi] {
-                            used += est_widths[gi] + gap as i32;
-                            gaps_count += 1;
-                        }
-                    }
-                    let spare = (total_w as i32 - used - min_hint).max(0);
-                    let extra = lanzadera_core::extra_gap(spare, gaps_count.max(1), 28);
-                    let panel_gap = gap + extra as f32;
-
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(panel_gap, sp.xs * 0.5);
-                        let entries: Vec<_> = self.toolbar_layout.entries.clone();
-                        // render left-aligned then right-aligned in order (keep simple: stable order with spacing)
-                        // We'll render in order but push right-aligned groups to right using right_to_left layout at end.
-                        // Simpler: render in order; right-aligned groups are naturally last in default order.
-                        for e in entries {
-                            let gi = lanzadera_core::toolbar_layout::group_index(e.group);
-                            if !vis[gi] {
-                                continue;
-                            }
-                            match e.group {
-                                lanzadera_core::ToolbarGroup::Transport => {
-                                    self.toolbar_group_transport(
-                                        ui, ctx, shared, audio_on, &mut cmds, &mut new_q,
-                                    );
-                                }
-                                lanzadera_core::ToolbarGroup::Master => {
-                                    self.toolbar_group_master(ui, shared, &mut cmds);
-                                }
-                                lanzadera_core::ToolbarGroup::Record => {
-                                    self.toolbar_group_record(ui, shared, &mut cmds);
-                                }
-                                lanzadera_core::ToolbarGroup::Snap => {
-                                    self.toolbar_group_snap(ui, shared, &mut new_q);
-                                }
-                                lanzadera_core::ToolbarGroup::Windows => {
-                                    self.toolbar_group_windows(ui, shared);
-                                }
-                                lanzadera_core::ToolbarGroup::File => {
-                                    self.toolbar_group_file(
-                                        ui,
-                                        has_clip,
-                                        can_paste,
-                                        &mut do_undo,
-                                        &mut do_redo,
-                                        &mut do_cut,
-                                        &mut do_copy,
-                                        &mut do_paste,
-                                        &mut do_dup,
-                                        &mut do_del,
-                                    );
-                                }
-                                lanzadera_core::ToolbarGroup::Meters => {
-                                    self.toolbar_group_meters(ui, shared, audio_on);
-                                }
-                                lanzadera_core::ToolbarGroup::Output => {
-                                    self.toolbar_group_output(ui, shared);
-                                }
-                            }
-                            ui.separator();
-                        }
-                    });
-                }
             });
-        for c in cmds {
-            shared.apply_control(c);
-        }
-        if let Some(q) = new_q {
-            shared.edit(|st| st.quantize = q);
-        }
-        if do_undo {
-            self.undo(shared);
-        }
-        if do_redo {
-            self.redo(shared);
-        }
-        if do_copy {
-            self.copy_selected_clip(shared);
-        }
-        if do_cut {
-            self.cut_selected_clip(shared);
-        }
-        if do_paste {
-            self.paste_clip(shared);
-        }
-        if do_dup {
-            self.duplicate_selected_clip(shared);
-        }
-        if do_del {
-            self.delete_selected_clip(shared);
-        }
+        self.hover_hint.clear();
+        ctx.data_mut(|d| d.remove::<HoverHint>(egui::Id::new("hover_hint")));
         if layout_changed {
             self.save_toolbar_layout();
         }
@@ -433,33 +475,6 @@ impl SessionView {
         cmds: &mut Vec<ControlCmd>,
         _new_q: &mut Option<Quantize>,
     ) {
-        // Modo Launcher ↔ Arranger desplazado a la izquierda (donde estaba el logo LANZADERA).
-        // Se elimina el texto "LANZADERA" para ganar espacio horizontal y que el botón
-        // de grabación global (● REC) sea visible sin necesidad de redimensionar.
-        let arranger = self.app_mode == crate::arranger::AppMode::Arranger;
-        let mode_label = if arranger { "Arranger" } else { "Launcher" };
-        let mode_resp = ui.add(
-            egui::Button::new(egui::RichText::new(mode_label).size(12.0).strong())
-                .fill(if arranger {
-                    theme().accent_gold.gamma_multiply(0.35)
-                } else {
-                    theme().panel_raised
-                })
-                .min_size(vec2(72.0, 24.0)),
-        );
-        if mode_resp.clicked() {
-            self.app_mode = if arranger {
-                crate::arranger::AppMode::Launcher
-            } else {
-                crate::arranger::AppMode::Arranger
-            };
-        }
-        if mode_resp.hovered() {
-            self.hover_hint = HoverHint::simple("Cambiar vista Launcher/Arranger (MK3: STAR)");
-        }
-
-        ui.add_space(4.0);
-
         if !audio_on {
             let activate = ui.add(
                 egui::Button::new(egui::RichText::new("▶ Activar motor de audio").size(12.0).strong())
@@ -495,23 +510,15 @@ impl SessionView {
 
         let transport_btn =
             |ui: &mut egui::Ui, label: &str, active: bool, col: Color32| -> egui::Response {
-                let fill = if active {
-                    col.gamma_multiply(0.55)
-                } else {
-                    theme().panel_raised
-                };
-                ui.add(
-                    egui::Button::new(egui::RichText::new(label).size(13.0))
-                        .fill(fill)
-                        .min_size(vec2(36.0, 26.0)),
-                )
+                crate::bitwig::button(ui, label, active, col, vec2(34.0, 28.0), true)
             };
 
+        ui.spacing_mut().item_spacing.x = 1.0;
         let play_resp = transport_btn(
             ui,
             if playing { "II" } else { "▶" },
             playing,
-            theme().clip_playing,
+            theme().accent,
         );
         if play_resp.clicked() {
             cmds.push(if playing {
@@ -536,15 +543,13 @@ impl SessionView {
         if stop_resp.hovered() {
             self.hover_hint = HoverHint::simple("Detener todo y resetear transporte");
         }
-        let rec_resp = ui.add_enabled(
+        let rec_resp = crate::bitwig::button(
+            ui,
+            "●",
+            recording,
+            theme().clip_rec,
+            vec2(34.0, 28.0),
             rec_armed || recording,
-            egui::Button::new(egui::RichText::new("●").size(13.0))
-                .fill(if recording {
-                    theme().clip_rec.gamma_multiply(0.65)
-                } else {
-                    theme().panel_raised
-                })
-                .min_size(vec2(36.0, 26.0)),
         );
         if rec_resp.clicked() {
             cmds.push(ControlCmd::Record);
@@ -561,15 +566,8 @@ impl SessionView {
                 .unwrap_or_else(|e| e.into_inner())
                 .overdub
         };
-        let od_resp = ui.add(
-            egui::Button::new(egui::RichText::new("⟳").size(13.0))
-                .fill(if overdub {
-                    theme().accent_gold.gamma_multiply(0.55)
-                } else {
-                    theme().panel_raised
-                })
-                .min_size(vec2(36.0, 26.0)),
-        );
+        let od_resp =
+            crate::bitwig::button(ui, "⟳", overdub, theme().accent, vec2(34.0, 28.0), true);
         if od_resp.clicked() {
             shared.edit(|st| st.overdub = !st.overdub);
         }
@@ -591,14 +589,13 @@ impl SessionView {
         let metro_sfx = match metro_sub_cur { 2 => "1/16", 3 => "1/32", 1 => "1/8", _ => "1/4" };
         let metro_mfx = match metro_mode_cur { 1 => "REC", 2 => "OFF", _ => "ON" };
         let metro_label = if metronome { format!("{} {}", metro_mfx, metro_sfx) } else { "♪".to_string() };
-        let metro_resp = ui.add(
-            egui::Button::new(egui::RichText::new(metro_label).size(12.0))
-                .fill(if metronome {
-                    theme().accent_gold.gamma_multiply(0.55)
-                } else {
-                    theme().panel_raised
-                })
-                .min_size(vec2(if metronome { 58.0 } else { 30.0 }, 26.0)),
+        let metro_resp = crate::bitwig::button(
+            ui,
+            &metro_label,
+            metronome,
+            theme().accent,
+            vec2(34.0, 28.0),
+            true,
         );
         if metro_resp.hovered() {
             self.hover_hint = HoverHint::simple("Metrónomo: clic activa/desactiva · clic derecho elige modo y subdivisión (1/4, 1/8, 1/16, 1/32)");
@@ -658,19 +655,19 @@ impl SessionView {
                 ui.painter().rect_filled(
                     lcd_rect,
                     Rounding::same(3.0),
-                    Color32::from_rgb(28, 38, 28),
+                    Color32::from_rgb(16, 17, 20),
                 );
                 ui.painter().rect_stroke(
                     lcd_rect,
                     Rounding::same(3.0),
-                    Stroke::new(1.0, Color32::from_rgb(70, 90, 70)),
+                    Stroke::new(1.0, theme().border_strong),
                 );
                 ui.painter().text(
                     lcd_rect.center(),
                     Align2::CENTER_CENTER,
                     bpm_text,
                     FontId::monospace(14.0),
-                    Color32::from_rgb(140, 255, 140),
+                    Color32::from_rgb(68, 184, 255),
                 );
             },
         );
@@ -821,9 +818,9 @@ impl SessionView {
                 let ms = ((secs_total * 10.0) as u64) % 10;
                 let time_text = format!("{:02}:{:02}.{}", mm, ss, ms);
                 let (tr, _) = ui.allocate_exact_size(vec2(62.0, 22.0), Sense::hover());
-                ui.painter().rect_filled(tr, Rounding::same(3.0), Color32::from_rgb(18, 24, 30));
-                ui.painter().rect_stroke(tr, Rounding::same(3.0), Stroke::new(1.0, Color32::from_rgb(55, 70, 85)));
-                let col = if playing { Color32::from_rgb(140, 220, 255) } else { Color32::from_rgb(120, 150, 170) };
+                ui.painter().rect_filled(tr, Rounding::same(3.0), Color32::from_rgb(16, 17, 20));
+                ui.painter().rect_stroke(tr, Rounding::same(3.0), Stroke::new(1.0, theme().border_strong));
+                let col = if playing { Color32::from_rgb(68, 184, 255) } else { Color32::from_rgb(120, 150, 170) };
                 ui.painter().text(tr.center(), Align2::CENTER_CENTER, time_text, FontId::monospace(13.0), col);
             },
         );
@@ -989,13 +986,8 @@ impl SessionView {
         let pdc_applied = shared
             .pdc_applied_samples
             .load(std::sync::atomic::Ordering::Relaxed);
-        let dsp_col = if dsp < 70.0 {
-            theme().accent_green
-        } else if dsp < 90.0 {
-            theme().accent_gold
-        } else {
-            theme().clip_rec
-        };
+        // Verde / ámbar / rojo fijos (no el color del tema): ver `theme::dsp_status_color`.
+        let dsp_col = crate::theme::dsp_status_color(dsp);
 
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -1005,7 +997,7 @@ impl SessionView {
                 egui::Label::new(
                     egui::RichText::new(if audio_on { "● AUDIO" } else { "○ SIN AUDIO" })
                         .size(9.5)
-                        .color(if audio_on { theme().accent_green } else { theme().text_dim }),
+                        .color(if audio_on { crate::theme::STATUS_OK } else { theme().text_dim }),
                 )
                 .truncate(),
             );
@@ -1026,9 +1018,9 @@ impl SessionView {
                 format!("PDC {}", pdc)
             };
             let pdc_col = if pdc != pdc_applied {
-                theme().clip_rec
+                crate::theme::STATUS_CRIT
             } else if pdc > 0 {
-                theme().accent_gold
+                crate::theme::STATUS_WARN
             } else {
                 theme().text_dim
             };
@@ -1040,7 +1032,7 @@ impl SessionView {
                     egui::Label::new(
                         egui::RichText::new(format!("XRUN {}", xruns))
                             .size(9.5)
-                            .color(theme().clip_rec),
+                            .color(crate::theme::STATUS_CRIT),
                     )
                     .truncate(),
                 )
