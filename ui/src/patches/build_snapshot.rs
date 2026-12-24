@@ -22,6 +22,8 @@ pub fn build_snapshot(state: &SessionState, pass_for_track: &[u32]) -> SessionSn
     let transport = snapshot_transport(state);
     let groove = Some(GrooveSnapshotRow {
         name: "Groove".to_string(),
+        muted: state.groove_mute,
+        soloed: state.groove_solo,
         armed: groove_idx
             .and_then(|i| state.tracks.get(i))
             .map(|t| t.arm)

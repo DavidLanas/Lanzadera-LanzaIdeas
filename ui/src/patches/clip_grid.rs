@@ -68,6 +68,8 @@ pub struct ClipGridActions {
     pub toggle_arm: Option<usize>,
     /// Groove Machine especial: armar la fila `Groove`, sin `TrackKind::Groove`.
     pub toggle_arm_groove: bool,
+    pub toggle_mute_groove: bool,
+    pub toggle_solo_groove: bool,
     pub toggle_mute: Option<usize>,
     pub toggle_solo: Option<usize>,
     pub stop_track: Option<usize>,
@@ -131,7 +133,7 @@ pub fn render_session_matrix(ui: &mut Ui, s: &SessionSnapshot, a: &mut ClipGridA
                     }
 
                     if let Some(g) = &s.groove {
-                        groove_track_header(ui, &g.name, header_w, cell_h, g.armed, a);
+                        groove_track_header(ui, g, header_w, cell_h, a);
                         for si in 0..n_scenes {
                             groove_cell(
                                 ui,
@@ -559,10 +561,9 @@ fn track_header(
 
 fn groove_track_header(
     ui: &mut Ui,
-    name: &str,
+    g: &GrooveSnapshotRow,
     w: f32,
     h: f32,
-    armed: bool,
     a: &mut ClipGridActions,
 ) {
     let (outer, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
@@ -578,7 +579,7 @@ fn groove_track_header(
     p.text(
         Pos2::new(outer.left() + 10.0, outer.top() + 10.0),
         Align2::LEFT_TOP,
-        name,
+        &g.name,
         FontId::proportional(theme::FONT_MEDIUM),
         theme::TEXT_COLOR(),
     );
@@ -606,7 +607,7 @@ fn groove_track_header(
     p.rect_filled(
         arm,
         3.0,
-        if armed {
+        if g.armed {
             crate::theme::theme().state_rec
         } else {
             crate::theme::theme().surface_3
@@ -620,12 +621,39 @@ fn groove_track_header(
         FontId::proportional(10.0),
         theme::TEXT_COLOR(),
     );
+    let mute = arm.translate(Vec2::new(25.0, 0.0));
+    let solo = mute.translate(Vec2::new(25.0, 0.0));
+    for (r, label, active, col) in [
+        (mute, "M", g.muted, crate::theme::theme().state_trigger),
+        (solo, "S", g.soloed, crate::theme::theme().state_stop),
+    ] {
+        let fill = if active {
+            col
+        } else {
+            crate::theme::theme().surface_3
+        };
+        p.rect_filled(r, 3.0, fill);
+        p.rect_stroke(r, 3.0, Stroke::new(1.0, theme::GRID_LINE()));
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(10.0),
+            if active {
+                crate::bitwig::text_on(col)
+            } else {
+                theme::TEXT_COLOR()
+            },
+        );
+    }
     if resp.clicked() {
         a.select_groove = true;
         if let Some(pos) = resp.interact_pointer_pos() {
             if arm.contains(pos) {
                 a.toggle_arm_groove = true;
             }
+            a.toggle_mute_groove |= mute.contains(pos);
+            a.toggle_solo_groove |= solo.contains(pos);
         }
     }
 }

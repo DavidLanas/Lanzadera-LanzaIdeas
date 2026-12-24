@@ -1,0 +1,675 @@
+diff --git a/core/src/audio_state.rs b/core/src/audio_state.rs
+index 6d21ad0..7486a9b 100644
+--- a/core/src/audio_state.rs
++++ b/core/src/audio_state.rs
+@@ -190,6 +190,9 @@ pub struct SessionAudio {
+     pub master_volume: f32,
+     /// Master solo del Groove Machine.
+     pub groove_master: f32,
++    pub groove_mute: bool,
++    pub groove_solo: bool,
++    pub groove_eq: crate::session::GrooveEq,
+     /// FX globales del bus Groove (0.0..1.0).
+     pub groove_fx_pitch: f32,
+     pub groove_fx_filter: f32,
+@@ -236,6 +239,9 @@ impl Default for SessionAudio {
+             playing: false,
+             master_volume: 0.8,
+             groove_master: 1.0,
++            groove_mute: false,
++            groove_solo: false,
++            groove_eq: Default::default(),
+             groove_fx_pitch: 0.5,
+             groove_fx_filter: 0.5,
+             groove_fx_perform: 0.0,
+@@ -285,6 +291,9 @@ impl SessionAudio {
+             playing: s.playing,
+             master_volume: s.master_volume,
+             groove_master: s.groove_master,
++            groove_mute: s.groove_mute,
++            groove_solo: s.groove_solo,
++            groove_eq: s.groove_eq,
+             groove_fx_pitch: s.groove_fx_pitch,
+             groove_fx_filter: s.groove_fx_filter,
+             groove_fx_perform: s.groove_fx_perform,
+@@ -408,6 +417,8 @@ impl SessionAudio {
+             };
+             out.any_solo |= tr.solo;
+         }
++        // El solo del Groove también silencia las pistas sin solo.
++        out.any_solo |= s.groove_solo;
+         out.mod_snapshot = compile_mod_snapshot(&s.tracks);
+         out
+     }
+diff --git a/core/src/session.rs b/core/src/session.rs
+index 0706cba..d4a1d5d 100644
+--- a/core/src/session.rs
++++ b/core/src/session.rs
+@@ -15,6 +15,37 @@ use serde::{Deserialize, Serialize};
+ fn default_follow_playhead() -> bool {
+     true
+ }
++/// Mismos parámetros que el EQ de una pista, para el bus Groove.
++#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
++#[serde(default)]
++pub struct GrooveEq {
++    pub low: f32,
++    pub mid: f32,
++    pub high: f32,
++    pub mid_f: f32,
++    pub mid_q: f32,
++    pub hpf_on: bool,
++    pub lpf_on: bool,
++    pub hpf_hz: f32,
++    pub lpf_hz: f32,
++}
++
++impl Default for GrooveEq {
++    fn default() -> Self {
++        Self {
++            low: 0.0,
++            mid: 0.0,
++            high: 0.0,
++            mid_f: 1000.0,
++            mid_q: 0.7,
++            hpf_on: false,
++            lpf_on: false,
++            hpf_hz: 20.0,
++            lpf_hz: 20000.0,
++        }
++    }
++}
++
+ fn default_groove_master() -> f32 {
+     1.0
+ }
+@@ -230,6 +261,13 @@ pub struct SessionState {
+     /// a todo: pistas y Groove.
+     #[serde(default = "default_groove_master")]
+     pub groove_master: f32,
++    /// Mute / Solo y ecualizador del bus Groove (no es una pista del motor).
++    #[serde(default)]
++    pub groove_mute: bool,
++    #[serde(default)]
++    pub groove_solo: bool,
++    #[serde(default)]
++    pub groove_eq: GrooveEq,
+     /// FX globales del bus Groove: PITCH (tape/varispeed), MOD (filtro), PERFORM (delay/stutter).
+     #[serde(default = "default_groove_fx_pitch")]
+     pub groove_fx_pitch: f32,
+@@ -369,6 +407,9 @@ impl Default for SessionState {
+             groove_bank_recent: Vec::new(),
+             format_version: FORMAT_VERSION,
+             groove_master: 1.0,
++            groove_mute: false,
++            groove_solo: false,
++            groove_eq: GrooveEq::default(),
+             groove_fx_pitch: 0.5,
+             groove_fx_filter: 0.5,
+             groove_fx_perform: 0.0,
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index 2987c0e..402c072 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -728,6 +728,7 @@ pub(crate) struct Renderer {
+     arrange_rt_arc: Option<std::sync::Arc<crate::arrange_engine::ArrangementRt>>,
+     synth: Synth,
+     eq: EqBank,
++    groove_eq: crate::eq::TrackEq,
+     voices: [TrackVoice; MAX_TRACKS],
+     events: Vec<ClipEvent>,
+     midi_out: MidiOut,
+@@ -947,6 +948,7 @@ impl Renderer {
+             arrange_rt_arc: None,
+             synth: Synth::new(sample_rate as f32),
+             eq: EqBank::new(),
++            groove_eq: crate::eq::TrackEq::new(),
+             voices: std::array::from_fn(|_| TrackVoice { audio: None, midi: None }),
+             events: Vec::with_capacity(256),
+             midi_out: MidiOut::new(),
+@@ -3074,6 +3076,24 @@ impl Renderer {
+             }
+         }
+ 
++        // EQ, mute y solo del bus Groove (después de sus inserts).
++        let ge = audio.groove_eq;
++        self.groove_eq.update(EqParams {
++            sr: self.sample_rate as f32,
++            low: ge.low,
++            mid: ge.mid,
++            high: ge.high,
++            mid_f: ge.mid_f,
++            mid_q: ge.mid_q,
++            hpf_on: ge.hpf_on,
++            lpf_on: ge.lpf_on,
++            hpf_hz: ge.hpf_hz,
++            lpf_hz: ge.lpf_hz,
++        });
++        let groove_audible = !audio.groove_mute && (!audio.any_solo || audio.groove_solo);
++        let groove_gain = if groove_audible { 1.0 } else { 0.0 };
++        let eq_tap = shared.rt.eq_tap();
++
+         // ── EQ + mezcla final + metrónomo ──
+         // ticks por sample: (BPM/60) * (PPQ) / sr  con PPQ = TICKS_PER_BAR/4
+         let ticks_per_sample = if audio.playing && self.sample_rate > 0 {
+@@ -3094,6 +3114,9 @@ impl Renderer {
+             for t in 0..n {
+                 let (gl, gr, audible) = self.gains[t];
+                 if !audible {
++                    if t == eq_tap {
++                        shared.rt.push_eq_sample(0.0);
++                    }
+                     // aún avanzamos delay con silencio para mantener estado estable
+                     let idx = t * self.pdc_len + pdc_pos;
+                     if idx < self.pdc_l.len() {
+@@ -3113,6 +3136,9 @@ impl Renderer {
+                 };
+                 let mut l = self.eq.bands[t].process(0, in_l);
+                 let mut r = self.eq.bands[t].process(1, in_r);
++                if t == eq_tap {
++                    shared.rt.push_eq_sample((l + r) * 0.5);
++                }
+                 // PDC por pista (delay line preasignada)
+                 let d = self.pdc_delay[t].min(self.pdc_len.saturating_sub(1));
+                 let widx = t * self.pdc_len + pdc_pos;
+@@ -3140,8 +3166,13 @@ impl Renderer {
+                 }
+             }
+             // El Groove tiene su propio master; el master general se aplica después a todo.
+-            let gl = self.caja_buf[0][f] * mod_mix.groove_master;
+-            let gr = self.caja_buf[1][f] * mod_mix.groove_master;
++            let eq_l = self.groove_eq.process(0, self.caja_buf[0][f]);
++            let eq_r = self.groove_eq.process(1, self.caja_buf[1][f]);
++            if eq_tap == crate::clap_gui::GROOVE_BUS {
++                shared.rt.push_eq_sample((eq_l + eq_r) * 0.5 * groove_gain);
++            }
++            let gl = eq_l * mod_mix.groove_master * groove_gain;
++            let gr = eq_r * mod_mix.groove_master * groove_gain;
+             ml += gl;
+             mr += gr;
+             let gp = gl.abs().max(gr.abs());
+diff --git a/engine/src/offline.rs b/engine/src/offline.rs
+index 01e1f43..481f7b2 100644
+--- a/engine/src/offline.rs
++++ b/engine/src/offline.rs
+@@ -182,7 +182,7 @@ pub fn render_arranger_wav_range(
+         for t in 0..n {
+             let ta = &audio.tracks[t];
+             let audible = !ta.mute
+-                && (!audio.any_solo || ta.solo)
++                && (!audio.tracks.iter().any(|x| x.solo) || ta.solo)
+                 && ta.kind != TrackKind::Return
+                 && ta.kind != TrackKind::Master;
+             if !audible {
+diff --git a/engine/src/rt.rs b/engine/src/rt.rs
+index 26a2feb..c570b6b 100644
+--- a/engine/src/rt.rs
++++ b/engine/src/rt.rs
+@@ -49,6 +49,10 @@ pub struct RtStore {
+     groove_peak: AtomicU32,               // f32 bits; pico del Groove
+     /// Tap de espectro master (mono) para el analizador UI. Audio escribe, UI lee.
+     spec_ring: [AtomicU32; SPECTRUM_RING],
++    /// Analizador del inspector: canal observado y su señal post-EQ.
++    eq_tap: AtomicU32,
++    eq_write: AtomicU32,
++    eq_ring: [AtomicU32; SPECTRUM_RING],
+     spec_write: AtomicU32,
+     spec_sample_rate: AtomicU32,
+ }
+@@ -71,6 +75,9 @@ impl RtStore {
+             groove_step: AtomicU8::new(255),
+             groove_peak: AtomicU32::new(0),
+             spec_ring: std::array::from_fn(|_| AtomicU32::new(0)),
++            eq_tap: AtomicU32::new(u32::MAX),
++            eq_write: AtomicU32::new(0),
++            eq_ring: std::array::from_fn(|_| AtomicU32::new(0)),
+             spec_write: AtomicU32::new(0),
+             spec_sample_rate: AtomicU32::new(48000),
+         }
+@@ -155,6 +162,36 @@ impl RtStore {
+         f32::from_bits(self.groove_peak.load(Ordering::Relaxed))
+     }
+ 
++    /// Elige el canal que alimenta el analizador del EQ (pista o bus Groove).
++    pub fn set_eq_tap(&self, channel: usize) {
++        if self.eq_tap.swap(channel as u32, Ordering::Relaxed) != channel as u32 {
++            for s in &self.eq_ring {
++                s.store(0, Ordering::Relaxed);
++            }
++        }
++    }
++    #[inline]
++    pub fn eq_tap(&self) -> usize {
++        self.eq_tap.load(Ordering::Relaxed) as usize
++    }
++    #[inline]
++    pub fn push_eq_sample(&self, v: f32) {
++        let i = (self.eq_write.load(Ordering::Relaxed) as usize) % SPECTRUM_RING;
++        self.eq_ring[i].store(v.to_bits(), Ordering::Relaxed);
++        self.eq_write
++            .store(((i + 1) % SPECTRUM_RING) as u32, Ordering::Relaxed);
++    }
++    /// Copia las muestras más recientes y devuelve la frecuencia de muestreo.
++    pub fn eq_snapshot(&self, out: &mut [f32]) -> u32 {
++        let n = out.len().min(SPECTRUM_RING);
++        let end = self.eq_write.load(Ordering::Relaxed) as usize % SPECTRUM_RING;
++        for k in 0..n {
++            let idx = (end + SPECTRUM_RING - n + k) % SPECTRUM_RING;
++            out[k] = f32::from_bits(self.eq_ring[idx].load(Ordering::Relaxed));
++        }
++        self.spec_sample_rate.load(Ordering::Relaxed).max(1)
++    }
++
+     #[inline]
+     pub fn push_spectrum_sample(&self, v: f32) {
+         let i = (self.spec_write.load(Ordering::Relaxed) as usize) % SPECTRUM_RING;
+diff --git a/ui/src/eq_view.rs b/ui/src/eq_view.rs
+index 240809f..2ff08de 100644
+--- a/ui/src/eq_view.rs
++++ b/ui/src/eq_view.rs
+@@ -61,11 +61,114 @@ fn gain_db(f: f32, p: EqParams) -> f32 {
+ /// Dibuja la curva y permite editar gain (drag), Q (rueda en mid) y freq mid (drag horizontal).
+ /// Devuelve true si cambió algo. Los parámetros se mutan in-place.
+ pub fn curve_full(ui: &mut egui::Ui, p: &mut EqParams) -> bool {
++    curve_impl(ui, p, None)
++}
++
++/// Igual que `curve_full`, con el espectro post-EQ en vivo dibujado detrás.
++pub fn curve_analyzer(
++    ui: &mut egui::Ui,
++    p: &mut EqParams,
++    rt: &lanzadera_engine::rt::RtStore,
++) -> bool {
++    curve_impl(ui, p, Some(rt))
++}
++
++const FFT_N: usize = 2048;
++const POINTS: usize = 160;
++const FLOOR_DB: f32 = -84.0;
++
++/// Niveles normalizados (0..1) en escala logarítmica de 20 Hz a 20 kHz,
++/// con inclinación de 4,5 dB/oct como la vista por defecto de Pro-Q 3.
++fn spectrum_levels(samples: &[f32], sr: f32) -> [f32; POINTS] {
++    let mut re = [0.0f32; FFT_N];
++    let mut im = [0.0f32; FFT_N];
++    for i in 0..FFT_N {
++        let w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (FFT_N - 1) as f32).cos();
++        re[i] = samples[i] * w;
++    }
++    crate::view::spectrum::fft_in_place(&mut re, &mut im);
++    let mag: Vec<f32> = (0..FFT_N / 2)
++        .map(|i| re[i].hypot(im[i]) / (FFT_N as f32 * 0.25))
++        .collect();
++    let freq = |k: f32| F_MIN * (F_MAX / F_MIN).powf(k / (POINTS - 1) as f32);
++    std::array::from_fn(|k| {
++        let bin = |f: f32| (f * FFT_N as f32 / sr).clamp(0.0, (FFT_N / 2 - 2) as f32);
++        let a = bin(freq(k as f32 - 0.5));
++        let b = bin(freq(k as f32 + 0.5));
++        // En graves hay menos de un bin por punto: se interpola.
++        let m = if b - a < 1.0 {
++            let x = bin(freq(k as f32));
++            let i = x as usize;
++            mag[i] + (mag[i + 1] - mag[i]) * x.fract()
++        } else {
++            mag[a as usize..=b as usize]
++                .iter()
++                .fold(0.0f32, |m, v| m.max(*v))
++        };
++        if m <= 1e-7 {
++            return 0.0;
++        }
++        let db = 20.0 * m.log10() + 4.5 * (freq(k as f32) / 1000.0).log2();
++        ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
++    })
++}
++
++fn paint_spectrum(ui: &egui::Ui, rect: Rect, rt: &lanzadera_engine::rt::RtStore) {
++    let mut samples = vec![0.0f32; FFT_N];
++    let sr = rt.eq_snapshot(&mut samples) as f32;
++    let now = spectrum_levels(&samples, sr);
++    let id = ui.id().with("eq_spectrum");
++    let mut shown: Vec<f32> = ui
++        .ctx()
++        .data(|d| d.get_temp(id))
++        .unwrap_or_else(|| vec![0.0; POINTS]);
++    let dt = ui.input(|i| i.stable_dt).min(0.1);
++    for (s, n) in shown.iter_mut().zip(now) {
++        // Ataque rápido y caída lenta.
++        let speed = if n > *s { 30.0 } else { 6.0 };
++        *s += (n - *s) * (1.0 - (-speed * dt).exp());
++    }
++    let painter = ui.painter_at(rect);
++    let mut mesh = egui::Mesh::default();
++    let mut line = Vec::with_capacity(POINTS);
++    let top_col = Color32::from_rgba_unmultiplied(120, 190, 235, 85);
++    let low_col = Color32::from_rgba_unmultiplied(120, 190, 235, 12);
++    for (k, v) in shown.iter().enumerate() {
++        let x = rect.left() + rect.width() * k as f32 / (POINTS - 1) as f32;
++        let y = rect.bottom() - v * (rect.height() - 2.0);
++        line.push(pos2(x, y));
++        mesh.colored_vertex(pos2(x, y), top_col);
++        mesh.colored_vertex(pos2(x, rect.bottom()), low_col);
++        if k > 0 {
++            let i = (k * 2) as u32;
++            mesh.add_triangle(i - 2, i - 1, i);
++            mesh.add_triangle(i - 1, i + 1, i);
++        }
++    }
++    painter.add(egui::Shape::mesh(mesh));
++    painter.add(egui::Shape::line(
++        line,
++        Stroke::new(1.0, Color32::from_rgba_unmultiplied(160, 215, 250, 150)),
++    ));
++    ui.ctx().data_mut(|d| d.insert_temp(id, shown));
++    ui.ctx()
++        .request_repaint_after(std::time::Duration::from_millis(33));
++}
++
++fn curve_impl(
++    ui: &mut egui::Ui,
++    p: &mut EqParams,
++    analyzer: Option<&lanzadera_engine::rt::RtStore>,
++) -> bool {
+     let w = ui.available_width().max(180.0);
+-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 100.0), Sense::click_and_drag());
++    let (rect, resp) = ui.allocate_exact_size(vec2(w, if analyzer.is_some() { 150.0 } else { 100.0 }), Sense::click_and_drag());
+     let painter = ui.painter_at(rect);
+     painter.rect_filled(rect, Rounding::same(4.0), theme().fader_track);
+ 
++    if let Some(rt) = analyzer {
++        paint_spectrum(ui, rect, rt);
++    }
++
+     // Rejilla 0 dB + décadas
+     painter.line_segment(
+         [
+@@ -206,3 +309,21 @@ pub fn curve(ui: &mut egui::Ui, lo: &mut f32, mid: &mut f32, hi: &mut f32) -> bo
+     *hi = p.hi;
+     changed
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn un_seno_de_1khz_marca_su_pico_en_1khz() {
++        let sr = 48_000.0;
++        let x: Vec<f32> = (0..FFT_N)
++            .map(|i| 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / sr).sin())
++            .collect();
++        let lv = spectrum_levels(&x, sr);
++        let k = (0..POINTS).max_by(|a, b| lv[*a].total_cmp(&lv[*b])).unwrap();
++        let f = F_MIN * (F_MAX / F_MIN).powf(k as f32 / (POINTS - 1) as f32);
++        assert!((900.0..1100.0).contains(&f), "pico en {f} Hz");
++        assert_eq!(spectrum_levels(&[0.0; FFT_N], sr), [0.0; POINTS]);
++    }
++}
+diff --git a/ui/src/patches/build_snapshot.rs b/ui/src/patches/build_snapshot.rs
+index 20594e1..7b89d25 100644
+--- a/ui/src/patches/build_snapshot.rs
++++ b/ui/src/patches/build_snapshot.rs
+@@ -22,6 +22,8 @@ pub fn build_snapshot(state: &SessionState, pass_for_track: &[u32]) -> SessionSn
+     let transport = snapshot_transport(state);
+     let groove = Some(GrooveSnapshotRow {
+         name: "Groove".to_string(),
++        muted: state.groove_mute,
++        soloed: state.groove_solo,
+         armed: groove_idx
+             .and_then(|i| state.tracks.get(i))
+             .map(|t| t.arm)
+diff --git a/ui/src/patches/clip_grid.rs b/ui/src/patches/clip_grid.rs
+index 76d873d..bffe4cc 100644
+--- a/ui/src/patches/clip_grid.rs
++++ b/ui/src/patches/clip_grid.rs
+@@ -68,6 +68,8 @@ pub struct ClipGridActions {
+     pub toggle_arm: Option<usize>,
+     /// Groove Machine especial: armar la fila `Groove`, sin `TrackKind::Groove`.
+     pub toggle_arm_groove: bool,
++    pub toggle_mute_groove: bool,
++    pub toggle_solo_groove: bool,
+     pub toggle_mute: Option<usize>,
+     pub toggle_solo: Option<usize>,
+     pub stop_track: Option<usize>,
+@@ -131,7 +133,7 @@ pub fn render_session_matrix(ui: &mut Ui, s: &SessionSnapshot, a: &mut ClipGridA
+                     }
+ 
+                     if let Some(g) = &s.groove {
+-                        groove_track_header(ui, &g.name, header_w, cell_h, g.armed, a);
++                        groove_track_header(ui, g, header_w, cell_h, a);
+                         for si in 0..n_scenes {
+                             groove_cell(
+                                 ui,
+@@ -559,10 +561,9 @@ fn track_header(
+ 
+ fn groove_track_header(
+     ui: &mut Ui,
+-    name: &str,
++    g: &GrooveSnapshotRow,
+     w: f32,
+     h: f32,
+-    armed: bool,
+     a: &mut ClipGridActions,
+ ) {
+     let (outer, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+@@ -578,7 +579,7 @@ fn groove_track_header(
+     p.text(
+         Pos2::new(outer.left() + 10.0, outer.top() + 10.0),
+         Align2::LEFT_TOP,
+-        name,
++        &g.name,
+         FontId::proportional(theme::FONT_MEDIUM),
+         theme::TEXT_COLOR(),
+     );
+@@ -606,7 +607,7 @@ fn groove_track_header(
+     p.rect_filled(
+         arm,
+         3.0,
+-        if armed {
++        if g.armed {
+             crate::theme::theme().state_rec
+         } else {
+             crate::theme::theme().surface_3
+@@ -620,12 +621,39 @@ fn groove_track_header(
+         FontId::proportional(10.0),
+         theme::TEXT_COLOR(),
+     );
++    let mute = arm.translate(Vec2::new(25.0, 0.0));
++    let solo = mute.translate(Vec2::new(25.0, 0.0));
++    for (r, label, active, col) in [
++        (mute, "M", g.muted, crate::theme::theme().state_trigger),
++        (solo, "S", g.soloed, crate::theme::theme().state_stop),
++    ] {
++        let fill = if active {
++            col
++        } else {
++            crate::theme::theme().surface_3
++        };
++        p.rect_filled(r, 3.0, fill);
++        p.rect_stroke(r, 3.0, Stroke::new(1.0, theme::GRID_LINE()));
++        p.text(
++            r.center(),
++            Align2::CENTER_CENTER,
++            label,
++            FontId::proportional(10.0),
++            if active {
++                crate::bitwig::text_on(col)
++            } else {
++                theme::TEXT_COLOR()
++            },
++        );
++    }
+     if resp.clicked() {
+         a.select_groove = true;
+         if let Some(pos) = resp.interact_pointer_pos() {
+             if arm.contains(pos) {
+                 a.toggle_arm_groove = true;
+             }
++            a.toggle_mute_groove |= mute.contains(pos);
++            a.toggle_solo_groove |= solo.contains(pos);
+         }
+     }
+ }
+diff --git a/ui/src/patches/session_snapshot.rs b/ui/src/patches/session_snapshot.rs
+index 38a3549..4753264 100644
+--- a/ui/src/patches/session_snapshot.rs
++++ b/ui/src/patches/session_snapshot.rs
+@@ -74,6 +74,8 @@ pub struct GrooveSnapshotRow {
+     pub name: String,
+     pub clips: Vec<Option<ClipSnapshot>>,
+     pub armed: bool,
++    pub muted: bool,
++    pub soloed: bool,
+ }
+ 
+ #[derive(Clone, Debug, Default)]
+diff --git a/ui/src/view.rs b/ui/src/view.rs
+index 512c051..79efa62 100644
+--- a/ui/src/view.rs
++++ b/ui/src/view.rs
+@@ -26,7 +26,7 @@ mod mixer;
+ mod project;
+ mod top_bar;
+ mod windows;
+-mod spectrum;
++pub(crate) mod spectrum;
+ use self::groove::{groove_head, PAD_PALETTE};
+ 
+ #[derive(Clone, Copy, PartialEq)]
+@@ -2477,6 +2477,12 @@ impl SessionView {
+         if actions.toggle_arm_groove {
+             shared.toggle_groove_arm();
+         }
++        if actions.toggle_mute_groove {
++            shared.edit(|st| st.groove_mute = !st.groove_mute);
++        }
++        if actions.toggle_solo_groove {
++            shared.edit(|st| st.groove_solo = !st.groove_solo);
++        }
+         if let Some(t) = actions.toggle_mute {
+             let t = map_t(t);
+             shared.apply_control(ControlCmd::ToggleMute { track: t as u8 });
+diff --git a/ui/src/view/inspector/clip.rs b/ui/src/view/inspector/clip.rs
+index 71f5af2..a996855 100644
+--- a/ui/src/view/inspector/clip.rs
++++ b/ui/src/view/inspector/clip.rs
+@@ -1244,7 +1244,8 @@ impl SessionView {
+             };
+             let mut eq_changed = false;
+             // Curva ProQ-style completa (Q + freq persistentes).
+-            eq_changed |= eq_view::curve_full(ui, &mut eq_p);
++            shared.rt.set_eq_tap(t);
++            eq_changed |= eq_view::curve_analyzer(ui, &mut eq_p, &shared.rt);
+             ui.horizontal_wrapped(|ui| {
+                 ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                 eq_changed |= widgets::knob(ui, &mut eq_p.lo, -15.0, 15.0, 0.0, "Low");
+diff --git a/ui/src/view/inspector/track.rs b/ui/src/view/inspector/track.rs
+index 53a7b98..83d0488 100644
+--- a/ui/src/view/inspector/track.rs
++++ b/ui/src/view/inspector/track.rs
+@@ -95,7 +95,7 @@ impl SessionView {
+                 }
+                 ui.add_space(6.0);
+                 ui.label(
+-                    egui::RichText::new("Solo inserciones FX")
++                    egui::RichText::new(if groove { "Bus Groove" } else { "Solo inserciones FX" })
+                         .size(9.0)
+                         .color(theme().accent),
+                 );
+@@ -106,6 +106,10 @@ impl SessionView {
+         }
+ 
+         ui.separator();
++        if groove {
++            self.inspector_groove_bus_eq(ui, shared);
++            ui.separator();
++        }
+         if !groove {
+             ui.label(egui::RichText::new("Espectro (Master)").size(10.0).color(theme().text_dim));
+             self.master_spectrum.draw(ui, shared, 110.0, "master");
+@@ -290,4 +294,72 @@ impl SessionView {
+                 }
+             });
+     }
++
++    /// Mute, Solo y EQ con analizador del bus Groove.
++    fn inspector_groove_bus_eq(&mut self, ui: &mut egui::Ui, shared: &SessionShared) {
++        let (mut mute, mut solo, mut eq) = {
++            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
++            (st.groove_mute, st.groove_solo, st.groove_eq)
++        };
++        let mut changed = false;
++        ui.horizontal(|ui| {
++            for (label, on, col) in [
++                ("Mute", &mut mute, theme().state_trigger),
++                ("Solo", &mut solo, theme().state_stop),
++            ] {
++                if crate::bitwig::button(ui, label, *on, col, vec2(56.0, 24.0), true).clicked() {
++                    *on = !*on;
++                    changed = true;
++                }
++            }
++        });
++        ui.separator();
++        ui.label(egui::RichText::new("EQ · Groove").size(12.0));
++        let mut p = eq_view::EqParams {
++            lo: eq.low,
++            mid: eq.mid,
++            hi: eq.high,
++            mid_f: eq.mid_f,
++            mid_q: eq.mid_q,
++        };
++        shared.rt.set_eq_tap(lanzadera_engine::clap_gui::GROOVE_BUS);
++        changed |= eq_view::curve_analyzer(ui, &mut p, &shared.rt);
++        ui.horizontal_wrapped(|ui| {
++            changed |= widgets::knob(ui, &mut p.lo, -15.0, 15.0, 0.0, "Low");
++            changed |= widgets::knob(ui, &mut p.mid, -15.0, 15.0, 0.0, "Mid");
++            changed |= widgets::knob(ui, &mut p.hi, -15.0, 15.0, 0.0, "High");
++        });
++        ui.horizontal(|ui| {
++            changed |= ui.checkbox(&mut eq.hpf_on, "HPF").changed();
++            changed |= ui
++                .add(
++                    egui::DragValue::new(&mut eq.hpf_hz)
++                        .clamp_range(20.0..=2000.0)
++                        .suffix(" Hz"),
++                )
++                .changed();
++        });
++        ui.horizontal(|ui| {
++            changed |= ui.checkbox(&mut eq.lpf_on, "LPF").changed();
++            changed |= ui
++                .add(
++                    egui::DragValue::new(&mut eq.lpf_hz)
++                        .clamp_range(200.0..=20000.0)
++                        .suffix(" Hz"),
++                )
++                .changed();
++        });
++        if changed {
++            eq.low = p.lo;
++            eq.mid = p.mid;
++            eq.high = p.hi;
++            eq.mid_f = p.mid_f;
++            eq.mid_q = p.mid_q;
++            shared.edit(|st| {
++                st.groove_mute = mute;
++                st.groove_solo = solo;
++                st.groove_eq = eq;
++            });
++        }
++    }
+ }
+diff --git a/ui/src/view/spectrum.rs b/ui/src/view/spectrum.rs
+index b499d0b..86a2601 100644
+--- a/ui/src/view/spectrum.rs
++++ b/ui/src/view/spectrum.rs
+@@ -104,7 +104,7 @@ impl SpectrumAnalyzer {
+     }
+ }
+ 
+-fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
++pub(crate) fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
+     let n = re.len();
+     // bit-reverse
+     let mut j = 0usize;

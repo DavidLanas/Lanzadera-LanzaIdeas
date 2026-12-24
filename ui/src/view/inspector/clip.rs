@@ -1244,7 +1244,8 @@ impl SessionView {
             };
             let mut eq_changed = false;
             // Curva ProQ-style completa (Q + freq persistentes).
-            eq_changed |= eq_view::curve_full(ui, &mut eq_p);
+            shared.rt.set_eq_tap(t);
+            eq_changed |= eq_view::curve_analyzer(ui, &mut eq_p, &shared.rt);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                 eq_changed |= widgets::knob(ui, &mut eq_p.lo, -15.0, 15.0, 0.0, "Low");

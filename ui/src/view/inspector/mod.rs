@@ -14,19 +14,12 @@ impl SessionView {
         idx: usize,
         level: f32,
     ) -> (f32, f32, bool) {
-        let now = ctx.input(|i| i.time);
-        let dt = (now - self.inspector_meter_last_t).clamp(0.0, 0.25) as f32;
-        self.inspector_meter_last_t = now;
+        let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.1);
 
         let idx = idx.min(lanzadera_core::MAX_TRACKS + 1);
         let level = level.clamp(0.0, 1.0);
-        // Ataque instantáneo, caída suave (~50 ms) para la barra visible.
-        let shown = if level > self.inspector_display_level[idx] {
-            level
-        } else {
-            (self.inspector_display_level[idx] * (-8.0 * dt).exp()).max(level)
-        };
-        self.inspector_display_level[idx] = shown;
+        // El nivel ya llega suavizado desde `RtStore::update_meters`.
+        let shown = level;
         if level > self.inspector_peak_hold[idx] {
             self.inspector_peak_hold[idx] = level;
             self.inspector_hold_remaining[idx] = 1.2;

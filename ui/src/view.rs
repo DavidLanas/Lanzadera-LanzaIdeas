@@ -26,7 +26,7 @@ mod mixer;
 mod project;
 mod top_bar;
 mod windows;
-mod spectrum;
+pub(crate) mod spectrum;
 use self::groove::{groove_head, PAD_PALETTE};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1154,6 +1154,13 @@ impl SessionView {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, shared: &Arc<SessionShared>, audio_on: bool) {
+        // Balística de todos los medidores, una sola vez por fotograma.
+        let meters_moving = shared
+            .rt
+            .update_meters(ctx.input(|i| i.unstable_dt));
+        if meters_moving {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         self.dispatch_shortcuts(ctx, shared);
         // Notificación tipo showPopupNotification (solo controladores MIDI: cambios de modo)
         {
@@ -1696,7 +1703,8 @@ impl SessionView {
         self.window_layout_apply_frames = self.window_layout_apply_frames.saturating_sub(1);
         let playing = shared.audio.latest().playing;
         let scan = self.scan_rx.is_some();
-        let ms = if playing || scan { 33 } else { 250 };
+        // En reposo se revisa a 20 fps para que un golpe de pad se vea al instante.
+        let ms = if playing || scan { 33 } else { 50 };
         ctx.request_repaint_after(std::time::Duration::from_millis(ms));
     }
 
@@ -2247,6 +2255,19 @@ impl SessionView {
             )
         };
         snapshot.scene_count = n_scenes.max(1);
+        {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let visible = st
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| !t.name.eq_ignore_ascii_case("Groove"));
+            for (row, (i, _)) in snapshot.tracks.iter_mut().zip(visible) {
+                let level = shared.rt.peak(i.min(lanzadera_core::MAX_TRACKS - 1));
+                let db = 20.0 * level.max(1e-6).log10();
+                row.meter_level = lanzadera_core::db_to_norm(db, self.meter_scale);
+            }
+        }
         // Mapear índice visible -> índice real (Groove se renderiza como fila especial).
         let (groove_idx, vis_to_real): (Option<usize>, Vec<usize>) = {
             let st = shared.state.lock().unwrap();
@@ -2476,6 +2497,12 @@ impl SessionView {
         }
         if actions.toggle_arm_groove {
             shared.toggle_groove_arm();
+        }
+        if actions.toggle_mute_groove {
+            shared.edit(|st| st.groove_mute = !st.groove_mute);
+        }
+        if actions.toggle_solo_groove {
+            shared.edit(|st| st.groove_solo = !st.groove_solo);
         }
         if let Some(t) = actions.toggle_mute {
             let t = map_t(t);
@@ -4009,10 +4036,8 @@ impl SessionView {
                 let eff_vol = track.map(|t| shared.rt.mod_volume(t));
                 let peak_idx = track.unwrap_or(lanzadera_core::MAX_TRACKS).min(lanzadera_core::MAX_TRACKS);
                 let raw_peak = level;
-                if raw_peak > self.meter_peak_hold[peak_idx] { self.meter_peak_hold[peak_idx] = raw_peak; }
-                else { self.meter_peak_hold[peak_idx] = (self.meter_peak_hold[peak_idx] * 0.985).max(0.0); }
                 if raw_peak >= 0.98 { self.meter_clip_latch[peak_idx] = true; }
-                let hold = self.meter_peak_hold[peak_idx];
+                let hold = if audio_on { shared.rt.peak_hold(peak_idx) } else { 0.0 };
                 let clip = self.meter_clip_latch[peak_idx];
                 fader_top_y = ui.cursor().top();
                 if widgets::fader_mixer(ui, &mut vol, 120.0, level, eff_vol, wide, meter_scale, hold, clip) {

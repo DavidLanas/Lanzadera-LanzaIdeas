@@ -15,6 +15,37 @@ use serde::{Deserialize, Serialize};
 fn default_follow_playhead() -> bool {
     true
 }
+/// Mismos parámetros que el EQ de una pista, para el bus Groove.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct GrooveEq {
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+    pub mid_f: f32,
+    pub mid_q: f32,
+    pub hpf_on: bool,
+    pub lpf_on: bool,
+    pub hpf_hz: f32,
+    pub lpf_hz: f32,
+}
+
+impl Default for GrooveEq {
+    fn default() -> Self {
+        Self {
+            low: 0.0,
+            mid: 0.0,
+            high: 0.0,
+            mid_f: 1000.0,
+            mid_q: 0.7,
+            hpf_on: false,
+            lpf_on: false,
+            hpf_hz: 20.0,
+            lpf_hz: 20000.0,
+        }
+    }
+}
+
 fn default_groove_master() -> f32 {
     1.0
 }
@@ -230,6 +261,13 @@ pub struct SessionState {
     /// a todo: pistas y Groove.
     #[serde(default = "default_groove_master")]
     pub groove_master: f32,
+    /// Mute / Solo y ecualizador del bus Groove (no es una pista del motor).
+    #[serde(default)]
+    pub groove_mute: bool,
+    #[serde(default)]
+    pub groove_solo: bool,
+    #[serde(default)]
+    pub groove_eq: GrooveEq,
     /// FX globales del bus Groove: PITCH (tape/varispeed), MOD (filtro), PERFORM (delay/stutter).
     #[serde(default = "default_groove_fx_pitch")]
     pub groove_fx_pitch: f32,
@@ -369,6 +407,9 @@ impl Default for SessionState {
             groove_bank_recent: Vec::new(),
             format_version: FORMAT_VERSION,
             groove_master: 1.0,
+            groove_mute: false,
+            groove_solo: false,
+            groove_eq: GrooveEq::default(),
             groove_fx_pitch: 0.5,
             groove_fx_filter: 0.5,
             groove_fx_perform: 0.0,

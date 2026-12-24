@@ -74,6 +74,8 @@ pub struct GrooveSnapshotRow {
     pub name: String,
     pub clips: Vec<Option<ClipSnapshot>>,
     pub armed: bool,
+    pub muted: bool,
+    pub soloed: bool,
 }
 
 #[derive(Clone, Debug, Default)]

@@ -134,7 +134,7 @@ impl SessionView {
                         lanzadera_core::ToolbarGroup::Transport => 620,
                         lanzadera_core::ToolbarGroup::Master => 140,
                         lanzadera_core::ToolbarGroup::Record => 150,
-                        lanzadera_core::ToolbarGroup::Snap => 140,
+                        lanzadera_core::ToolbarGroup::Snap => 70,
                         lanzadera_core::ToolbarGroup::Windows => 0,
                         lanzadera_core::ToolbarGroup::File => 210,
                         lanzadera_core::ToolbarGroup::Meters => 220,
@@ -278,6 +278,33 @@ impl SessionView {
                         ui.add_space(8.0);
                     }
                     ui.separator();
+                    // Paneles en el centro exacto de la barra; la ayuda queda a su izquierda.
+                    const TOGGLES_W: f32 = 6.0 * 30.0 + 5.0 * 4.0;
+                    let row = ui.max_rect();
+                    let left = ui.cursor().left();
+                    let toggles = egui::Rect::from_center_size(
+                        egui::pos2(ctx.screen_rect().center().x, row.center().y),
+                        egui::vec2(TOGGLES_W, 26.0),
+                    );
+                    let mut tools = ui.child_ui(
+                        toggles,
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        None,
+                    );
+                    tools.spacing_mut().item_spacing.x = 4.0;
+                    self.toolbar_group_windows(&mut tools, shared);
+                    let hint_area = egui::Rect::from_min_max(
+                        egui::pos2(left, row.top()),
+                        egui::pos2((toggles.left() - 12.0).max(left), row.bottom()),
+                    );
+                    let mut help = ui.child_ui(
+                        hint_area,
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        None,
+                    );
+                    help.set_clip_rect(hint_area.intersect(ui.clip_rect()));
+                    {
+                        let ui = &mut help;
                     // Hint / estado (ocupa el resto)
                     let ctx_hint = ctx
                         .data(|d| d.get_temp::<HoverHint>(egui::Id::new("hover_hint")))
@@ -295,7 +322,7 @@ impl SessionView {
                     // Ancho fijo para el área de ayuda: evita que la barra "salte" al pasar
                     // el mouse por el panel superior, ya que ui.available_width() puede
                     // variar según la posición del puntero y el contexto de layout.
-                    let fix_hint_w: f32 = (ui.available_width() - 240.0).clamp(80.0, 520.0);
+                    let fix_hint_w: f32 = (ui.available_width() - 150.0).max(40.0);
                     // Fila de hint con altura EXACTA (18px): antes se usaba un layout
                     // horizontal cuya altura se calculaba por contenido, por lo que el
                     // panel superior (altura auto-contenido) "saltaba" al cambiar el hint
@@ -453,10 +480,8 @@ impl SessionView {
                     hint_resp.on_hover_text(
                         "Clic derecho: personalizar barra, mostrar/ocultar grupos, copiar",
                     );
-                    // Paneles acoplados, pegados al borde derecho.
-                    ui.add_space((ui.available_width() - 214.0).max(0.0));
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    self.toolbar_group_windows(ui, shared);
+                    }
+                    ui.allocate_rect(toggles, egui::Sense::hover());
                 });
             });
         self.hover_hint.clear();
@@ -491,6 +516,8 @@ impl SessionView {
             if activate.hovered() {
                 self.hover_hint = HoverHint::simple("Activar el motor de audio de este proyecto");
             }
+            ui.add_space(6.0);
+            self.transport_lcd(ui, shared, audio_on, cmds);
             return;
         }
 
@@ -581,28 +608,125 @@ impl SessionView {
             self.hover_hint = HoverHint::simple(od_tip);
         }
 
-        // Metrónomo
-        let (metro_mode_cur, metro_sub_cur) = {
+        ui.add_space(6.0);
+        self.transport_lcd(ui, shared, audio_on, cmds);
+    }
+
+    /// Visor LCD: DSP, tempo/compás, posición/tiempo y metrónomo.
+    fn transport_lcd(
+        &mut self,
+        ui: &mut egui::Ui,
+        shared: &SessionShared,
+        audio_on: bool,
+        cmds: &mut Vec<ControlCmd>,
+    ) {
+        use crate::lcd;
+        let (tempo, metronome, metro_mode_cur, metro_sub_cur) = {
             let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            (st.metronome_mode, st.metronome_subdiv)
+            (st.tempo, st.metronome, st.metronome_mode, st.metronome_subdiv)
         };
-        let metro_sfx = match metro_sub_cur { 2 => "1/16", 3 => "1/32", 1 => "1/8", _ => "1/4" };
-        let metro_mfx = match metro_mode_cur { 1 => "REC", 2 => "OFF", _ => "ON" };
-        let metro_label = if metronome { format!("{} {}", metro_mfx, metro_sfx) } else { "♪".to_string() };
-        let metro_resp = crate::bitwig::button(
-            ui,
-            &metro_label,
-            metronome,
-            theme().accent,
-            vec2(34.0, 28.0),
-            true,
-        );
-        if metro_resp.hovered() {
-            self.hover_hint = HoverHint::simple("Metrónomo: clic activa/desactiva · clic derecho elige modo y subdivisión (1/4, 1/8, 1/16, 1/32)");
+        let ticks = shared
+            .transport_ticks
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let load = shared
+            .dsp_load_permille
+            .load(std::sync::atomic::Ordering::Relaxed) as f32
+            / 1000.0;
+        let [c_dsp, c_bpm, c_pos, c_metro] = lcd::bezel(ui);
+
+        lcd::dsp(ui.painter(), c_dsp, load, audio_on);
+        let dsp_resp = ui.interact(c_dsp, ui.id().with("lcd_dsp"), Sense::hover());
+        if dsp_resp.hovered() {
+            self.hover_hint = HoverHint::simple("Carga DSP y estado de entrada/salida de audio");
         }
-        let metro_resp = metro_resp.on_hover_text("Metrónomo: clic activa/desactiva · clic derecho elige modo y subdivisión");
+
+        // Tempo: arrastrar para cambiar, clic para escribirlo.
+        let mut bpm = tempo as f32;
+        let top = egui::Rect::from_min_max(c_bpm.min, egui::pos2(c_bpm.max.x, c_bpm.center().y));
+        let mut child = ui.child_ui(top, egui::Layout::right_to_left(egui::Align::Center), None);
+        child.add_space(3.0);
+        {
+            let style = child.style_mut();
+            style.override_font_id = Some(lcd::font(14.0));
+            style.spacing.button_padding = vec2(2.0, 0.0);
+            style.spacing.interact_size = vec2(46.0, 15.0);
+            for w in [
+                &mut style.visuals.widgets.inactive,
+                &mut style.visuals.widgets.hovered,
+                &mut style.visuals.widgets.active,
+            ] {
+                w.weak_bg_fill = Color32::TRANSPARENT;
+                w.bg_stroke = Stroke::NONE;
+                w.expansion = 0.0;
+                w.fg_stroke.color = lcd::CYAN;
+            }
+            style.visuals.widgets.hovered.fg_stroke.color = Color32::WHITE;
+        }
+        let bpm_resp = child.add(
+            egui::DragValue::new(&mut bpm)
+                .clamp_range(20.0..=666.0)
+                .speed(0.25)
+                .fixed_decimals(2),
+        );
+        if bpm_resp.changed() {
+            cmds.push(ControlCmd::SetTempo { bpm });
+        }
+        if bpm_resp.hovered() {
+            self.hover_hint = HoverHint::simple("Tempo: arrastrar para cambiar · clic para escribir");
+        }
+        let right = c_bpm.right() - 6.0;
+        ui.painter().text(
+            egui::pos2(right, c_bpm.bottom() - 8.5),
+            Align2::RIGHT_CENTER,
+            "4/4",
+            lcd::font(12.0),
+            lcd::CYAN,
+        );
+
+        let right = c_pos.right() - 7.0;
+        ui.painter().text(
+            egui::pos2(right, c_pos.top() + 9.0),
+            Align2::RIGHT_CENTER,
+            lcd::position(ticks),
+            lcd::font(14.0),
+            lcd::CYAN,
+        );
+        ui.painter().text(
+            egui::pos2(right, c_pos.bottom() - 8.5),
+            Align2::RIGHT_CENTER,
+            lcd::timecode(ticks, tempo),
+            lcd::font(12.0),
+            lcd::CYAN,
+        );
+        let pos_resp = ui.interact(c_pos, ui.id().with("lcd_pos"), Sense::hover());
+        if pos_resp.hovered() {
+            self.hover_hint = HoverHint::simple("Posición (compás.tiempo.semicorchea) y tiempo");
+        }
+
+        let metro_resp = ui.interact(c_metro, ui.id().with("lcd_metro"), Sense::click());
+        let col = if metronome {
+            if metro_mode_cur == 1 { theme().accent } else { lcd::CYAN }
+        } else if metro_resp.hovered() {
+            Color32::WHITE
+        } else {
+            lcd::IDLE
+        };
+        lcd::metronome_icon(ui.painter(), c_metro.shrink2(vec2(4.0, 5.0)), col);
         if metro_resp.clicked() {
             cmds.push(ControlCmd::ToggleMetronome);
+        }
+        if metro_resp.hovered() {
+            let sub = match metro_sub_cur { 1 => "1/8", 2 => "1/16", 3 => "1/32", _ => "1/4" };
+            let mode = if !metronome {
+                "apagado"
+            } else if metro_mode_cur == 1 {
+                "solo count-in"
+            } else {
+                "encendido"
+            };
+            self.hover_hint = HoverHint::simple(&format!(
+                "Metrónomo {mode} · {sub} · clic izq on/off, clic der opciones"
+            ));
         }
         metro_resp.context_menu(|ui| {
             let (mut mode, mut subdiv) = {
@@ -633,44 +757,6 @@ impl SessionView {
                 });
             }
         });
-        if metro_resp.hovered() {
-            self.hover_hint = HoverHint::simple("Metrónomo: clic izq on/off, clic der opciones");
-        }
-
-
-        ui.add_space(2.0);
-        // Tempo
-        let mut bpm_f = tempo as f32;
-        ui.allocate_ui_with_layout(
-            vec2(0.0, 30.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(egui::RichText::new("BPM").size(10.0).color(theme().accent_gold));
-                if widgets::knob_compact(ui, &mut bpm_f, 20.0, 666.0, 120.0, "BPM") {
-                    cmds.push(ControlCmd::SetTempo { bpm: bpm_f });
-                }
-                let bpm_text = format!("{:05.1}", bpm_f.clamp(20.0, 666.0));
-                let (lcd_rect, _) = ui.allocate_exact_size(vec2(52.0, 24.0), Sense::hover());
-                ui.painter().rect_filled(
-                    lcd_rect,
-                    Rounding::same(3.0),
-                    Color32::from_rgb(16, 17, 20),
-                );
-                ui.painter().rect_stroke(
-                    lcd_rect,
-                    Rounding::same(3.0),
-                    Stroke::new(1.0, theme().border_strong),
-                );
-                ui.painter().text(
-                    lcd_rect.center(),
-                    Align2::CENTER_CENTER,
-                    bpm_text,
-                    FontId::monospace(14.0),
-                    Color32::from_rgb(68, 184, 255),
-                );
-            },
-        );
     }
 
     fn toolbar_group_record(
@@ -805,23 +891,6 @@ impl SessionView {
                 if q_mut != q {
                     *new_q = Some(q_mut);
                 }
-                ui.add_space(4.0);
-                ui.separator();
-                let (tempo, playing) = {
-                    let st = shared.state.lock().unwrap();
-                    (st.tempo.max(1.0), st.playing)
-                };
-                let ticks = shared.transport_ticks.load(std::sync::atomic::Ordering::Relaxed);
-                let secs_total = (ticks as f64 / lanzadera_core::PPQ as f64) * (60.0 / tempo as f64);
-                let mm = (secs_total as u64) / 60;
-                let ss = (secs_total as u64) % 60;
-                let ms = ((secs_total * 10.0) as u64) % 10;
-                let time_text = format!("{:02}:{:02}.{}", mm, ss, ms);
-                let (tr, _) = ui.allocate_exact_size(vec2(62.0, 22.0), Sense::hover());
-                ui.painter().rect_filled(tr, Rounding::same(3.0), Color32::from_rgb(16, 17, 20));
-                ui.painter().rect_stroke(tr, Rounding::same(3.0), Stroke::new(1.0, theme().border_strong));
-                let col = if playing { Color32::from_rgb(68, 184, 255) } else { Color32::from_rgb(120, 150, 170) };
-                ui.painter().text(tr.center(), Align2::CENTER_CENTER, time_text, FontId::monospace(13.0), col);
             },
         );
     }

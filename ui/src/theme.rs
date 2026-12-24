@@ -1080,6 +1080,16 @@ fn install_fonts(ctx: &egui::Context) {
         .entry(egui::FontFamily::Proportional)
         .or_default()
         .insert(0, "barlow_regular".to_owned());
+    // Familia "lcd": cifras condensadas del visor de transporte.
+    fonts.font_data.insert(
+        "barlow_lcd".to_owned(),
+        egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/Barlow/BarlowCondensed-Medium.ttf"
+        )),
+    );
+    let mut lcd = vec!["barlow_lcd".to_owned()];
+    lcd.extend(fonts.families[&egui::FontFamily::Proportional].iter().cloned());
+    fonts.families.insert(egui::FontFamily::Name("lcd".into()), lcd);
     let mut semi = vec!["barlow_semibold".to_owned()];
     semi.extend(fonts.families[&egui::FontFamily::Proportional].iter().cloned());
     fonts

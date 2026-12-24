@@ -190,6 +190,9 @@ pub struct SessionAudio {
     pub master_volume: f32,
     /// Master solo del Groove Machine.
     pub groove_master: f32,
+    pub groove_mute: bool,
+    pub groove_solo: bool,
+    pub groove_eq: crate::session::GrooveEq,
     /// FX globales del bus Groove (0.0..1.0).
     pub groove_fx_pitch: f32,
     pub groove_fx_filter: f32,
@@ -236,6 +239,9 @@ impl Default for SessionAudio {
             playing: false,
             master_volume: 0.8,
             groove_master: 1.0,
+            groove_mute: false,
+            groove_solo: false,
+            groove_eq: Default::default(),
             groove_fx_pitch: 0.5,
             groove_fx_filter: 0.5,
             groove_fx_perform: 0.0,
@@ -285,6 +291,9 @@ impl SessionAudio {
             playing: s.playing,
             master_volume: s.master_volume,
             groove_master: s.groove_master,
+            groove_mute: s.groove_mute,
+            groove_solo: s.groove_solo,
+            groove_eq: s.groove_eq,
             groove_fx_pitch: s.groove_fx_pitch,
             groove_fx_filter: s.groove_fx_filter,
             groove_fx_perform: s.groove_fx_perform,
@@ -408,6 +417,8 @@ impl SessionAudio {
             };
             out.any_solo |= tr.solo;
         }
+        // El solo del Groove también silencia las pistas sin solo.
+        out.any_solo |= s.groove_solo;
         out.mod_snapshot = compile_mod_snapshot(&s.tracks);
         out
     }

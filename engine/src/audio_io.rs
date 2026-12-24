@@ -728,6 +728,7 @@ pub(crate) struct Renderer {
     arrange_rt_arc: Option<std::sync::Arc<crate::arrange_engine::ArrangementRt>>,
     synth: Synth,
     eq: EqBank,
+    groove_eq: crate::eq::TrackEq,
     voices: [TrackVoice; MAX_TRACKS],
     events: Vec<ClipEvent>,
     midi_out: MidiOut,
@@ -947,6 +948,7 @@ impl Renderer {
             arrange_rt_arc: None,
             synth: Synth::new(sample_rate as f32),
             eq: EqBank::new(),
+            groove_eq: crate::eq::TrackEq::new(),
             voices: std::array::from_fn(|_| TrackVoice { audio: None, midi: None }),
             events: Vec::with_capacity(256),
             midi_out: MidiOut::new(),
@@ -3074,6 +3076,24 @@ impl Renderer {
             }
         }
 
+        // EQ, mute y solo del bus Groove (después de sus inserts).
+        let ge = audio.groove_eq;
+        self.groove_eq.update(EqParams {
+            sr: self.sample_rate as f32,
+            low: ge.low,
+            mid: ge.mid,
+            high: ge.high,
+            mid_f: ge.mid_f,
+            mid_q: ge.mid_q,
+            hpf_on: ge.hpf_on,
+            lpf_on: ge.lpf_on,
+            hpf_hz: ge.hpf_hz,
+            lpf_hz: ge.lpf_hz,
+        });
+        let groove_audible = !audio.groove_mute && (!audio.any_solo || audio.groove_solo);
+        let groove_gain = if groove_audible { 1.0 } else { 0.0 };
+        let eq_tap = shared.rt.eq_tap();
+
         // ── EQ + mezcla final + metrónomo ──
         // ticks por sample: (BPM/60) * (PPQ) / sr  con PPQ = TICKS_PER_BAR/4
         let ticks_per_sample = if audio.playing && self.sample_rate > 0 {
@@ -3094,6 +3114,9 @@ impl Renderer {
             for t in 0..n {
                 let (gl, gr, audible) = self.gains[t];
                 if !audible {
+                    if t == eq_tap {
+                        shared.rt.push_eq_sample(0.0);
+                    }
                     // aún avanzamos delay con silencio para mantener estado estable
                     let idx = t * self.pdc_len + pdc_pos;
                     if idx < self.pdc_l.len() {
@@ -3113,6 +3136,9 @@ impl Renderer {
                 };
                 let mut l = self.eq.bands[t].process(0, in_l);
                 let mut r = self.eq.bands[t].process(1, in_r);
+                if t == eq_tap {
+                    shared.rt.push_eq_sample((l + r) * 0.5);
+                }
                 // PDC por pista (delay line preasignada)
                 let d = self.pdc_delay[t].min(self.pdc_len.saturating_sub(1));
                 let widx = t * self.pdc_len + pdc_pos;
@@ -3140,8 +3166,13 @@ impl Renderer {
                 }
             }
             // El Groove tiene su propio master; el master general se aplica después a todo.
-            let gl = self.caja_buf[0][f] * mod_mix.groove_master;
-            let gr = self.caja_buf[1][f] * mod_mix.groove_master;
+            let eq_l = self.groove_eq.process(0, self.caja_buf[0][f]);
+            let eq_r = self.groove_eq.process(1, self.caja_buf[1][f]);
+            if eq_tap == crate::clap_gui::GROOVE_BUS {
+                shared.rt.push_eq_sample((eq_l + eq_r) * 0.5 * groove_gain);
+            }
+            let gl = eq_l * mod_mix.groove_master * groove_gain;
+            let gr = eq_r * mod_mix.groove_master * groove_gain;
             ml += gl;
             mr += gr;
             let gp = gl.abs().max(gr.abs());

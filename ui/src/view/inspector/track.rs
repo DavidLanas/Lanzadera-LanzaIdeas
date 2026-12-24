@@ -95,7 +95,7 @@ impl SessionView {
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    egui::RichText::new("Solo inserciones FX")
+                    egui::RichText::new(if groove { "Bus Groove" } else { "Solo inserciones FX" })
                         .size(9.0)
                         .color(theme().accent),
                 );
@@ -106,6 +106,10 @@ impl SessionView {
         }
 
         ui.separator();
+        if groove {
+            self.inspector_groove_bus_eq(ui, shared);
+            ui.separator();
+        }
         if !groove {
             ui.label(egui::RichText::new("Espectro (Master)").size(10.0).color(theme().text_dim));
             self.master_spectrum.draw(ui, shared, 110.0, "master");
@@ -289,5 +293,73 @@ impl SessionView {
                     ui.add_space(2.0);
                 }
             });
+    }
+
+    /// Mute, Solo y EQ con analizador del bus Groove.
+    fn inspector_groove_bus_eq(&mut self, ui: &mut egui::Ui, shared: &SessionShared) {
+        let (mut mute, mut solo, mut eq) = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            (st.groove_mute, st.groove_solo, st.groove_eq)
+        };
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            for (label, on, col) in [
+                ("Mute", &mut mute, theme().state_trigger),
+                ("Solo", &mut solo, theme().state_stop),
+            ] {
+                if crate::bitwig::button(ui, label, *on, col, vec2(56.0, 24.0), true).clicked() {
+                    *on = !*on;
+                    changed = true;
+                }
+            }
+        });
+        ui.separator();
+        ui.label(egui::RichText::new("EQ · Groove").size(12.0));
+        let mut p = eq_view::EqParams {
+            lo: eq.low,
+            mid: eq.mid,
+            hi: eq.high,
+            mid_f: eq.mid_f,
+            mid_q: eq.mid_q,
+        };
+        shared.rt.set_eq_tap(lanzadera_engine::clap_gui::GROOVE_BUS);
+        changed |= eq_view::curve_analyzer(ui, &mut p, &shared.rt);
+        ui.horizontal_wrapped(|ui| {
+            changed |= widgets::knob(ui, &mut p.lo, -15.0, 15.0, 0.0, "Low");
+            changed |= widgets::knob(ui, &mut p.mid, -15.0, 15.0, 0.0, "Mid");
+            changed |= widgets::knob(ui, &mut p.hi, -15.0, 15.0, 0.0, "High");
+        });
+        ui.horizontal(|ui| {
+            changed |= ui.checkbox(&mut eq.hpf_on, "HPF").changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut eq.hpf_hz)
+                        .clamp_range(20.0..=2000.0)
+                        .suffix(" Hz"),
+                )
+                .changed();
+        });
+        ui.horizontal(|ui| {
+            changed |= ui.checkbox(&mut eq.lpf_on, "LPF").changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut eq.lpf_hz)
+                        .clamp_range(200.0..=20000.0)
+                        .suffix(" Hz"),
+                )
+                .changed();
+        });
+        if changed {
+            eq.low = p.lo;
+            eq.mid = p.mid;
+            eq.high = p.hi;
+            eq.mid_f = p.mid_f;
+            eq.mid_q = p.mid_q;
+            shared.edit(|st| {
+                st.groove_mute = mute;
+                st.groove_solo = solo;
+                st.groove_eq = eq;
+            });
+        }
     }
 }

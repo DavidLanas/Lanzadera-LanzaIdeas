@@ -61,10 +61,113 @@ fn gain_db(f: f32, p: EqParams) -> f32 {
 /// Dibuja la curva y permite editar gain (drag), Q (rueda en mid) y freq mid (drag horizontal).
 /// Devuelve true si cambió algo. Los parámetros se mutan in-place.
 pub fn curve_full(ui: &mut egui::Ui, p: &mut EqParams) -> bool {
+    curve_impl(ui, p, None)
+}
+
+/// Igual que `curve_full`, con el espectro post-EQ en vivo dibujado detrás.
+pub fn curve_analyzer(
+    ui: &mut egui::Ui,
+    p: &mut EqParams,
+    rt: &lanzadera_engine::rt::RtStore,
+) -> bool {
+    curve_impl(ui, p, Some(rt))
+}
+
+const FFT_N: usize = 2048;
+const POINTS: usize = 160;
+const FLOOR_DB: f32 = -84.0;
+
+/// Niveles normalizados (0..1) en escala logarítmica de 20 Hz a 20 kHz,
+/// con inclinación de 4,5 dB/oct como la vista por defecto de Pro-Q 3.
+fn spectrum_levels(samples: &[f32], sr: f32) -> [f32; POINTS] {
+    let mut re = [0.0f32; FFT_N];
+    let mut im = [0.0f32; FFT_N];
+    for i in 0..FFT_N {
+        let w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (FFT_N - 1) as f32).cos();
+        re[i] = samples[i] * w;
+    }
+    crate::view::spectrum::fft_in_place(&mut re, &mut im);
+    let mag: Vec<f32> = (0..FFT_N / 2)
+        .map(|i| re[i].hypot(im[i]) / (FFT_N as f32 * 0.25))
+        .collect();
+    let freq = |k: f32| F_MIN * (F_MAX / F_MIN).powf(k / (POINTS - 1) as f32);
+    std::array::from_fn(|k| {
+        let bin = |f: f32| (f * FFT_N as f32 / sr).clamp(0.0, (FFT_N / 2 - 2) as f32);
+        let a = bin(freq(k as f32 - 0.5));
+        let b = bin(freq(k as f32 + 0.5));
+        // En graves hay menos de un bin por punto: se interpola.
+        let m = if b - a < 1.0 {
+            let x = bin(freq(k as f32));
+            let i = x as usize;
+            mag[i] + (mag[i + 1] - mag[i]) * x.fract()
+        } else {
+            mag[a as usize..=b as usize]
+                .iter()
+                .fold(0.0f32, |m, v| m.max(*v))
+        };
+        if m <= 1e-7 {
+            return 0.0;
+        }
+        let db = 20.0 * m.log10() + 4.5 * (freq(k as f32) / 1000.0).log2();
+        ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
+    })
+}
+
+fn paint_spectrum(ui: &egui::Ui, rect: Rect, rt: &lanzadera_engine::rt::RtStore) {
+    let mut samples = vec![0.0f32; FFT_N];
+    let sr = rt.eq_snapshot(&mut samples) as f32;
+    let now = spectrum_levels(&samples, sr);
+    let id = ui.id().with("eq_spectrum");
+    let mut shown: Vec<f32> = ui
+        .ctx()
+        .data(|d| d.get_temp(id))
+        .unwrap_or_else(|| vec![0.0; POINTS]);
+    let dt = ui.input(|i| i.stable_dt).min(0.1);
+    for (s, n) in shown.iter_mut().zip(now) {
+        // Ataque rápido y caída lenta.
+        let speed = if n > *s { 30.0 } else { 6.0 };
+        *s += (n - *s) * (1.0 - (-speed * dt).exp());
+    }
+    let painter = ui.painter_at(rect);
+    let mut mesh = egui::Mesh::default();
+    let mut line = Vec::with_capacity(POINTS);
+    let top_col = Color32::from_rgba_unmultiplied(120, 190, 235, 85);
+    let low_col = Color32::from_rgba_unmultiplied(120, 190, 235, 12);
+    for (k, v) in shown.iter().enumerate() {
+        let x = rect.left() + rect.width() * k as f32 / (POINTS - 1) as f32;
+        let y = rect.bottom() - v * (rect.height() - 2.0);
+        line.push(pos2(x, y));
+        mesh.colored_vertex(pos2(x, y), top_col);
+        mesh.colored_vertex(pos2(x, rect.bottom()), low_col);
+        if k > 0 {
+            let i = (k * 2) as u32;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i + 1, i);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(
+        line,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(160, 215, 250, 150)),
+    ));
+    ui.ctx().data_mut(|d| d.insert_temp(id, shown));
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(33));
+}
+
+fn curve_impl(
+    ui: &mut egui::Ui,
+    p: &mut EqParams,
+    analyzer: Option<&lanzadera_engine::rt::RtStore>,
+) -> bool {
     let w = ui.available_width().max(180.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 100.0), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, if analyzer.is_some() { 150.0 } else { 100.0 }), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, Rounding::same(4.0), theme().fader_track);
+
+    if let Some(rt) = analyzer {
+        paint_spectrum(ui, rect, rt);
+    }
 
     // Rejilla 0 dB + décadas
     painter.line_segment(
@@ -205,4 +308,22 @@ pub fn curve(ui: &mut egui::Ui, lo: &mut f32, mid: &mut f32, hi: &mut f32) -> bo
     *mid = p.mid;
     *hi = p.hi;
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn un_seno_de_1khz_marca_su_pico_en_1khz() {
+        let sr = 48_000.0;
+        let x: Vec<f32> = (0..FFT_N)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / sr).sin())
+            .collect();
+        let lv = spectrum_levels(&x, sr);
+        let k = (0..POINTS).max_by(|a, b| lv[*a].total_cmp(&lv[*b])).unwrap();
+        let f = F_MIN * (F_MAX / F_MIN).powf(k as f32 / (POINTS - 1) as f32);
+        assert!((900.0..1100.0).contains(&f), "pico en {f} Hz");
+        assert_eq!(spectrum_levels(&[0.0; FFT_N], sr), [0.0; POINTS]);
+    }
 }

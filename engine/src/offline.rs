@@ -182,7 +182,7 @@ pub fn render_arranger_wav_range(
         for t in 0..n {
             let ta = &audio.tracks[t];
             let audible = !ta.mute
-                && (!audio.any_solo || ta.solo)
+                && (!audio.tracks.iter().any(|x| x.solo) || ta.solo)
                 && ta.kind != TrackKind::Return
                 && ta.kind != TrackKind::Master;
             if !audible {

@@ -104,7 +104,7 @@ impl SpectrumAnalyzer {
     }
 }
 
-fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
+pub(crate) fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     // bit-reverse
     let mut j = 0usize;

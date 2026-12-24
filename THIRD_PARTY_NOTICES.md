@@ -51,4 +51,7 @@ Ver `README.md` (sección Componentes de terceros) y `vendor/vst3-host`.
 - **Barlow Semi Condensed**, SIL Open Font License 1.1: `ui/assets/fonts/Barlow/`
   (texto de la licencia en `OFL.txt`).
 
+- **Tabler Icons** (MIT): contorno del icono de metrónomo en `ui/src/lcd.rs`
+  (licencia en `ui/assets/TABLER-LICENSE.txt`).
+
 Lanzadera no está afiliada a Bitwig GmbH.
