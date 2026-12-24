@@ -660,6 +660,8 @@ pub struct SessionView {
     pub groove_genres: Vec<String>,
     /// Frase para generar patrón (ERASE).
     pub groove_phrase: String,
+    /// Texto de ayuda contextual mostrado en Groove Machine (hover).
+    pub groove_help_text: String,
     /// Compás visible en el step grid.
     pub groove_bar: usize,
     pub groove_root_input: String,
@@ -683,6 +685,9 @@ pub struct SessionView {
     pub groove_pad_clipboard: Option<std::sync::Arc<lanzadera_engine::caja_drums::sample::Sample>>,
     pub groove_window_rect: egui::Rect,
     pub groove_window_hovered: bool,
+    /// Visibilidad de Clip Launch y Mixer antes de abrir Groove Machine,
+    /// para restaurarla al ocultar Groove Machine.
+    pub groove_restored_views: Option<(bool, bool)>,
 
     /// Cuando Some, Rack/Step editan el clip Groove (track,scene) en vez del estado global.
     pub groove_edit_clip: Option<(usize, usize)>,
@@ -871,6 +876,7 @@ impl Default for SessionView {
             groove_rev: 0,
             groove_genres: Vec::new(),
             groove_phrase: String::new(),
+            groove_help_text: String::new(),
             groove_bar: 0,
             groove_root_input: String::new(),
             groove_view: 0,
@@ -885,6 +891,7 @@ impl Default for SessionView {
             groove_pad_clipboard: None,
             groove_window_rect: egui::Rect::NOTHING,
             groove_window_hovered: false,
+            groove_restored_views: None,
             groove_edit_clip: None,
             groove_edit_bind_clip: true,
             master_spectrum: spectrum::SpectrumAnalyzer::default(),
@@ -1257,7 +1264,7 @@ impl SessionView {
                     };
                 }
             }
-            self.windows.groove_machine_visible = true;
+            self.set_groove_machine_visible(true, shared);
         }
 
         // Toggle de ventana pedido por MASCHINE/GROUP/AUTO/LOCK/NOTE REPEAT/STAR
@@ -1269,7 +1276,7 @@ impl SessionView {
                 0 => self.windows.clip_launch_visible = !self.windows.clip_launch_visible,
                 1 => {
                     let v = !self.windows.groove_machine_visible;
-                    self.windows.groove_machine_visible = v;
+                    self.set_groove_machine_visible(v, shared);
                     // Igual que el botón de la GUI: abrir arma, ocultar no apaga.
                     if v {
                         shared
@@ -1277,9 +1284,6 @@ impl SessionView {
                             .enabled
                             .store(true, std::sync::atomic::Ordering::Relaxed);
                     }
-                    shared
-                        .groove_machine_visible
-                        .store(v, std::sync::atomic::Ordering::Relaxed);
                 }
                 2 => self.windows.inspector_visible = !self.windows.inspector_visible,
                 3 => self.windows.browser_visible = !self.windows.browser_visible,
@@ -2101,16 +2105,13 @@ impl SessionView {
                 ui.checkbox(&mut self.windows.clip_launch_visible, "Clip Launch");
                 let mut g = self.windows.groove_machine_visible;
                 if ui.checkbox(&mut g, "Groove Machine").changed() {
-                    self.windows.groove_machine_visible = g;
+                    self.set_groove_machine_visible(g, shared);
                     if g {
                         shared
                             .caja_sched
                             .enabled
                             .store(true, std::sync::atomic::Ordering::Relaxed);
                     }
-                    shared
-                        .groove_machine_visible
-                        .store(g, std::sync::atomic::Ordering::Relaxed);
                 }
                 ui.checkbox(&mut self.windows.inspector_visible, "Inspector");
                 ui.checkbox(&mut self.windows.browser_visible, "Browser");
@@ -2618,7 +2619,7 @@ impl SessionView {
             // Vincular Groove Machine (Rack/Step) al clip y hacerlo único para edición segura.
             self.groove_edit_clip = Some((t, s));
             self.groove_edit_bind_clip = true;
-            self.windows.groove_machine_visible = true;
+            self.set_groove_machine_visible(true, shared);
             self.groove_make_clip_unique(shared, t, s);
         }
         if let Some((t, s)) = actions.open_audio_modal {

@@ -240,6 +240,8 @@ impl SessionView {
                 self.browser_path = pb;
             }
         }
+        // El layout cargado manda: no restaurar vistas de una apertura anterior de GM.
+        self.groove_restored_views = None;
         self.window_layout_apply_frames = 3;
     }
 

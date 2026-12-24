@@ -6,7 +6,8 @@ impl SessionView {
         ctx: &egui::Context,
         shared: &Arc<SessionShared>,
     ) {
-        let mut open = self.windows.groove_machine_visible;
+        let was_open = self.windows.groove_machine_visible;
+        let mut open = was_open;
         let apply_layout = self.window_layout_apply_frames > 0;
 
         let area = Self::floating_area(ctx);
@@ -569,8 +570,12 @@ impl SessionView {
             self.groove_window_hovered = false;
             self.groove_window_rect = egui::Rect::NOTHING;
         }
-        // Window visibility is independent of `CajaSchedulerShared::enabled`, `view_mode`, and `app_mode`.
-        self.windows.groove_machine_visible = open;
+        // Al cerrar desde la «✕» de la ventana se restauran Clip Launch y Mixer.
+        if open != was_open {
+            self.set_groove_machine_visible(open, shared);
+        } else {
+            self.windows.groove_machine_visible = open;
+        }
     }
 
     /// Clona los patrones usados por el clip Groove para que su edición no afecte a otros.

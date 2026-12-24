@@ -1,0 +1,1023 @@
+diff --git a/ui/src/view.rs b/ui/src/view.rs
+index 64489ae..953f596 100644
+--- a/ui/src/view.rs
++++ b/ui/src/view.rs
+@@ -660,6 +660,8 @@ pub struct SessionView {
+     pub groove_genres: Vec<String>,
+     /// Frase para generar patrón (ERASE).
+     pub groove_phrase: String,
++    /// Texto de ayuda contextual mostrado en Groove Machine (hover).
++    pub groove_help_text: String,
+     /// Compás visible en el step grid.
+     pub groove_bar: usize,
+     pub groove_root_input: String,
+@@ -683,6 +685,9 @@ pub struct SessionView {
+     pub groove_pad_clipboard: Option<std::sync::Arc<lanzadera_engine::caja_drums::sample::Sample>>,
+     pub groove_window_rect: egui::Rect,
+     pub groove_window_hovered: bool,
++    /// Visibilidad de Clip Launch y Mixer antes de abrir Groove Machine,
++    /// para restaurarla al ocultar Groove Machine.
++    pub groove_restored_views: Option<(bool, bool)>,
+ 
+     /// Cuando Some, Rack/Step editan el clip Groove (track,scene) en vez del estado global.
+     pub groove_edit_clip: Option<(usize, usize)>,
+@@ -871,6 +876,7 @@ impl Default for SessionView {
+             groove_rev: 0,
+             groove_genres: Vec::new(),
+             groove_phrase: String::new(),
++            groove_help_text: String::new(),
+             groove_bar: 0,
+             groove_root_input: String::new(),
+             groove_view: 0,
+@@ -885,6 +891,7 @@ impl Default for SessionView {
+             groove_pad_clipboard: None,
+             groove_window_rect: egui::Rect::NOTHING,
+             groove_window_hovered: false,
++            groove_restored_views: None,
+             groove_edit_clip: None,
+             groove_edit_bind_clip: true,
+             master_spectrum: spectrum::SpectrumAnalyzer::default(),
+@@ -1257,7 +1264,7 @@ impl SessionView {
+                     };
+                 }
+             }
+-            self.windows.groove_machine_visible = true;
++            self.set_groove_machine_visible(true, shared);
+         }
+ 
+         // Toggle de ventana pedido por MASCHINE/GROUP/AUTO/LOCK/NOTE REPEAT/STAR
+@@ -1269,7 +1276,7 @@ impl SessionView {
+                 0 => self.windows.clip_launch_visible = !self.windows.clip_launch_visible,
+                 1 => {
+                     let v = !self.windows.groove_machine_visible;
+-                    self.windows.groove_machine_visible = v;
++                    self.set_groove_machine_visible(v, shared);
+                     // Igual que el botón de la GUI: abrir arma, ocultar no apaga.
+                     if v {
+                         shared
+@@ -1277,9 +1284,6 @@ impl SessionView {
+                             .enabled
+                             .store(true, std::sync::atomic::Ordering::Relaxed);
+                     }
+-                    shared
+-                        .groove_machine_visible
+-                        .store(v, std::sync::atomic::Ordering::Relaxed);
+                 }
+                 2 => self.windows.inspector_visible = !self.windows.inspector_visible,
+                 3 => self.windows.browser_visible = !self.windows.browser_visible,
+@@ -2101,16 +2105,13 @@ impl SessionView {
+                 ui.checkbox(&mut self.windows.clip_launch_visible, "Clip Launch");
+                 let mut g = self.windows.groove_machine_visible;
+                 if ui.checkbox(&mut g, "Groove Machine").changed() {
+-                    self.windows.groove_machine_visible = g;
++                    self.set_groove_machine_visible(g, shared);
+                     if g {
+                         shared
+                             .caja_sched
+                             .enabled
+                             .store(true, std::sync::atomic::Ordering::Relaxed);
+                     }
+-                    shared
+-                        .groove_machine_visible
+-                        .store(g, std::sync::atomic::Ordering::Relaxed);
+                 }
+                 ui.checkbox(&mut self.windows.inspector_visible, "Inspector");
+                 ui.checkbox(&mut self.windows.browser_visible, "Browser");
+@@ -2618,7 +2619,7 @@ impl SessionView {
+             // Vincular Groove Machine (Rack/Step) al clip y hacerlo único para edición segura.
+             self.groove_edit_clip = Some((t, s));
+             self.groove_edit_bind_clip = true;
+-            self.windows.groove_machine_visible = true;
++            self.set_groove_machine_visible(true, shared);
+             self.groove_make_clip_unique(shared, t, s);
+         }
+         if let Some((t, s)) = actions.open_audio_modal {
+diff --git a/ui/src/view/groove/ui.rs b/ui/src/view/groove/ui.rs
+index c8ca4af..9af5dc0 100644
+--- a/ui/src/view/groove/ui.rs
++++ b/ui/src/view/groove/ui.rs
+@@ -66,169 +66,124 @@ impl SessionView {
+         ui: &mut egui::Ui,
+         shared: &Arc<SessionShared>,
+     ) {
+-        // El contenido se reparte con la altura de la ventana. Antes `main_h` salía de
+-        // `available_height() − rack_h − 8` pero debajo se sumaban cabecera, separadores y
+-        // espacios (~30 px): el contenido siempre medía más que la ventana, egui la agrandaba
+-        // para que cupiera, y al reducirla «volvía» al tamaño que se salía de la pantalla. Ahora
+-        // se descuenta todo lo que ocupa y, si aun así no cabe (ventana pequeña), aparece scroll
+-        // en lugar de forzar el tamaño de la ventana.
+-        let viewport_h = ui.available_height();
+-        egui::ScrollArea::vertical()
+-            .id_source("gm_main_tab_scroll")
+-            .auto_shrink([false, false])
+-            .show(ui, |ui| {
++        // El browser de samples vive exclusivamente en el panel lateral derecho
++        // (Browser > Groove). Aquí se reparte la altura entre SOURCE, los 4
++        // renglones de pads y RACK / PATRÓN para que todo se vea sin rueda.
++        let avail = ui.available_height();
++        if avail >= 500.0 {
++            self.groove_main_tab_body(ui, shared, avail);
++        } else {
++            // Ventana excesivamente baja: scroll de respaldo para no perder nada.
++            egui::ScrollArea::vertical()
++                .id_source("gm_main_tab_scroll")
++                .auto_shrink([false, false])
++                .show(ui, |ui| self.groove_main_tab_body(ui, shared, 500.0));
++        }
++    }
++
++    fn groove_main_tab_body(
++        &mut self,
++        ui: &mut egui::Ui,
++        shared: &Arc<SessionShared>,
++        total_h: f32,
++    ) {
++        let total_w = ui.available_width();
++        let rack_h = 58.0;
+         ui.vertical(|ui| {
++            ui.set_max_width(total_w);
++            ui.horizontal_wrapped(|ui| {
++                let samples_on = self.groove_detail_tab == GrooveDetailTab::Chord;
++                let params_on = self.groove_detail_tab == GrooveDetailTab::Params;
++                if ui.selectable_label(samples_on, "SAMPLES").clicked() {
++                    self.groove_detail_tab = GrooveDetailTab::Chord;
++                    self.inspector_focus = InspectorFocus::GroovePad;
++                    self.inspector_bus = None;
++                }
++                if ui.selectable_label(params_on, "PARAMS").clicked() {
++                    self.groove_detail_tab = GrooveDetailTab::Params;
++                    self.inspector_focus = InspectorFocus::GrooveMixer;
++                    self.inspector_bus = None;
++                }
++                ui.separator();
++                if ui
++                    .button("📂 Cambiar samples")
++                    .on_hover_text("Abrir el Browser lateral en la pestaña Groove")
++                    .clicked()
++                {
++                    let root = lanzadera_engine::caja_drums::library_state::shared()
++                        .lock()
++                        .unwrap_or_else(|e| e.into_inner())
++                        .root
++                        .clone();
++                    if !root.is_empty() {
++                        self.browser_path = std::path::PathBuf::from(root);
++                    }
++                    self.browser_tab = BrowserTab::Groove;
++                    self.windows.browser_visible = true;
++                }
++                if ui
++                    .button("✎ Abrir editor de muestras")
++                    .on_hover_text("Abrir el editor de muestras (como en Clip/Arrange) para el sample del pad seleccionado")
++                    .clicked()
++                {
++                    let pad = self.groove_sel_pad.min(24);
++                    let lib = lanzadera_engine::caja_drums::library_state::shared();
++                    let g = lib.lock().unwrap_or_else(|e| e.into_inner());
++                    let root = g.root.clone();
++                    let rel = g.pins.get(pad).and_then(|p| p.as_ref().map(|(_, r)| r.clone()))
++                        .or_else(|| g.lib.cells.get(pad).and_then(|c| c.first().cloned()));
++                    drop(g);
++                    if let Some(rel) = rel {
++                        let pth = std::path::Path::new(&rel);
++                        let full = if pth.is_absolute() { pth.to_path_buf() } else { std::path::PathBuf::from(&root).join(&rel) };
++                        self.sample_editor.open_for_path(&full.to_string_lossy());
++                    } else {
++                        self.msg = "El pad seleccionado no tiene muestra cargada.".into();
++                    }
++                }
++            });
++            ui.add_space(3.0);
+             self.groove_header_bar(ui, shared);
+-            ui.add_space(4.0);
++            ui.add_space(2.0);
+             ui.separator();
+-            let used = ui.min_rect().height();
+-            // 4 (espacio) + separador (~11) + 8 (margen inferior) que se añaden tras `main_h`.
+-            let avail = (viewport_h - used - 8.0).max(200.0);
+-            let gap = 8.0;
+-            let rack_h = 100.0_f32.min((avail * 0.14).max(88.0));
+-            let main_h = (avail - rack_h - 30.0).max(320.0);
+-
+-            // Layout principal: izquierda = SOURCE + pads/editor; derecha = Browser (alto).
+-            ui.allocate_ui_with_layout(
+-                vec2(ui.available_width(), main_h),
+-                egui::Layout::left_to_right(egui::Align::TOP),
+-                |ui| {
+-                    let total_w = ui.available_width().max(1.0);
+-                    let spacing = ui.spacing().item_spacing.x;
+-                    // Browser a la derecha, sin forzar ancho mínimo que redimensione la ventana.
+-                    let browser_w = ((total_w * 0.34).clamp(260.0, 460.0)).min((total_w - 420.0).max(220.0));
+-                    let left_w = (total_w - browser_w - gap - spacing - 4.0).max(360.0);
+-
+-                    // ── Columna izquierda: SOURCE arriba + pads abajo ──
+-                    ui.allocate_ui_with_layout(
+-                        vec2(left_w, main_h),
+-                        egui::Layout::top_down(egui::Align::LEFT),
+-                        |ui| {
+-                            ui.set_max_width(left_w);
+-                            let source_h = 170.0_f32.min((main_h * 0.32).max(132.0));
+-                            ui.allocate_ui_with_layout(
+-                                vec2(left_w, source_h),
+-                                egui::Layout::top_down(egui::Align::LEFT),
+-                                |ui| {
+-                                    ui.set_max_width(left_w);
+-                                    ui.horizontal_wrapped(|ui| {
+-                                        let samples_on = self.groove_detail_tab == GrooveDetailTab::Chord;
+-                                        let params_on = self.groove_detail_tab == GrooveDetailTab::Params;
+-                                        if ui.selectable_label(samples_on, "SAMPLES").clicked() {
+-                                            self.groove_detail_tab = GrooveDetailTab::Chord;
+-                                            self.inspector_focus = InspectorFocus::GroovePad;
+-                                            self.inspector_bus = None;
+-                                        }
+-                                        if ui.selectable_label(params_on, "PARAMS").clicked() {
+-                                            self.groove_detail_tab = GrooveDetailTab::Params;
+-                                            self.inspector_focus = InspectorFocus::GrooveMixer;
+-                                            self.inspector_bus = None;
+-                                        }
+-                                        ui.separator();
+-                                        if ui
+-                                            .button("📂 Cambiar samples")
+-                                            .on_hover_text("Ir a la pestaña Groove del browser de samples (panel derecho)")
+-                                            .clicked()
+-                                        {
+-                                            let root = lanzadera_engine::caja_drums::library_state::shared()
+-                                                .lock()
+-                                                .unwrap_or_else(|e| e.into_inner())
+-                                                .root
+-                                                .clone();
+-                                            if !root.is_empty() {
+-                                                self.browser_path = std::path::PathBuf::from(root);
+-                                            }
+-                                            self.browser_tab = BrowserTab::Groove;
+-                                            // No forzar apertura de la ventana Browser: Groove ya tiene su propio browser.
+-                                        }
+-                                        if ui
+-                                            .button("✎ Abrir editor de muestras")
+-                                            .on_hover_text("Abrir el editor de muestras (como en Clip/Arrange) para el sample del pad seleccionado")
+-                                            .clicked()
+-                                        {
+-                                            let pad = self.groove_sel_pad.min(24);
+-                                            let lib = lanzadera_engine::caja_drums::library_state::shared();
+-                                            let g = lib.lock().unwrap_or_else(|e| e.into_inner());
+-                                            let root = g.root.clone();
+-                                            let rel = g.pins.get(pad).and_then(|p| p.as_ref().map(|(_, r)| r.clone()))
+-                                                .or_else(|| g.lib.cells.get(pad).and_then(|c| c.first().cloned()));
+-                                            drop(g);
+-                                            if let Some(rel) = rel {
+-                                                let pth = std::path::Path::new(&rel);
+-                                                let full = if pth.is_absolute() { pth.to_path_buf() } else { std::path::PathBuf::from(&root).join(&rel) };
+-                                                self.sample_editor.open_for_path(&full.to_string_lossy());
+-                                            } else {
+-                                                self.msg = "El pad seleccionado no tiene muestra cargada.".into();
+-                                            }
+-                                        }
+-                                    });
+-                                    ui.add_space(4.0);
+-                                    self.groove_source_strip(ui, shared);
+-                                },
+-                            );
+-                            ui.add_space(6.0);
+-                            ui.separator();
+-                            ui.add_space(4.0);
+-
+-                            let pads_h = (main_h - source_h - 14.0).max(180.0);
+-                            ui.allocate_ui_with_layout(
+-                                vec2(left_w, pads_h),
+-                                egui::Layout::top_down(egui::Align::LEFT),
+-                                |ui| {
+-                                    ui.set_max_width(left_w);
+-                                    egui::ScrollArea::vertical()
+-                                        .id_source("gm_main_pads_scroll")
+-                                        .auto_shrink([false, false])
+-                                        .show(ui, |ui| {
+-                                            self.groove_pad_grid_unified(ui, shared);
+-                                        });
+-                                },
+-                            );
+-                        },
+-                    );
++            self.groove_source_strip(ui, shared);
++            let used_top = ui.min_rect().height();
+ 
+-                    ui.add_space(gap);
+-                    // ── Columna derecha: Browser grande (ocupa filas superior + actual) ──
+-                    ui.allocate_ui_with_layout(
+-                        vec2(browser_w, main_h),
+-                        egui::Layout::top_down(egui::Align::LEFT),
+-                        |ui| {
+-                            ui.set_max_width(browser_w);
+-                            egui::Frame::none()
+-                                .fill(theme().surface_1)
+-                                .stroke(Stroke::new(1.0, theme().border))
+-                                .rounding(Rounding::same(6.0))
+-                                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+-                                .show(ui, |ui| {
+-                                    ui.set_min_height((main_h - 8.0).max(120.0));
+-                                    ui.horizontal(|ui| {
+-                                        ui.label(egui::RichText::new("BROWSER · SAMPLES").size(10.0).strong().color(theme().accent_gold));
+-                                    });
+-                                    ui.add_space(4.0);
+-                                    egui::ScrollArea::vertical()
+-                                        .id_source("gm_top_browser_scroll")
+-                                        .auto_shrink([false, false])
+-                                        .max_height((main_h - 44.0).max(120.0))
+-                                        .show(ui, |ui| {
+-                                            self.browser_groove_tab(ui, shared);
+-                                        });
+-                                });
+-                        },
+-                    );
+-                },
+-            );
++            ui.add_space(2.0);
++            ui.separator();
++            ui.add_space(2.0);
++
++            // Pads (cuadrados) a la izquierda + editor de muestra a la derecha.
++            let remaining = (total_h - used_top - rack_h - 12.0).max(160.0);
++            let max_pad = ((remaining - 96.0) / 4.0).clamp(40.0, 84.0);
++            ui.horizontal_top(|ui| {
++                let pads_w = (ui.available_width() * 0.42).clamp(300.0, 460.0);
++                ui.allocate_ui_with_layout(
++                    vec2(pads_w, remaining),
++                    egui::Layout::top_down(egui::Align::LEFT),
++                    |ui| {
++                        ui.set_max_width(pads_w);
++                        self.groove_pad_grid_unified(ui, shared, max_pad);
++                    },
++                );
++                ui.add_space(6.0);
++                ui.vertical(|ui| {
++                    ui.set_min_width(220.0);
++                    self.groove_embedded_sample_editor(ui, shared);
++                });
++            });
+ 
+-            ui.add_space(4.0);
++            ui.add_space(2.0);
+             ui.separator();
+             ui.allocate_ui_with_layout(
+                 vec2(ui.available_width(), rack_h),
+                 egui::Layout::top_down(egui::Align::LEFT),
+                 |ui| {
++                    ui.set_max_width(total_w);
+                     self.groove_rack_strip(ui, shared);
+                 },
+             );
+         });
+-            });
+     }
+ 
+     pub(in crate::view) fn groove_header_bar(
+@@ -480,187 +435,219 @@ impl SessionView {
+             .rounding(Rounding::same(6.0))
+             .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+             .show(ui, |ui| {
+-                ui.horizontal_wrapped(|ui| {
+-                    ui.label(
+-                        egui::RichText::new("SOURCE")
+-                            .size(9.0)
+-                            .color(theme().accent_gold)
+-                            .strong(),
+-                    );
+-                    if crate::icons::small_icon_button(
+-                        ui,
+-                        crate::icons::Icon::ChevronLeft,
+-                        "Anterior",
+-                    )
+-                    .clicked()
+-                    {
+-                        shared.groove.cycle_genre(-1);
+-                    }
+-                    egui::ComboBox::from_id_source("gm_genre_main")
+-                        .selected_text(&genre_name)
+-                        .width(150.0)
+-                        .show_ui(ui, |ui| {
+-                            for (i, n) in genre_names.iter().enumerate() {
+-                                if ui.selectable_label(n == &genre_name, n).clicked() {
+-                                    shared.groove.set_genre(i);
+-                                }
+-                            }
+-                        });
+-                    if crate::icons::small_icon_button(
+-                        ui,
+-                        crate::icons::Icon::ChevronRight,
+-                        "Siguiente",
+-                    )
+-                    .clicked()
+-                    {
+-                        shared.groove.cycle_genre(1);
+-                    }
+-                    ui.add(
+-                        egui::TextEdit::singleline(&mut self.groove_phrase)
+-                            .desired_width(240.0)
+-                            .hint_text("frase / idea…"),
+-                    );
+-                    if ui
+-                        .add(egui::Button::new("Generar").fill(theme().surface_3))
+-                        .clicked()
+-                    {
+-                        shared.groove.generate(&self.groove_phrase);
+-                    }
+-                    if ui.button("↻ Regenerar").clicked() {
+-                        shared.groove.reroll(true);
+-                    }
+-                });
+-
+-                ui.add_space(2.0);
+-                ui.label(
+-                    egui::RichText::new(&reading)
+-                        .size(10.0)
+-                        .color(theme().text_secondary),
+-                );
++                let total = ui.available_width();
++                let info_w = (total * 0.28).clamp(220.0, 360.0);
++                let left_w = (total - info_w - 10.0).max(320.0);
++                ui.horizontal_top(|ui| {
++                    ui.allocate_ui_with_layout(
++                        vec2(left_w, ui.available_height().max(120.0)),
++                        egui::Layout::top_down(egui::Align::LEFT),
++                        |ui| {
++                            ui.set_max_width(left_w);
++                            let mut hovered_help: Option<&'static str> = None;
++                            ui.horizontal_wrapped(|ui| {
++                                ui.label(
++                                    egui::RichText::new("SOURCE")
++                                        .size(9.0)
++                                        .color(theme().accent_gold)
++                                        .strong(),
++                                );
++                                let r = crate::icons::small_icon_button(
++                                    ui,
++                                    crate::icons::Icon::ChevronLeft,
++                                    "Anterior",
++                                );
++                                if r.hovered() { hovered_help = Some("GÉNERO: cambia el estilo/género del patrón generado (anterior)."); }
++                                if r.clicked() { shared.groove.cycle_genre(-1); }
++                                let combo = egui::ComboBox::from_id_source("gm_genre_main")
++                                    .selected_text(&genre_name)
++                                    .width(150.0)
++                                    .show_ui(ui, |ui| {
++                                        for (i, n) in genre_names.iter().enumerate() {
++                                            if ui.selectable_label(n == &genre_name, n).clicked() {
++                                                shared.groove.set_genre(i);
++                                            }
++                                        }
++                                    });
++                                if combo.response.hovered() { hovered_help = Some("GÉNERO: define el carácter rítmico (hip hop, techno, etc.)."); }
++                                let r = crate::icons::small_icon_button(
++                                    ui,
++                                    crate::icons::Icon::ChevronRight,
++                                    "Siguiente",
++                                );
++                                if r.hovered() { hovered_help = Some("GÉNERO: cambia el estilo/género del patrón generado (siguiente)."); }
++                                if r.clicked() { shared.groove.cycle_genre(1); }
++                                let te = ui.add(
++                                    egui::TextEdit::singleline(&mut self.groove_phrase)
++                                        .desired_width(220.0)
++                                        .hint_text("frase / idea…"),
++                                );
++                                if te.hovered() { hovered_help = Some("FRASE/IDEA: texto opcional para orientar la generación del patrón."); }
++                                let r = ui.add(egui::Button::new("Generar").fill(theme().surface_3));
++                                if r.hovered() { hovered_help = Some("GENERAR: crea un patrón nuevo usando género, frase y parámetros actuales."); }
++                                if r.clicked() { shared.groove.generate(&self.groove_phrase); }
++                                let r = ui.button("↻ Regenerar");
++                                if r.hovered() { hovered_help = Some("REGENERAR: rehace el patrón con la misma idea pero nueva variación (seed)."); }
++                                if r.clicked() { shared.groove.reroll(true); }
++                            });
+ 
+-                ui.add_space(4.0);
+-                ui.horizontal_wrapped(|ui| {
+-                    fn gm_knob(ui: &mut egui::Ui, label: &str, v: &mut i32, suffix: &str) -> bool {
+-                        let mut changed = false;
+-                        ui.vertical(|ui| {
+-                            ui.set_width(56.0);
+-                            let mut f = *v as f32 / 100.0;
+-                            if widgets::knob(ui, &mut f, 0.0, 1.0, 0.0, label) {
+-                                *v = (f * 100.0).round().clamp(0.0, 100.0) as i32;
+-                                changed = true;
+-                            }
++                            ui.add_space(2.0);
+                             ui.label(
+-                                egui::RichText::new(format!("{}{}", *v, suffix))
+-                                    .size(9.0)
+-                                    .color(theme().text_bright)
+-                                    .monospace(),
++                                egui::RichText::new(&reading)
++                                    .size(10.0)
++                                    .color(theme().text_secondary),
+                             );
+-                        });
+-                        changed
+-                    }
+-                    if gm_knob(ui, "SWING", &mut p.swing, "%") {
+-                        shared.groove.set_swing(p.swing);
+-                    }
+-                    if gm_knob(ui, "ACCENT", &mut p.accent, "%") {
+-                        shared.groove.set_accent(p.accent);
+-                    }
+-                    if gm_knob(ui, "HUMAN", &mut p.human, "%") {
+-                        shared.groove.set_human(p.human);
+-                    }
+-                    if gm_knob(ui, "DENSITY", &mut p.density, "%") {
+-                        shared.groove.set_density(p.density);
+-                    }
+ 
+-                    ui.separator();
+-                    ui.vertical(|ui| {
+-                        ui.label(egui::RichText::new("BARS").size(9.0).color(theme().text_dim));
+-                        const GM_BARS_LOCAL: [&str; 4] = ["1", "2", "4", "8"];
+-                        let bars_idx = p.bars_idx.min(3) as usize;
+-                        egui::ComboBox::from_id_source("gm_bars_main")
+-                            .selected_text(GM_BARS_LOCAL[bars_idx])
+-                            .width(48.0)
+-                            .show_ui(ui, |ui| {
+-                                for (i, lbl) in GM_BARS_LOCAL.iter().enumerate() {
+-                                    if ui.selectable_label(bars_idx == i, *lbl).clicked() {
+-                                        shared.groove.set_bars_idx(i as i32);
+-                                    }
++                            ui.add_space(4.0);
++                            ui.horizontal_wrapped(|ui| {
++                                fn gm_knob(ui: &mut egui::Ui, label: &str, v: &mut i32, suffix: &str) -> (bool, bool) {
++                                    let mut changed = false;
++                                    let mut hovered = false;
++                                    let resp = ui.vertical(|ui| {
++                                        ui.set_width(56.0);
++                                        let mut f = *v as f32 / 100.0;
++                                        let kr = widgets::knob_compact(ui, &mut f, 0.0, 1.0, 0.0, label);
++                                        if kr { *v = (f * 100.0).round().clamp(0.0, 100.0) as i32; changed = true; }
++                                        ui.label(
++                                            egui::RichText::new(format!("{}{}", *v, suffix))
++                                                .size(9.0)
++                                                .color(theme().text_bright)
++                                                .monospace(),
++                                        );
++                                    });
++                                    hovered = resp.response.hovered() || ui.rect_contains_pointer(resp.response.rect);
++                                    (changed, hovered)
+                                 }
++                                let (ch, hov) = gm_knob(ui, "SWING", &mut p.swing, "%");
++                                if hov { hovered_help = Some("SWING: desplaza los contratiempos para dar groove humano/relajado."); }
++                                if ch { shared.groove.set_swing(p.swing); }
++                                let (ch, hov) = gm_knob(ui, "ACCENT", &mut p.accent, "%");
++                                if hov { hovered_help = Some("ACCENT: intensifica golpes fuertes vs. débiles (dinámica)."); }
++                                if ch { shared.groove.set_accent(p.accent); }
++                                let (ch, hov) = gm_knob(ui, "HUMAN", &mut p.human, "%");
++                                if hov { hovered_help = Some("HUMAN: añade pequeñas variaciones de tiempo/velocidad (menos robótico)."); }
++                                if ch { shared.groove.set_human(p.human); }
++                                let (ch, hov) = gm_knob(ui, "DENSITY", &mut p.density, "%");
++                                if hov { hovered_help = Some("DENSITY: cantidad de golpes/notas en el patrón (más o menos lleno)."); }
++                                if ch { shared.groove.set_density(p.density); }
++
++                                ui.separator();
++                                ui.vertical(|ui| {
++                                    ui.label(egui::RichText::new("BARS").size(9.0).color(theme().text_dim));
++                                    const GM_BARS_LOCAL: [&str; 4] = ["1", "2", "4", "8"];
++                                    let bars_idx = p.bars_idx.min(3) as usize;
++                                    let br = egui::ComboBox::from_id_source("gm_bars_main")
++                                        .selected_text(GM_BARS_LOCAL[bars_idx])
++                                        .width(48.0)
++                                        .show_ui(ui, |ui| {
++                                            for (i, lbl) in GM_BARS_LOCAL.iter().enumerate() {
++                                                if ui.selectable_label(bars_idx == i, *lbl).clicked() {
++                                                    shared.groove.set_bars_idx(i as i32);
++                                                }
++                                            }
++                                        });
++                                    if br.response.hovered() { hovered_help = Some("BARS: longitud del patrón en compases (1/2/4/8)."); }
++                                });
++                                ui.vertical(|ui| {
++                                    ui.label(egui::RichText::new("SEED").size(9.0).color(theme().text_dim));
++                                    ui.horizontal(|ui| {
++                                        let mut seed = p.seed as i32;
++                                        let dr = ui.add(egui::DragValue::new(&mut seed).range(0..=9999));
++                                        if dr.hovered() { hovered_help = Some("SEED: número base de la variación. El mismo seed reproduce el mismo patrón."); }
++                                        if dr.changed() { shared.groove.set_seed(seed.clamp(0, 9999)); }
++                                        let rr = ui.small_button("🎲");
++                                        if rr.hovered() { hovered_help = Some("SEED aleatorio: genera una nueva variación del patrón."); }
++                                        if rr.clicked() { shared.groove.randomize_seed(); }
++                                    });
++                                });
+                             });
+-                    });
+-                    ui.vertical(|ui| {
+-                        ui.label(egui::RichText::new("SEED").size(9.0).color(theme().text_dim));
+-                        ui.horizontal(|ui| {
+-                            let mut seed = p.seed as i32;
+-                            if ui
+-                                .add(egui::DragValue::new(&mut seed).range(0..=9999))
+-                                .changed()
+-                            {
+-                                shared.groove.set_seed(seed.clamp(0, 9999));
+-                            }
+-                            if ui.small_button("🎲").clicked() {
+-                                shared.groove.randomize_seed();
+-                            }
+-                        });
+-                    });
+-                });
+ 
+-                ui.add_space(4.0);
+-                ui.horizontal_wrapped(|ui| {
+-                    ui.label(
+-                        egui::RichText::new("CAMBIO MUESTRA")
+-                            .size(9.0)
+-                            .color(theme().accent_gold)
+-                            .strong(),
+-                    );
+-                    for (bars, lbl) in [
+-                        (0u8, "Al toque"),
+-                        (1, "1c"),
+-                        (2, "2c"),
+-                        (3, "3c"),
+-                        (4, "4c"),
+-                    ] {
+-                        let on = cur_rate == bars;
+-                        if ui
+-                            .add(egui::Button::new(egui::RichText::new(lbl).size(10.0)).fill(
+-                                if on {
+-                                    theme().accent_gold.gamma_multiply(0.85)
+-                                } else {
+-                                    theme().surface_2
+-                                },
+-                            ))
+-                            .clicked()
+-                        {
+-                            kit.set_rate(sel_pad, bars);
+-                        }
+-                    }
+-                    ui.separator();
+-                    ui.label(
+-                        egui::RichText::new("FX GLOBAL")
+-                            .size(9.0)
+-                            .color(theme().text_dim)
+-                            .strong(),
++                            ui.add_space(4.0);
++                            ui.horizontal_wrapped(|ui| {
++                                ui.label(
++                                    egui::RichText::new("CAMBIO MUESTRA")
++                                        .size(9.0)
++                                        .color(theme().accent_gold)
++                                        .strong(),
++                                );
++                                for (bars, lbl) in [
++                                    (0u8, "Al toque"),
++                                    (1, "1c"),
++                                    (2, "2c"),
++                                    (3, "3c"),
++                                    (4, "4c"),
++                                ] {
++                                    let on = cur_rate == bars;
++                                    let r = ui.add(egui::Button::new(egui::RichText::new(lbl).size(10.0)).fill(
++                                        if on { theme().accent_gold.gamma_multiply(0.85) } else { theme().surface_2 },
++                                    ));
++                                    if r.hovered() { hovered_help = Some("CAMBIO MUESTRA: cada cuántos compases el pad rota a la siguiente muestra del rack."); }
++                                    if r.clicked() { kit.set_rate(sel_pad, bars); }
++                                }
++                                ui.separator();
++                                ui.label(
++                                    egui::RichText::new("FX GLOBAL")
++                                        .size(9.0)
++                                        .color(theme().text_dim)
++                                        .strong(),
++                                );
++                                let (mut fx_pitch, mut fx_filter, mut fx_perform) = {
++                                    let st = shared.state.lock().unwrap();
++                                    (st.groove_fx_pitch, st.groove_fx_filter, st.groove_fx_perform)
++                                };
++                                let mut cmds: Vec<ControlCmd> = Vec::new();
++                                let pitch_r = ui.vertical(|ui| {
++                                    ui.set_width(56.0);
++                                    let changed = widgets::knob_compact(ui, &mut fx_pitch, 0.0, 1.0, 0.5, "PITCH");
++                                    if changed { cmds.push(ControlCmd::SetGrooveFxPitch { value: fx_pitch }); }
++                                });
++                                if pitch_r.response.hovered() || ui.rect_contains_pointer(pitch_r.response.rect) {
++                                    hovered_help = Some("PITCH (FX global): ajuste global de tono para la Groove Machine.");
++                                }
++                                let mod_r = ui.vertical(|ui| {
++                                    ui.set_width(56.0);
++                                    let changed = widgets::knob_compact(ui, &mut fx_filter, 0.0, 1.0, 0.5, "MOD");
++                                    if changed { cmds.push(ControlCmd::SetGrooveFxFilter { value: fx_filter }); }
++                                });
++                                if mod_r.response.hovered() || ui.rect_contains_pointer(mod_r.response.rect) {
++                                    hovered_help = Some("MOD (FX global): modulación/filtro global aplicado al groove.");
++                                }
++                                let perf_r = ui.vertical(|ui| {
++                                    ui.set_width(56.0);
++                                    let changed = widgets::knob_compact(ui, &mut fx_perform, 0.0, 1.0, 0.0, "PERFORM");
++                                    if changed { cmds.push(ControlCmd::SetGrooveFxPerform { value: fx_perform }); }
++                                });
++                                if perf_r.response.hovered() || ui.rect_contains_pointer(perf_r.response.rect) {
++                                    hovered_help = Some("PERFORM (FX global): control de performance para variación en vivo.");
++                                }
++                                for c in cmds { shared.apply_control(c); }
++                            });
++
++                            if let Some(h) = hovered_help {
++                                self.groove_help_text = h.to_string();
++                            }
++                        },
+                     );
+-                    let (mut fx_pitch, mut fx_filter, mut fx_perform) = {
+-                        let st = shared.state.lock().unwrap();
+-                        (
+-                            st.groove_fx_pitch,
+-                            st.groove_fx_filter,
+-                            st.groove_fx_perform,
+-                        )
++
++                    ui.add_space(6.0);
++                    // Pantalla informativa
++                    let help = if self.groove_help_text.is_empty() {
++                        "Flujo Groove Machine:\n1) Elige GÉNERO y pulsa Generar.\n2) Ajusta SWING/ACCENT/HUMAN/DENSITY.\n3) Toca pads y edita el patrón en RACK/Step.\n4) Usa CAMBIO MUESTRA para rotar samples por compás.\nPasa el mouse por un control para ver su ayuda aquí.".to_string()
++                    } else {
++                        self.groove_help_text.clone()
+                     };
+-                    let mut cmds: Vec<ControlCmd> = Vec::new();
+-                    if widgets::knob(ui, &mut fx_pitch, 0.0, 1.0, 0.5, "PITCH") {
+-                        cmds.push(ControlCmd::SetGrooveFxPitch { value: fx_pitch });
+-                    }
+-                    if widgets::knob(ui, &mut fx_filter, 0.0, 1.0, 0.5, "MOD") {
+-                        cmds.push(ControlCmd::SetGrooveFxFilter { value: fx_filter });
+-                    }
+-                    if widgets::knob(ui, &mut fx_perform, 0.0, 1.0, 0.0, "PERFORM") {
+-                        cmds.push(ControlCmd::SetGrooveFxPerform { value: fx_perform });
+-                    }
+-                    for c in cmds {
+-                        shared.apply_control(c);
+-                    }
++                    egui::Frame::none()
++                        .fill(theme().surface_2)
++                        .stroke(Stroke::new(1.0, theme().border))
++                        .rounding(Rounding::same(6.0))
++                        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
++                        .show(ui, |ui| {
++                            ui.set_min_height(96.0);
++                            ui.set_max_width(info_w - 6.0);
++                            ui.label(egui::RichText::new("INFO / FLUJO").size(9.0).color(theme().accent_gold).strong());
++                            ui.add_space(4.0);
++                            ui.label(egui::RichText::new(help).size(10.0).color(theme().text_secondary));
++                        });
+                 });
+             });
+     }
+@@ -669,6 +656,7 @@ impl SessionView {
+         &mut self,
+         ui: &mut egui::Ui,
+         shared: &Arc<SessionShared>,
++        pad_h_max: f32,
+     ) {
+         use caja_core::pieces::{PAD_ORDER, PIECES};
+         let (active, filled, names) = match &self.groove_snap {
+@@ -690,9 +678,9 @@ impl SessionView {
+             .fill(theme().surface_1)
+             .stroke(Stroke::new(1.0, theme().border))
+             .rounding(Rounding::same(6.0))
+-            .inner_margin(egui::Margin::symmetric(10.0, 8.0))
++            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+             .show(ui, |ui| {
+-                ui.horizontal(|ui| {
++                ui.horizontal_wrapped(|ui| {
+                     ui.label(
+                         egui::RichText::new("PADS")
+                             .size(11.0)
+@@ -709,35 +697,33 @@ impl SessionView {
+                         .size(9.0)
+                         .color(theme().text_dim),
+                     );
+-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+-                        if ui
+-                            .selectable_label(
+-                                pattern_mode,
+-                                egui::RichText::new("PATTERN").size(9.0),
+-                            )
+-                            .clicked()
+-                        {
+-                            shared
+-                                .mk3_pattern_mode
+-                                .store(!pattern_mode, std::sync::atomic::Ordering::Relaxed);
+-                        }
+-                        ui.label(egui::RichText::new("RACK").size(9.0).color(theme().text_dim));
+-                        if ui.selectable_label(self.groove_bank == 1, "B").clicked() {
+-                            self.groove_bank = 1;
+-                        }
+-                        if ui.selectable_label(self.groove_bank == 0, "A").clicked() {
+-                            self.groove_bank = 0;
+-                        }
+-                    });
++                    ui.separator();
++                    if ui.selectable_label(self.groove_bank == 0, "A").clicked() {
++                        self.groove_bank = 0;
++                    }
++                    if ui.selectable_label(self.groove_bank == 1, "B").clicked() {
++                        self.groove_bank = 1;
++                    }
++                    ui.label(egui::RichText::new("RACK").size(9.0).color(theme().text_dim));
++                    if ui
++                        .selectable_label(pattern_mode, egui::RichText::new("PATRÓN").size(9.0))
++                        .clicked()
++                    {
++                        shared
++                            .mk3_pattern_mode
++                            .store(!pattern_mode, std::sync::atomic::Ordering::Relaxed);
++                    }
+                 });
+-                ui.add_space(6.0);
++                ui.add_space(4.0);
+ 
+                 let grid_w = ui.available_width().max(240.0);
+-                let pad_w = ((grid_w - 24.0) / 4.0).clamp(58.0, 138.0);
+-                let pad_h = 72.0;
++                let max_by_w = ((grid_w - 24.0) / 4.0).floor();
++                let pad_side = max_by_w.min(pad_h_max).floor().clamp(48.0, 64.0);
++                let pad_w = pad_side;
++                let pad_h = pad_side; // cuadrados, estilo MPC/maschine
+                 egui::Grid::new("gm_pads_unified")
+                     .num_columns(4)
+-                    .spacing(vec2(8.0, 8.0))
++                    .spacing(vec2(6.0, 4.0))
+                     .show(ui, |ui| {
+                         for i in 0..16 {
+                             let slot = self.groove_bank * 16 + i;
+@@ -769,6 +755,9 @@ impl SessionView {
+ 
+                             let (rect, resp) =
+                                 ui.allocate_exact_size(vec2(pad_w, pad_h), Sense::click());
++                            if resp.hovered() {
++                                self.groove_help_text = "PAD: selecciona el sonido/pieza. Clic = seleccionar, doble clic = disparar. Arrastra una muestra desde el Browser para cargarla en el pad.".into();
++                            }
+ 
+                             // Drop de muestra desde Browser -> pad (B)
+                             if !pattern_mode {
+@@ -830,8 +819,11 @@ impl SessionView {
+                             );
+ 
+                             let wf_rect = Rect::from_min_max(
+-                                pos2(rect.min.x + 10.0, rect.min.y + 20.0),
+-                                pos2(rect.max.x - 8.0, rect.max.y - 16.0),
++                                pos2(rect.min.x + 10.0, rect.min.y + 16.0),
++                                pos2(
++                                    rect.max.x - 8.0,
++                                    (rect.max.y - 14.0).max(rect.min.y + 20.0),
++                                ),
+                             );
+                             if !pattern_mode {
+                                 let peaks = self.groove_pad_wave_peaks(shared, i);
+@@ -1120,9 +1112,9 @@ impl SessionView {
+         self.groove_sample_scroll = self.groove_sample_scroll.clamp(0.0, (1.0 - span).max(0.0));
+         let a = self.groove_sample_scroll;
+         let b = (a + span).min(1.0);
+-        // Más compacto/casi cuadrado: que el panel derecho tenga más protagonismo.
++        // Compacto para caber junto a los pads.
+         let w = ui.available_width().max(80.0);
+-        let h = w.clamp(120.0, 220.0);
++        let h = (w * 0.45).clamp(90.0, 180.0);
+         let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click_and_drag());
+         if resp.hovered() {
+             let dy = ui.input(|i| i.raw_scroll_delta.y);
+@@ -1353,13 +1345,14 @@ impl SessionView {
+ 
+         let sel_pad = self.groove_sel_pad.min(PAD_ORDER.len() - 1);
+         let row_h = 34.0f32;
+-        let name_w = 86.0;
+-        let avail_w = (ui.available_width() - name_w - 12.0).max(80.0);
+-        let cw = (avail_w / cols.max(1) as f32).floor().max(14.0);
+-        let (outer, _) = ui.allocate_exact_size(
+-            vec2(name_w + cw * cols as f32 + 4.0, row_h + 4.0),
+-            Sense::hover(),
+-        );
++        let name_w = 64.0;
++        let avail_w = (ui.available_width() - name_w - 10.0).max(80.0);
++        let cw = ((avail_w / cols.max(1) as f32).floor()).clamp(12.0, 58.0);
++        let row_w = (name_w + cw * cols as f32 + 2.0).min(ui.available_width());
++        let (outer, resp) = ui.allocate_exact_size(vec2(row_w, row_h + 4.0), Sense::hover());
++        if resp.hovered() {
++            self.groove_help_text = "RACK / PATRÓN: muestra los 16 pasos del compás del pad seleccionado. Úsalo para ver el ritmo; edita detalle en la pestaña Step.".into();
++        }
+         let paint = ui.painter_at(outer);
+         let x0 = outer.min.x + name_w;
+         let y0 = outer.min.y;
+@@ -1368,12 +1361,12 @@ impl SessionView {
+         paint.text(
+             pos2(outer.min.x + 4.0, y0 + row_h * 0.5),
+             Align2::LEFT_CENTER,
+-            trunc(groove_pad_name(sel_pad), 12),
++            trunc(groove_pad_name(sel_pad), 7),
+             FontId::proportional(10.0),
+             hue,
+         );
+         paint.text(
+-            pos2(outer.min.x + name_w - 6.0, y0 + row_h * 0.5),
++            pos2(outer.min.x + name_w - 4.0, y0 + row_h * 0.5),
+             Align2::RIGHT_CENTER,
+             format!("{}", notes[pc]),
+             FontId::proportional(9.0),
+diff --git a/ui/src/view/groove/window.rs b/ui/src/view/groove/window.rs
+index 039c2b0..12be48d 100644
+--- a/ui/src/view/groove/window.rs
++++ b/ui/src/view/groove/window.rs
+@@ -6,7 +6,8 @@ impl SessionView {
+         ctx: &egui::Context,
+         shared: &Arc<SessionShared>,
+     ) {
+-        let mut open = self.windows.groove_machine_visible;
++        let was_open = self.windows.groove_machine_visible;
++        let mut open = was_open;
+         let apply_layout = self.window_layout_apply_frames > 0;
+ 
+         let area = Self::floating_area(ctx);
+@@ -569,8 +570,12 @@ impl SessionView {
+             self.groove_window_hovered = false;
+             self.groove_window_rect = egui::Rect::NOTHING;
+         }
+-        // Window visibility is independent of `CajaSchedulerShared::enabled`, `view_mode`, and `app_mode`.
+-        self.windows.groove_machine_visible = open;
++        // Al cerrar desde la «✕» de la ventana se restauran Clip Launch y Mixer.
++        if open != was_open {
++            self.set_groove_machine_visible(open, shared);
++        } else {
++            self.windows.groove_machine_visible = open;
++        }
+     }
+ 
+     /// Clona los patrones usados por el clip Groove para que su edición no afecte a otros.
+diff --git a/ui/src/view/project.rs b/ui/src/view/project.rs
+index d942afc..ec1b459 100644
+--- a/ui/src/view/project.rs
++++ b/ui/src/view/project.rs
+@@ -240,6 +240,8 @@ impl SessionView {
+                 self.browser_path = pb;
+             }
+         }
++        // El layout cargado manda: no restaurar vistas de una apertura anterior de GM.
++        self.groove_restored_views = None;
+         self.window_layout_apply_frames = 3;
+     }
+ 
+diff --git a/ui/src/view/top_bar.rs b/ui/src/view/top_bar.rs
+index d2ff243..56c095d 100644
+--- a/ui/src/view/top_bar.rs
++++ b/ui/src/view/top_bar.rs
+@@ -958,16 +958,13 @@ impl SessionView {
+             &mut self.hover_hint,
+         ) {
+             let v = !self.windows.groove_machine_visible;
+-            self.windows.groove_machine_visible = v;
++            self.set_groove_machine_visible(v, shared);
+             if v {
+                 shared
+                     .caja_sched
+                     .enabled
+                     .store(true, std::sync::atomic::Ordering::Relaxed);
+             }
+-            shared
+-                .groove_machine_visible
+-                .store(v, std::sync::atomic::Ordering::Relaxed);
+         }
+         if window_toggle(
+             ui,
+diff --git a/ui/src/view/windows.rs b/ui/src/view/windows.rs
+index f0ad172..22f33dc 100644
+--- a/ui/src/view/windows.rs
++++ b/ui/src/view/windows.rs
+@@ -1,6 +1,39 @@
+ use super::*;
+ 
+ impl SessionView {
++    /// Abre o cierra Groove Machine coordinando el resto de paneles:
++    /// al abrir, oculta Clip Launch y Mixer (recordando cuáles estaban visibles)
++    /// y deja el Browser lateral expuesto en la pestaña Groove, para que
++    /// Inspector + Groove Machine + Browser ocupen todo el espacio.
++    /// Al cerrar, restaura Clip Launch y Mixer a su visibilidad previa.
++    pub(super) fn set_groove_machine_visible(
++        &mut self,
++        visible: bool,
++        shared: &SessionShared,
++    ) {
++        if visible {
++            if !self.windows.groove_machine_visible {
++                self.groove_restored_views = Some((
++                    self.windows.clip_launch_visible,
++                    self.windows.mixer_visible,
++                ));
++                self.windows.clip_launch_visible = false;
++                self.windows.mixer_visible = false;
++            }
++            self.windows.browser_visible = true;
++            self.browser_tab = BrowserTab::Groove;
++        } else if self.windows.groove_machine_visible {
++            if let Some((clip_launch, mixer)) = self.groove_restored_views.take() {
++                self.windows.clip_launch_visible = clip_launch;
++                self.windows.mixer_visible = mixer;
++            }
++        }
++        self.windows.groove_machine_visible = visible;
++        shared
++            .groove_machine_visible
++            .store(visible, std::sync::atomic::Ordering::Relaxed);
++    }
++
+     pub(super) fn window_frame() -> egui::Frame {
+         egui::Frame::none()
+             .fill(theme().surface_0)

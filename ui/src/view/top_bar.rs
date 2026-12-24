@@ -958,16 +958,13 @@ impl SessionView {
             &mut self.hover_hint,
         ) {
             let v = !self.windows.groove_machine_visible;
-            self.windows.groove_machine_visible = v;
+            self.set_groove_machine_visible(v, shared);
             if v {
                 shared
                     .caja_sched
                     .enabled
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            shared
-                .groove_machine_visible
-                .store(v, std::sync::atomic::Ordering::Relaxed);
         }
         if window_toggle(
             ui,

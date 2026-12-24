@@ -1,6 +1,39 @@
 use super::*;
 
 impl SessionView {
+    /// Abre o cierra Groove Machine coordinando el resto de paneles:
+    /// al abrir, oculta Clip Launch y Mixer (recordando cuáles estaban visibles)
+    /// y deja el Browser lateral expuesto en la pestaña Groove, para que
+    /// Inspector + Groove Machine + Browser ocupen todo el espacio.
+    /// Al cerrar, restaura Clip Launch y Mixer a su visibilidad previa.
+    pub(super) fn set_groove_machine_visible(
+        &mut self,
+        visible: bool,
+        shared: &SessionShared,
+    ) {
+        if visible {
+            if !self.windows.groove_machine_visible {
+                self.groove_restored_views = Some((
+                    self.windows.clip_launch_visible,
+                    self.windows.mixer_visible,
+                ));
+                self.windows.clip_launch_visible = false;
+                self.windows.mixer_visible = false;
+            }
+            self.windows.browser_visible = true;
+            self.browser_tab = BrowserTab::Groove;
+        } else if self.windows.groove_machine_visible {
+            if let Some((clip_launch, mixer)) = self.groove_restored_views.take() {
+                self.windows.clip_launch_visible = clip_launch;
+                self.windows.mixer_visible = mixer;
+            }
+        }
+        self.windows.groove_machine_visible = visible;
+        shared
+            .groove_machine_visible
+            .store(visible, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(super) fn window_frame() -> egui::Frame {
         egui::Frame::none()
             .fill(theme().surface_0)
