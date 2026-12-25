@@ -55,6 +55,13 @@ impl SessionView {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.groove_tab, GrooveScreenTab::Main, "Groove");
                     ui.selectable_value(&mut self.groove_tab, GrooveScreenTab::Step, "Step");
+                    if ui
+                        .button("❓ Ayuda")
+                        .on_hover_text("Guía: flujo de trabajo, controles, mouse y atajos")
+                        .clicked()
+                    {
+                        self.open_groove_help();
+                    }
 
                     ui.separator();
 
@@ -455,7 +462,11 @@ impl SessionView {
                             Some(name) => format!("{} · {}", slot + 1, name),
                             None => format!("{} · vacío", slot + 1),
                         };
-                        if ui.selectable_label(selected_slot == slot, label).clicked() {
+                        if ui
+                            .selectable_label(selected_slot == slot, label)
+                            .on_hover_text("Clic: solo selecciona. Usa «Guardar en slot» o «Cargar slot».")
+                            .clicked()
+                        {
                             selected_slot = slot;
                         }
                     }
@@ -570,6 +581,7 @@ impl SessionView {
             self.groove_window_hovered = false;
             self.groove_window_rect = egui::Rect::NOTHING;
         }
+        self.groove_help_window(ctx);
         // Al cerrar desde la «✕» de la ventana se restauran Clip Launch y Mixer.
         if open != was_open {
             self.set_groove_machine_visible(open, shared);

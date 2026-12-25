@@ -28,6 +28,10 @@ use lanzadera_core::{control::ControlCmd, MidiNote, TICKS_PER_BAR};
 use crate::roll_ui::{self, Scale};
 use lanzadera_engine::shared::SessionShared;
 
+/// Zona de agarre de la bandera de fin del loop en la regla (px a cada lado, toda la altura).
+const LOOP_HIT: f32 = 12.0;
+/// Compases extra que se muestran más allá del final del loop para poder estirarlo arrastrando.
+const LOOP_EXTRA_BARS: u32 = 2;
 const QUANTS: [(u32, &str); 8] = [
     (30, "1/64"),
     (60, "1/32"),
@@ -180,6 +184,12 @@ pub struct PianoRoll {
     pub quick_occurrence: u8,
     pub quick_channel: u8,
     pending_loop_bars: Option<u8>,
+    /// Arrastre de la bandera de fin del loop: (x donde se pulsó, compases al pulsar).
+    loop_drag: Option<(f32, u32)>,
+    /// El puntero está sobre la bandera de fin del loop (o se está arrastrando).
+    loop_hover: bool,
+    /// Botón de longitud rápida bajo el puntero (índice).
+    loop_hover_preset: Option<usize>,
     audition_note: Option<(usize, u8)>, // (track, note)
     time_drag: Option<(f32, f32)>,
     time_selection: Option<(u32, u32)>,
@@ -236,6 +246,9 @@ impl Default for PianoRoll {
             quick_occurrence: 0,
             quick_channel: 0,
             pending_loop_bars: None,
+            loop_drag: None,
+            loop_hover: false,
+            loop_hover_preset: None,
             audition_note: None,
             time_drag: None,
             time_selection: None,
@@ -1308,7 +1321,9 @@ impl PianoRoll {
             self.h_scroll_offset = (head_px - 120.0).max(0.0);
         }
 
-        let w_notes = (loop_ticks as f32 * self.px_per_tick).max(300.0);
+        let w_notes = ((loop_ticks + LOOP_EXTRA_BARS * TICKS_PER_BAR as u32) as f32
+            * self.px_per_tick)
+            .max(300.0);
         let h_keys = self.n_rows as f32 * self.row_h;
         let h_vel = 56.0;
         let ruler_h = 18.0;
@@ -1346,7 +1361,7 @@ impl PianoRoll {
                         let (rrect, rresp) =
                             ui.allocate_exact_size(vec2(w_notes, ruler_h), Sense::click_and_drag());
                         self.paint_ruler(ui, rrect, loop_ticks);
-                        self.interact_ruler(&rresp, rrect, notes, loop_ticks);
+                        *changed |= self.interact_ruler(ui, &rresp, rrect, notes, loop_ticks);
 
                         // Sin ScrollArea vertical propio: el desplazamiento lo manda `scroll_key`
                         // (teclado y rejilla comparten el mismo mapeo). Antes la rueda movía las
@@ -1358,6 +1373,28 @@ impl PianoRoll {
                                     Sense::click_and_drag(),
                                 );
                                 self.paint_notes(ui, rect, notes, loop_ticks, t, s, shared);
+                                {
+                                    // Fuera del loop: velo. Y una guía en el final mientras se
+                                    // agarra la bandera de la regla.
+                                    let lp = ui.painter_at(rect);
+                                    let lx = rect.left() + loop_ticks as f32 * self.px_per_tick;
+                                    if lx < rect.right() {
+                                        lp.rect_filled(
+                                            Rect::from_min_max(
+                                                pos2(lx, rect.top()),
+                                                rect.right_bottom(),
+                                            ),
+                                            Rounding::ZERO,
+                                            Color32::from_black_alpha(80),
+                                        );
+                                    }
+                                    if self.loop_hover || self.loop_drag.is_some() {
+                                        lp.line_segment(
+                                            [pos2(lx, rect.top()), pos2(lx, rect.bottom())],
+                                            Stroke::new(1.0, Color32::from_white_alpha(150)),
+                                        );
+                                    }
+                                }
                                 *changed |=
                                     self.interact_notes(&resp, rect, notes, loop_ticks, shared);
                                 self.paint_band_rect(ui, rect);
@@ -2174,15 +2211,22 @@ impl PianoRoll {
             );
         }
         let mut t = 0u32;
-        while t <= loop_ticks {
+        let ext_end = loop_ticks + LOOP_EXTRA_BARS * bar_ticks;
+        while t <= ext_end {
             let x = rect.left() + t as f32 * px;
             let strong = t % bar_ticks == 0;
+            let beyond = t > loop_ticks;
+            let dim = if beyond { 0.45 } else { 1.0 };
             p.line_segment(
                 [
                     pos2(x, rect.bottom() - if strong { 10.0 } else { 6.0 }),
                     pos2(x, rect.bottom()),
                 ],
-                Stroke::new(1.0, if strong { theme().text_dim } else { theme().border_strong }),
+                Stroke::new(
+                    1.0,
+                    if strong { theme().text_dim } else { theme().border_strong }
+                        .gamma_multiply(dim),
+                ),
             );
             if strong {
                 let bar = t / bar_ticks + 1;
@@ -2191,11 +2235,12 @@ impl PianoRoll {
                     Align2::LEFT_TOP,
                     format!("{}", bar),
                     FontId::proportional(9.0),
-                    theme().text_dim,
+                    theme().text_dim.gamma_multiply(dim),
                 );
             }
             t += self.quant.max(1);
         }
+        self.paint_loop_bar(ui, &p, rect, loop_ticks);
         p.line_segment(
             [
                 pos2(rect.left(), rect.bottom() - 1.0),
@@ -2205,24 +2250,219 @@ impl PianoRoll {
         );
     }
 
+    /// Rectángulos de los botones de longitud rápida (1 · 2 · 4 · 8 · 16 · ÷2 · ×2), pegados al
+    /// borde derecho de la parte VISIBLE de la regla.
+    fn loop_preset_rects(vis: Rect) -> [Rect; 7] {
+        let (w, gap) = (24.0_f32, 2.0_f32);
+        let total = 7.0 * w + 6.0 * gap;
+        let x0 = vis.right() - total - 6.0;
+        std::array::from_fn(|i| {
+            Rect::from_min_size(
+                pos2(x0 + i as f32 * (w + gap), vis.top() + 1.0),
+                vec2(w, 12.0),
+            )
+        })
+    }
+
+    /// Barra de loop de la regla (como el piano roll de Hikaru): barra inferior de color, bandera
+    /// de inicio ▶ (fija en 0) y de fin ◀ (arrastrable), insignia con los compases y botones de
+    /// longitud rápida.
+    fn paint_loop_bar(&self, ui: &egui::Ui, p: &egui::Painter, rect: Rect, loop_ticks: u32) {
+        let px = self.px_per_tick;
+        let end_x = rect.left() + loop_ticks as f32 * px;
+        let gold = theme().accent_gold;
+        let hot = self.loop_hover || self.loop_drag.is_some();
+        // Fuera del loop: velo.
+        if end_x < rect.right() {
+            p.rect_filled(
+                Rect::from_min_max(pos2(end_x, rect.top()), rect.right_bottom()),
+                Rounding::ZERO,
+                Color32::from_black_alpha(90),
+            );
+        }
+        p.rect_filled(
+            Rect::from_min_max(
+                pos2(rect.left(), rect.bottom() - 5.0),
+                pos2(end_x.min(rect.right()), rect.bottom()),
+            ),
+            Rounding::ZERO,
+            if hot { Color32::WHITE } else { gold },
+        );
+        let flag = |x: f32, dir: f32, col: Color32| {
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(x, rect.bottom() - 14.0),
+                    pos2(x + dir * 10.0, rect.bottom() - 7.0),
+                    pos2(x, rect.bottom()),
+                ],
+                col,
+                Stroke::NONE,
+            ));
+        };
+        flag(rect.left(), 1.0, gold.gamma_multiply(0.55));
+        flag(end_x, -1.0, if hot { Color32::WHITE } else { gold });
+        p.line_segment(
+            [pos2(end_x, rect.top() + 2.0), pos2(end_x, rect.bottom())],
+            Stroke::new(if hot { 2.0 } else { 1.5 }, if hot { Color32::WHITE } else { gold }),
+        );
+        if hot {
+            let bars = loop_ticks / TICKS_PER_BAR as u32;
+            let pill = Rect::from_center_size(
+                pos2(end_x.clamp(rect.left() + 34.0, rect.right() - 34.0), rect.top() + 7.0),
+                vec2(58.0, 12.0),
+            );
+            p.rect_filled(pill, Rounding::same(3.0), Color32::from_rgb(16, 17, 20));
+            p.text(
+                pill.center(),
+                Align2::CENTER_CENTER,
+                format!("{} COMP", bars),
+                FontId::proportional(8.5),
+                gold,
+            );
+        }
+        // Botones de longitud rápida (solo si la regla visible es lo bastante ancha).
+        let vis = rect.intersect(ui.clip_rect());
+        if vis.width() > 420.0 {
+            let cur = loop_ticks / TICKS_PER_BAR as u32;
+            for (i, (rc, label)) in Self::loop_preset_rects(vis)
+                .iter()
+                .zip(["1", "2", "4", "8", "16", "÷2", "×2"])
+                .enumerate()
+            {
+                let active = i < 5 && cur == [1u32, 2, 4, 8, 16][i];
+                let hov = self.loop_hover_preset == Some(i);
+                p.rect_filled(
+                    *rc,
+                    Rounding::same(3.0),
+                    if active {
+                        gold
+                    } else if hov {
+                        theme().surface_3
+                    } else {
+                        theme().surface_2
+                    },
+                );
+                p.text(
+                    rc.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::proportional(9.0),
+                    if active {
+                        Color32::BLACK
+                    } else if hov {
+                        Color32::WHITE
+                    } else {
+                        theme().text_secondary
+                    },
+                );
+            }
+        }
+    }
+
+    /// Interacción de la regla: bandera de fin del loop (arrastre por compases desde donde se
+    /// pulsó), botones de longitud rápida y, en el resto, selección de tiempo. Devuelve true si
+    /// cambió la longitud del loop (`pending_loop_bars`).
     fn interact_ruler(
         &mut self,
+        ui: &egui::Ui,
         resp: &egui::Response,
         rect: Rect,
         notes: &mut [MidiNote],
         loop_ticks: u32,
-    ) {
+    ) -> bool {
+        let px = self.px_per_tick.max(0.0001);
+        let bar_ticks = TICKS_PER_BAR as u32;
+        let bar_px = bar_ticks as f32 * px;
+        let end_x = rect.left() + loop_ticks as f32 * px;
+        let cur_bars = (loop_ticks / bar_ticks).max(1);
+        let vis = rect.intersect(ui.clip_rect());
+        let show_presets = vis.width() > 420.0;
+        let presets = Self::loop_preset_rects(vis);
+        let preset_at = |p: egui::Pos2| -> Option<usize> {
+            if !show_presets {
+                return None;
+            }
+            presets.iter().position(|r| r.expand(1.0).contains(p))
+        };
+        let end_zone = |p: egui::Pos2| -> bool {
+            (p.x - end_x).abs() <= LOOP_HIT && p.y >= rect.top() && p.y <= rect.bottom() + 2.0
+        };
+        let mut changed = false;
+
+        // Estado de hover y cursor.
+        self.loop_hover = self.loop_drag.is_some();
+        self.loop_hover_preset = None;
+        if let Some(h) = resp.hover_pos() {
+            if let Some(i) = preset_at(h) {
+                self.loop_hover_preset = Some(i);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            } else if end_zone(h) {
+                self.loop_hover = true;
+            }
+        }
+        if self.loop_hover {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+
+        // Arrastre de la bandera de fin: se decide con donde se PULSÓ (no donde se detecta el
+        // arrastre) y se mueve por delta, así no «salta» al agarrarla.
+        if resp.drag_started() {
+            if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
+                if preset_at(o).is_none() && end_zone(o) {
+                    self.loop_drag = Some((o.x, cur_bars));
+                    self.time_drag = None;
+                }
+            }
+        }
+        if let Some((press_x, bars0)) = self.loop_drag {
+            if resp.dragged() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let db = ((pos.x - press_x) / bar_px).round() as i64;
+                    let nb = (bars0 as i64 + db).clamp(1, 255) as u32;
+                    if nb != cur_bars {
+                        self.pending_loop_bars = Some(nb as u8);
+                        changed = true;
+                    }
+                }
+            }
+            if resp.drag_stopped() {
+                self.loop_drag = None;
+            }
+            return changed;
+        }
+
+        // Botones de longitud rápida.
+        if resp.clicked() {
+            if let Some(i) = resp.interact_pointer_pos().and_then(preset_at) {
+                let nb = match i {
+                    0..=4 => [1u32, 2, 4, 8, 16][i],
+                    5 => (cur_bars / 2).max(1),
+                    _ => (cur_bars * 2).min(255),
+                };
+                if nb != cur_bars {
+                    self.pending_loop_bars = Some(nb as u8);
+                    return true;
+                }
+                return false;
+            }
+        }
+        // Pulsar sobre un botón o sobre la bandera no inicia una selección de tiempo.
+        if let Some(pos) = resp.interact_pointer_pos() {
+            if preset_at(pos).is_some() || end_zone(pos) {
+                return changed;
+            }
+        }
+
         if !resp.clicked() && !resp.dragged() && !resp.double_clicked() {
-            return;
+            return changed;
         }
         let Some(pos) = resp.interact_pointer_pos() else {
-            return;
+            return changed;
         };
         if resp.double_clicked() {
             self.time_selection = None;
-            return;
+            return changed;
         }
-        let px = self.px_per_tick.max(0.0001);
         let q = self.quant.max(1) as f32;
         let tick = (((pos.x - rect.left()) / px) / q).round() * q;
         let tick = tick.clamp(0.0, loop_ticks as f32) as u32;
@@ -2246,6 +2486,7 @@ impl PianoRoll {
         if resp.drag_stopped() {
             self.time_drag = None;
         }
+        changed
     }
 
     fn interact_notes(

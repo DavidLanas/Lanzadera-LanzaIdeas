@@ -19,10 +19,15 @@ use std::sync::Arc;
 const MAX_ZOOM: f32 = 512.0;
 const TITLE_H: f32 = 20.0;
 const RULER_H: f32 = 16.0;
-const STRIP_H: f32 = 16.0;
+const STRIP_H: f32 = 26.0;
 const OVERVIEW_H: f32 = 14.0;
 const STATUS_H: f32 = 18.0;
 const HANDLE_PX: f32 = 7.0;
+/// Zona de agarre de las banderas del loop (a cada lado, en píxeles): ocupa TODA la altura de la
+/// franja, no un punto de 7 × 16 px como antes.
+const LOOP_HIT_PX: f32 = 11.0;
+/// Ancho/alto de los botones de longitud rápida (1 · 2 · 4 · 8 · 16 · ÷2 · ×2).
+const PRESET_W: f32 = 22.0;
 
 const WAVE_BODY: Color32 = Color32::from_rgb(104, 174, 238);
 const START_COL: Color32 = Color32::from_rgb(110, 190, 255);
@@ -60,10 +65,22 @@ enum Grab {
     ContentStart,
     LoopStart,
     LoopEnd,
+    /// Cuerpo de la barra de loop: mueve el loop entero sin cambiar su longitud.
+    LoopBody,
     FadeIn,
     FadeOut,
     SelStart,
     SelEnd,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LoopDrag {
+    press_x: f32,
+    /// Inicio y fin del loop (segundos absolutos del archivo) al pulsar.
+    ls: f64,
+    le: f64,
+    /// Compases del loop al pulsar (clips del lanzador).
+    bars: u8,
 }
 
 /// Posiciones (fracción del archivo, 0..1) de las marcas sobre la onda.
@@ -185,6 +202,9 @@ pub struct SampleEditor {
     /// Edición arrastrada sobre el overlay (arranger). Consumir con take_overlay_edit().
     pub overlay_edit: Option<SampleOverlayEdit>,
     grab: Option<Grab>,
+    /// Arrastre del loop en curso: valores originales y dónde se pulsó (arrastre por DELTA:
+    /// la asa ya no «salta» al puntero al agarrarla).
+    loop_drag: Option<LoopDrag>,
     /// Cortes y piezas del clip del lanzador (cuchillo, bordes, mover).
     pieces: crate::sample_pieces::PieceEditor,
     /// El puntero está sobre la ventana flotante del editor (activa sus atajos).
@@ -211,6 +231,7 @@ impl Default for SampleEditor {
             overlay: None,
             overlay_edit: None,
             grab: None,
+            loop_drag: None,
             pieces: crate::sample_pieces::PieceEditor::default(),
             hovered: false,
             hint: None,
@@ -1002,8 +1023,6 @@ impl SampleEditor {
             if m.arranger {
                 cands.push((Grab::ContentStart, to_x(m.cs), strip.top() + 4.0, 7.0));
             }
-            cands.push((Grab::LoopStart, to_x(m.ls), strip.bottom() - 5.0, 8.0));
-            cands.push((Grab::LoopEnd, to_x(m.le), strip.bottom() - 5.0, 8.0));
             if m.arranger {
                 cands.push((Grab::FadeIn, to_x(m.fi), wave.top() + 8.0, 10.0));
                 cands.push((Grab::FadeOut, to_x(m.fo), wave.top() + 8.0, 10.0));
@@ -1041,9 +1060,57 @@ impl SampleEditor {
                 })
                 .map(|c| c.0)
         };
+        // Barra de loop estilo Hikaru: las banderas agarran en toda la altura de la franja
+        // (±LOOP_HIT_PX) y el cuerpo entre ellas mueve el loop completo.
+        let loop_zone = |pos: egui::Pos2| -> Option<Grab> {
+            let m = marks?;
+            let top = strip.top() + if m.arranger { 10.0 } else { -2.0 };
+            if pos.y < top || pos.y > strip.bottom() + 4.0 {
+                return None;
+            }
+            let (x0, x1) = (to_x(m.ls), to_x(m.le));
+            let (d0, d1) = ((pos.x - x0).abs(), (pos.x - x1).abs());
+            if d0 <= LOOP_HIT_PX || d1 <= LOOP_HIT_PX {
+                // si el loop es muy corto y se solapan, gana la bandera más cercana
+                return Some(if d0 <= d1 { Grab::LoopStart } else { Grab::LoopEnd });
+            }
+            (pos.x > x0 && pos.x < x1).then_some(Grab::LoopBody)
+        };
+        // Botones de longitud rápida (1 · 2 · 4 · 8 · 16 · ÷2 · ×2), a la derecha de la franja.
+        let presets: [(&str, i32); 7] = [
+            ("1", 1),
+            ("2", 2),
+            ("4", 4),
+            ("8", 8),
+            ("16", 16),
+            ("÷2", -2),
+            ("×2", -3),
+        ];
+        let show_presets = marks.is_some() && full.width() > 460.0;
+        let preset_rect = |i: usize| -> Rect {
+            let right = strip.right() - 6.0;
+            let n = presets.len() as f32;
+            let x0 = right - n * (PRESET_W + 2.0) + 2.0 + i as f32 * (PRESET_W + 2.0);
+            Rect::from_min_size(
+                pos2(x0, strip.top() + 4.0),
+                vec2(PRESET_W, STRIP_H - 8.0),
+            )
+        };
+        let preset_at = |pos: egui::Pos2| -> Option<usize> {
+            if !show_presets {
+                return None;
+            }
+            (0..presets.len()).find(|&i| preset_rect(i).expand(1.0).contains(pos))
+        };
+        let pick_all = |pos: egui::Pos2| -> Option<Grab> {
+            if preset_at(pos).is_some() {
+                return None;
+            }
+            loop_zone(pos).or_else(|| pick(pos))
+        };
         let hover_pos = resp.hover_pos();
         let hover_grab = if self.grab.is_none() {
-            hover_pos.and_then(pick)
+            hover_pos.and_then(pick_all)
         } else {
             None
         };
@@ -1052,8 +1119,20 @@ impl SampleEditor {
         // unos píxeles después; usar esa posición hacía fallar el agarre de las asas)
         if resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
-                self.grab = pick(o);
-                if self.grab.is_none() {
+                self.grab = pick_all(o);
+                if matches!(
+                    self.grab,
+                    Some(Grab::LoopStart | Grab::LoopEnd | Grab::LoopBody)
+                ) {
+                    if let Some(m) = marks {
+                        self.loop_drag = Some(LoopDrag {
+                            press_x: o.x,
+                            ls: m.ls as f64 * secs,
+                            le: m.le as f64 * secs,
+                            bars: lbars,
+                        });
+                    }
+                } else if self.grab.is_none() && preset_at(o).is_none() {
                     let f = frac(o.x);
                     self.sel = Some((f, f));
                 }
@@ -1072,6 +1151,63 @@ impl SampleEditor {
                     Some(Grab::SelEnd) => {
                         if let Some((lo, _)) = self.sel.map(|(x, y)| (x.min(y), x.max(y))) {
                             self.sel = Some((lo, f));
+                        }
+                    }
+                    Some(Grab::LoopStart | Grab::LoopEnd | Grab::LoopBody) => {
+                        if let (Some(ld), Some(g)) = (self.loop_drag, self.grab) {
+                            // Desplazamiento desde donde se pulsó, ajustado a la rejilla:
+                            // pulso si hay zoom suficiente, compás si no. Mayús = libre.
+                            let d_sec = ((p.x - ld.press_x) / full.width()) as f64 * span as f64 * secs;
+                            let px_per_beat =
+                                full.width() as f64 / (span as f64 * secs) * beat_secs;
+                            let step = if px_per_beat >= 14.0 { beat_secs } else { bar_secs };
+                            let free = ui.input(|i| i.modifiers.shift);
+                            let dd = if free { d_sec } else { (d_sec / step).round() * step };
+                            let min_len = 0.05_f64;
+                            if let Some(ov) = self.overlay {
+                                let mut e = self.overlay_edit.unwrap_or_default();
+                                let off = ov.content_offset_sec as f64;
+                                let (ls, le) = (ld.ls, ld.le);
+                                match g {
+                                    Grab::LoopBody => {
+                                        let ns = (ls + dd).max(off);
+                                        e.loop_start_sec = Some((ns - off) as f32);
+                                    }
+                                    Grab::LoopStart => {
+                                        // El final se queda quieto; cambia el inicio y la longitud.
+                                        let ns = (ls + dd).clamp(off, le - min_len);
+                                        e.loop_start_sec = Some((ns - off) as f32);
+                                        e.loop_len_sec = Some((le - ns) as f32);
+                                    }
+                                    _ => {
+                                        let ne = (le + dd).max(ls + min_len);
+                                        e.loop_len_sec = Some((ne - ls) as f32);
+                                    }
+                                }
+                                self.overlay_edit = Some(e);
+                            } else if is_launcher {
+                                // Clip del lanzador: la longitud va en compases enteros.
+                                match g {
+                                    Grab::LoopBody => {
+                                        let ns = (ld.ls + dd).clamp(0.0, (secs - 0.05).max(0.0));
+                                        loop_cmd = Some((ns as f32, None));
+                                    }
+                                    Grab::LoopStart => {
+                                        // Final fijo: el inicio se mueve de compás en compás.
+                                        let nb = (ld.bars as f64 - (d_sec / bar_secs).round())
+                                            .clamp(1.0, 255.0);
+                                        let ns = (ld.le - nb * bar_secs).max(0.0);
+                                        let nb = (((ld.le - ns) / bar_secs).round()).clamp(1.0, 255.0);
+                                        loop_cmd = Some((ns as f32, Some(nb as u8)));
+                                    }
+                                    _ => {
+                                        let nb = (((ld.le + d_sec - ld.ls) / bar_secs)
+                                            .round())
+                                            .clamp(1.0, 255.0);
+                                        loop_cmd = Some((ld.ls as f32, Some(nb as u8)));
+                                    }
+                                }
+                            }
                         }
                     }
                     Some(g) => {
@@ -1134,11 +1270,45 @@ impl SampleEditor {
         }
         if resp.drag_stopped() {
             self.grab = None;
+            self.loop_drag = None;
+        }
+        // Botones de longitud rápida del loop.
+        if resp.clicked_by(egui::PointerButton::Primary) {
+            if let Some(i) = resp.interact_pointer_pos().and_then(preset_at) {
+                let code = presets[i].1;
+                let cur_bars: f64 = if let Some(ov) = self.overlay {
+                    ov.loop_len_sec as f64 / bar_secs
+                } else {
+                    lbars as f64
+                };
+                let new_bars: f64 = match code {
+                    -2 => (cur_bars / 2.0).max(0.25),
+                    -3 => (cur_bars * 2.0).min(255.0),
+                    n => n as f64,
+                };
+                if let Some(_ov) = self.overlay {
+                    let mut e = self.overlay_edit.unwrap_or_default();
+                    e.loop_len_sec = Some((new_bars * bar_secs) as f32);
+                    self.overlay_edit = Some(e);
+                } else if is_launcher {
+                    loop_cmd = Some((lstart, Some(new_bars.round().clamp(1.0, 255.0) as u8)));
+                }
+            }
         }
         if resp.double_clicked() {
             self.sel = None;
         }
-        if self.grab.is_some() || hover_grab.is_some() {
+        let cur_grab = self.grab.or(hover_grab);
+        let over_preset = hover_pos.and_then(preset_at).is_some();
+        if over_preset {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        } else if cur_grab == Some(Grab::LoopBody) {
+            ui.ctx().set_cursor_icon(if self.grab.is_some() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
+        } else if self.grab.is_some() || hover_grab.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         } else if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -1159,6 +1329,10 @@ impl SampleEditor {
                 )),
                 Some(Grab::LoopEnd) => Some((
                     "Fin del loop: arrastra para cambiar la longitud del loop".to_string(),
+                    Some(match ov { Some(o) => format!("{:.2} comp", o.loop_len_sec as f64 / bar_secs), None => format!("{} comp", lbars) }),
+                )),
+                Some(Grab::LoopBody) => Some((
+                    "Loop: arrastra para mover el loop entero sin cambiar su longitud (Mayús = sin ajuste a la rejilla)".to_string(),
                     Some(match ov { Some(o) => format!("{:.2} comp", o.loop_len_sec as f64 / bar_secs), None => format!("{} comp", lbars) }),
                 )),
                 Some(Grab::FadeIn) => Some((
@@ -1376,35 +1550,123 @@ impl SampleEditor {
                 );
             }
             let (x0, x1) = (to_x(m.ls), to_x(m.le));
-            let gold = if m.loop_on { theme().accent_gold } else { theme().text_dim };
-            let bar = Rect::from_min_max(
-                pos2(x0, strip.top() + 8.0),
-                pos2(x1.max(x0 + 1.0), strip.bottom() - 2.0),
-            );
-            p.rect_filled(
-                bar,
-                1.0,
-                gold.gamma_multiply(if m.loop_on { 0.55 } else { 0.3 }),
-            );
-            for (g, x) in [(Grab::LoopStart, x0), (Grab::LoopEnd, x1)] {
-                let wd = if hot(g) { 6.0 } else { 4.0 };
+            let base = if m.loop_on { theme().accent_gold } else { theme().text_dim };
+            let hs = hot(Grab::LoopStart);
+            let he = hot(Grab::LoopEnd);
+            let hb = hot(Grab::LoopBody);
+            let dragging_loop = self.loop_drag.is_some();
+            // Región del loop: velo suave en toda la franja + barra inferior (blanca al agarrarla).
+            let vis0 = x0.max(strip.left());
+            let vis1 = x1.min(strip.right());
+            if vis1 > vis0 {
                 p.rect_filled(
-                    Rect::from_min_max(
-                        pos2(x - wd * 0.5, strip.top() + 6.0),
-                        pos2(x + wd * 0.5, strip.bottom() - 1.0),
-                    ),
-                    1.0,
-                    if hot(g) { Color32::WHITE } else { gold },
+                    Rect::from_min_max(pos2(vis0, strip.top()), pos2(vis1, strip.bottom())),
+                    0.0,
+                    base.gamma_multiply(if m.loop_on { 0.16 } else { 0.08 }),
+                );
+                let bar = Rect::from_min_max(
+                    pos2(vis0, strip.bottom() - 5.0),
+                    pos2(vis1, strip.bottom()),
+                );
+                p.rect_filled(bar, 0.0, if hb { Color32::WHITE } else { base });
+            }
+            // Banderas triangulares: inicio ▶ y fin ◀ (como el piano roll de Hikaru).
+            let flag = |x: f32, dir: f32, on: bool| {
+                if x < strip.left() - 12.0 || x > strip.right() + 12.0 {
+                    return;
+                }
+                let col = if on { Color32::WHITE } else { base };
+                p.line_segment(
+                    [pos2(x, strip.top() + 2.0), pos2(x, strip.bottom())],
+                    Stroke::new(if on { 2.0 } else { 1.5 }, col),
+                );
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        pos2(x, strip.bottom() - 14.0),
+                        pos2(x + dir * 10.0, strip.bottom() - 7.0),
+                        pos2(x, strip.bottom()),
+                    ],
+                    col,
+                    Stroke::NONE,
+                ));
+            };
+            flag(x0, 1.0, hs || (dragging_loop && self.grab == Some(Grab::LoopStart)));
+            flag(x1, -1.0, he || (dragging_loop && self.grab == Some(Grab::LoopEnd)));
+            // Guías que cruzan la onda mientras se agarra una bandera (o el cuerpo).
+            let guide = Color32::from_rgba_unmultiplied(255, 255, 255, 150);
+            if hs || hb {
+                p.line_segment(
+                    [pos2(x0, wave.top()), pos2(x0, wave.bottom())],
+                    Stroke::new(1.0, guide),
                 );
             }
-            if x1 - x0 > 46.0 {
-                p.text(
-                    pos2(x0 + 6.0, bar.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    "Loop",
-                    egui::FontId::proportional(8.5),
-                    Color32::from_black_alpha(220),
+            if he || hb {
+                p.line_segment(
+                    [pos2(x1, wave.top()), pos2(x1, wave.bottom())],
+                    Stroke::new(1.0, guide),
                 );
+            }
+            // Insignia con la longitud (compases) junto a la bandera activa.
+            if hs || he || hb || dragging_loop {
+                let bars = (m.le - m.ls) as f64 * secs / bar_secs;
+                let txt = if (bars - bars.round()).abs() < 0.05 {
+                    format!("{} COMP", bars.round() as i64)
+                } else {
+                    format!("{:.2} COMP", bars)
+                };
+                let cx = (if he { x1 } else if hs { x0 } else { (x0 + x1) * 0.5 })
+                    .clamp(strip.left() + 34.0, strip.right() - 34.0);
+                let pill = Rect::from_center_size(pos2(cx, strip.top() + 7.0), vec2(58.0, 12.0));
+                p.rect_filled(pill, 3.0, Color32::from_rgb(16, 17, 20));
+                p.text(
+                    pill.center(),
+                    egui::Align2::CENTER_CENTER,
+                    txt,
+                    egui::FontId::proportional(8.5),
+                    theme().accent_gold,
+                );
+            } else if x1 - x0 > 60.0 {
+                p.text(
+                    pos2(x0 + 14.0, strip.top() + 7.0),
+                    egui::Align2::LEFT_CENTER,
+                    if m.loop_on { "LOOP" } else { "loop off" },
+                    egui::FontId::proportional(8.5),
+                    base.gamma_multiply(0.9),
+                );
+            }
+            // Botones de longitud rápida.
+            if show_presets {
+                let cur = if let Some(o) = self.overlay {
+                    o.loop_len_sec as f64 / bar_secs
+                } else {
+                    lbars as f64
+                };
+                for (i, (label, code)) in presets.iter().enumerate() {
+                    let r = preset_rect(i);
+                    let hov = hover_pos.map(|hp| r.contains(hp)).unwrap_or(false);
+                    let active = *code > 0 && (cur - *code as f64).abs() < 0.05;
+                    let bg = if active {
+                        theme().accent_gold
+                    } else if hov {
+                        theme().surface_3
+                    } else {
+                        theme().surface_2
+                    };
+                    p.rect_filled(r, 3.0, bg);
+                    p.text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        *label,
+                        egui::FontId::proportional(9.0),
+                        if active {
+                            Color32::BLACK
+                        } else if hov {
+                            Color32::WHITE
+                        } else {
+                            theme().text_secondary
+                        },
+                    );
+                }
             }
         }
 

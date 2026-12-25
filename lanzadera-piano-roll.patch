@@ -1,0 +1,683 @@
+diff --git a/core/src/clip.rs b/core/src/clip.rs
+index 7091145..1d5fe78 100644
+--- a/core/src/clip.rs
++++ b/core/src/clip.rs
+@@ -72,6 +72,15 @@ impl Quantize {
+ 
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ pub struct Clip {
++    /// Compás del material original donde empieza el loop (0 = el primero).
++    #[serde(default)]
++    pub loop_start_bar: i32,
++    /// Notas y puntos que quedaron antes del inicio del loop. No suenan, pero
++    /// vuelven si el loop se extiende hacia la izquierda.
++    #[serde(default)]
++    pub hidden_notes: Vec<HiddenNote>,
++    #[serde(default)]
++    pub hidden_points: Vec<HiddenPoint>,
+     pub state: ClipState,
+     pub launch_mode: LaunchMode,
+     pub follow_action: FollowAction,
+@@ -116,7 +125,104 @@ pub struct Clip {
+     pub loop_steps: crate::loop_steps::LoopSteps,
+ }
+ 
++/// Nota anterior al inicio del loop; `offset` (negativo) es relativo a ese inicio.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct HiddenNote {
++    pub offset: i64,
++    pub note: MidiNote,
++}
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct HiddenPoint {
++    pub target: crate::arrangement::AutomationTarget,
++    pub offset: i64,
++    pub value: f32,
++    pub curve: crate::arrangement::Curve,
++}
++
+ impl Clip {
++    /// Mueve los bordes del loop en compases enteros (positivo = a la derecha).
++    /// `d_start == d_end` desplaza el loop sin cambiar su largo. No borra nada.
++    /// `tempo_bpm` sirve para correr también el inicio del audio del clip.
++    /// Devuelve `false` si no hubo cambios.
++    pub fn move_loop_edges(&mut self, d_start: i32, d_end: i32, tempo_bpm: f64) -> bool {
++        let old_len = self.loop_bars.max(1) as i32;
++        let mut d_start = d_start.min(old_len + d_end - 1);
++        let bar_sec = 4.0 * 60.0 / tempo_bpm.max(1.0);
++        if self.audio_path.is_some() {
++            // El audio no tiene material antes de su primer sample.
++            let room = (self.loop_start_sec as f64 / bar_sec + 1e-3).floor() as i32;
++            d_start = d_start.max(-room);
++        }
++        let new_len = (old_len - d_start + d_end).clamp(1, 255);
++        if d_start == 0 && new_len == old_len {
++            return false;
++        }
++        self.loop_bars = new_len as u8;
++        if d_start == 0 {
++            return true;
++        }
++        self.loop_start_bar += d_start;
++        if self.audio_path.is_some() {
++            self.loop_start_sec = (self.loop_start_sec as f64 + d_start as f64 * bar_sec).max(0.0) as f32;
++        }
++        let shift = d_start as i64 * TICKS_PER_BAR as i64;
++
++        let notes: Vec<(i64, MidiNote)> = std::mem::take(&mut self.midi_notes)
++            .into_iter()
++            .map(|n| (n.tick_start as i64 - shift, n))
++            .chain(
++                std::mem::take(&mut self.hidden_notes)
++                    .into_iter()
++                    .map(|h| (h.offset - shift, h.note)),
++            )
++            .collect();
++        for (pos, mut note) in notes {
++            if pos >= 0 {
++                note.tick_start = pos as u32;
++                self.midi_notes.push(note);
++            } else {
++                self.hidden_notes.push(HiddenNote { offset: pos, note });
++            }
++        }
++        self.midi_notes.sort_by_key(|n| n.tick_start);
++
++        let mut hidden = std::mem::take(&mut self.hidden_points);
++        for h in &mut hidden {
++            h.offset -= shift;
++        }
++        for lane in &mut self.automation {
++            let target = lane.target.clone();
++            let mut keep = Vec::new();
++            for mut p in std::mem::take(&mut lane.points) {
++                let pos = p.tick as i64 - shift;
++                if pos >= 0 {
++                    p.tick = pos as u64;
++                    keep.push(p);
++                } else {
++                    hidden.push(HiddenPoint { target: target.clone(), offset: pos, value: p.value, curve: p.curve });
++                }
++            }
++            let mut i = 0;
++            while i < hidden.len() {
++                if hidden[i].target == target && hidden[i].offset >= 0 {
++                    let h = hidden.remove(i);
++                    keep.push(crate::arrangement::AutomationPoint {
++                        tick: h.offset as u64,
++                        value: h.value,
++                        curve: h.curve,
++                    });
++                } else {
++                    i += 1;
++                }
++            }
++            keep.sort_by_key(|p| p.tick);
++            lane.points = keep;
++        }
++        self.hidden_points = hidden;
++        true
++    }
++
+     /// Pone (o reemplaza) un punto de automatización en el lane de `target`, creando el lane
+     /// si no existe. Mantiene los puntos ordenados por tick.
+     pub fn set_automation_point(
+@@ -196,6 +302,9 @@ fn default_gain() -> f32 {
+ impl Default for Clip {
+     fn default() -> Self {
+         Clip {
++            loop_start_bar: 0,
++            hidden_notes: Vec::new(),
++            hidden_points: Vec::new(),
+             state: ClipState::Empty,
+             launch_mode: LaunchMode::Trigger,
+             follow_action: FollowAction::None,
+@@ -317,3 +426,54 @@ mod follow_jump_tests {
+         assert_eq!(back.follow_action, FollowAction::Next);
+     }
+ }
++
++#[cfg(test)]
++mod loop_edge_tests {
++    use super::*;
++
++    fn clip(bars: u8) -> Clip {
++        let mut c = Clip::default();
++        c.loop_bars = bars;
++        for b in 0..bars as u32 {
++            let n: MidiNote = serde_json::from_value(serde_json::json!({
++                "tick_start": b * TICKS_PER_BAR as u32, "tick_dur": 120, "note": 60 + b, "vel": 100, "channel": 0
++            }))
++            .unwrap();
++            c.midi_notes.push(n);
++        }
++        c
++    }
++
++    #[test]
++    fn de_nueve_compases_quedan_del_2_al_9_y_se_recupera() {
++        let mut c = clip(9);
++        assert!(c.move_loop_edges(1, 0, 120.0));
++        assert_eq!((c.loop_bars, c.loop_start_bar), (8, 1));
++        assert_eq!((c.midi_notes[0].note, c.midi_notes[0].tick_start), (61, 0));
++        assert_eq!(c.hidden_notes.len(), 1);
++        c.move_loop_edges(-1, 0, 120.0);
++        assert_eq!((c.loop_bars, c.loop_start_bar), (9, 0));
++        assert_eq!(c.midi_notes.len(), 9);
++        assert!(c.hidden_notes.is_empty());
++    }
++
++    #[test]
++    fn extender_antes_del_primero_y_desplazar() {
++        let mut c = clip(4);
++        c.move_loop_edges(-2, 0, 120.0);
++        assert_eq!((c.loop_bars, c.loop_start_bar), (6, -2));
++        assert_eq!(c.midi_notes[0].tick_start, 2 * TICKS_PER_BAR as u32);
++        c.move_loop_edges(3, 3, 120.0);
++        assert_eq!((c.loop_bars, c.loop_start_bar), (6, 1));
++        assert_eq!(c.midi_notes[0].note, 61);
++    }
++
++    #[test]
++    fn nunca_baja_de_un_compas() {
++        let mut c = clip(2);
++        c.move_loop_edges(10, 0, 120.0);
++        assert_eq!(c.loop_bars, 1);
++        c.move_loop_edges(0, -10, 120.0);
++        assert_eq!(c.loop_bars, 1);
++    }
++}
+diff --git a/ui/src/piano_roll.rs b/ui/src/piano_roll.rs
+index 47794b2..0b0c44c 100644
+--- a/ui/src/piano_roll.rs
++++ b/ui/src/piano_roll.rs
+@@ -151,6 +151,35 @@ pub enum NoteOp {
+     SelectAll,
+ }
+ 
++const LOOP_H: f32 = 16.0;
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum LoopPart {
++    Start,
++    End,
++    Move,
++}
++
++impl LoopPart {
++    /// Compases que se mueve cada borde al arrastrar `d` compases.
++    fn edges(self, d: i32) -> (i32, i32) {
++        match self {
++            LoopPart::Start => (d, 0),
++            LoopPart::End => (0, d),
++            LoopPart::Move => (d, d),
++        }
++    }
++}
++
++/// El compás anterior al primero es el -1 (no hay compás 0).
++fn bar_label(index: i32) -> i32 {
++    if index >= 0 {
++        index + 1
++    } else {
++        index
++    }
++}
++
+ pub struct PianoRoll {
+     pub open: bool,
+     pub target: Option<(usize, usize)>,
+@@ -180,6 +209,15 @@ pub struct PianoRoll {
+     pub quick_occurrence: u8,
+     pub quick_channel: u8,
+     pending_loop_bars: Option<u8>,
++    /// Cambio pedido a los bordes del loop: (inicio, fin) en compases.
++    pending_loop_move: Option<(i32, i32)>,
++    /// Arrastre de la barra de loop: (parte, x donde empezó, compases).
++    loop_drag: Option<(LoopPart, f32, i32)>,
++    /// El editor embebido del Arranger no tiene barra de loop.
++    embedded: bool,
++    /// Zona (del último cuadro) donde la rueda central desplaza la vista.
++    pan_rect: Option<Rect>,
++    panning: bool,
+     audition_note: Option<(usize, u8)>, // (track, note)
+     time_drag: Option<(f32, f32)>,
+     time_selection: Option<(u32, u32)>,
+@@ -236,6 +274,11 @@ impl Default for PianoRoll {
+             quick_occurrence: 0,
+             quick_channel: 0,
+             pending_loop_bars: None,
++            pending_loop_move: None,
++            loop_drag: None,
++            embedded: false,
++            pan_rect: None,
++            panning: false,
+             audition_note: None,
+             time_drag: None,
+             time_selection: None,
+@@ -427,10 +470,14 @@ impl PianoRoll {
+     ///   rueda = subir/bajar · Ctrl = zoom horizontal · Alt = zoom vertical · Mayús = desplazar.
+     fn handle_wheel(&mut self, ui: &mut egui::Ui) {
+         let Some(r) = self.last_rect else { return };
++        let (raw, mods) = ui.input(|i| (i.raw_scroll_delta, i.modifiers));
++        let r = match self.pan_rect {
++            Some(all) if mods.shift => all,
++            _ => r,
++        };
+         if !ui.rect_contains_pointer(r) {
+             return;
+         }
+-        let (raw, mods) = ui.input(|i| (i.raw_scroll_delta, i.modifiers));
+         if raw == egui::Vec2::ZERO {
+             return;
+         }
+@@ -568,6 +615,7 @@ impl PianoRoll {
+             }
+         });
+ 
++        self.embedded = false;
+         let mut open = self.open;
+         let mut win = egui::Window::new("Piano Roll")
+             .open(&mut open)
+@@ -626,13 +674,27 @@ impl PianoRoll {
+                     if let Some(Some(c)) = tr.clips.get_mut(s) {
+                         c.midi_notes = notes;
+                         if let Some(lb) = new_loop_bars {
++                            // «Loop = selección» recorta de verdad: no queda material oculto.
+                             c.loop_bars = lb;
++                            c.loop_start_bar = 0;
++                            c.hidden_notes.clear();
++                            c.hidden_points.clear();
+                         }
+                     }
+                 }
+             });
+             shared.sync_midi(t, s);
+         }
++        if let Some((d_start, d_end)) = self.pending_loop_move.take() {
++            shared.edit(|st| {
++                let tempo = st.tempo;
++                if let Some(Some(c)) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)) {
++                    c.move_loop_edges(d_start, d_end, tempo);
++                }
++            });
++            shared.sync_midi(t, s);
++            self.sel.clear();
++        }
+     }
+ 
+     /// Piano roll para clips Groove (`PatternSequenceClip`). Reutiliza esta
+@@ -973,6 +1035,7 @@ impl PianoRoll {
+         };
+         let mut notes = notes;
+         let loop_ticks = length_tick.clamp(1, u32::MAX as u64) as u32;
++        self.embedded = true;
+         let mut clip = lanzadera_core::Clip::default();
+         clip.name = "Arranger".into();
+         clip.loop_bars = ((loop_ticks / TICKS_PER_BAR as u32).max(1)) as u8;
+@@ -1303,7 +1366,22 @@ impl PianoRoll {
+         }
+         ui.add_space(2.0);
+ 
+-        if self.follow_head && shared.rt.active_scene(t) == Some(s as u8) {
++        // Rueda central + arrastrar: desplaza la vista en horizontal, como Shift + rueda.
++        let (mid_down, origin, delta) = ui.input(|i| {
++            (i.pointer.middle_down(), i.pointer.press_origin(), i.pointer.delta())
++        });
++        self.panning = mid_down
++            && origin.zip(self.pan_rect).is_some_and(|(p, r)| r.contains(p));
++        if self.panning {
++            self.h_scroll_offset = (self.h_scroll_offset - delta.x).max(0.0);
++            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
++        }
++        if !self.embedded {
++            self.show_loop_controls(ui, clip);
++        }
++        let loop_h = if self.embedded { 0.0 } else { LOOP_H };
++
++        if !self.panning && self.follow_head && shared.rt.active_scene(t) == Some(s as u8) {
+             let head_px = shared.rt.playhead(t) as f32 * self.px_per_tick;
+             self.h_scroll_offset = (head_px - 120.0).max(0.0);
+         }
+@@ -1313,12 +1391,16 @@ impl PianoRoll {
+         let h_vel = 56.0;
+         let ruler_h = 18.0;
+ 
+-        ui.horizontal(|ui| {
+-            let (krect, _) =
+-                ui.allocate_exact_size(vec2(KEY_W, h_keys + h_vel + ruler_h + 8.0), Sense::hover());
++        let mut view_w = 0.0;
++        let body = ui.horizontal(|ui| {
++            let (krect, _) = ui.allocate_exact_size(
++                vec2(KEY_W, h_keys + h_vel + ruler_h + loop_h + 8.0),
++                Sense::hover(),
++            );
++            let top = loop_h + ruler_h + if loop_h > 0.0 { ui.spacing().item_spacing.y } else { 0.0 };
+             let krect_keys = krect
+-                .with_min_y(krect.top() + ruler_h)
+-                .with_max_y(krect.top() + ruler_h + h_keys);
++                .with_min_y(krect.top() + top)
++                .with_max_y(krect.top() + top + h_keys);
+             let kresp = ui.interact(
+                 krect_keys,
+                 egui::Id::new(("roll_kbd", t, s)),
+@@ -1338,15 +1420,20 @@ impl PianoRoll {
+             }
+ 
+             let scroll_id = egui::Id::new(("roll_hscroll", t, s));
+-            egui::ScrollArea::horizontal()
++            let out = egui::ScrollArea::horizontal()
+                 .id_source(scroll_id)
+                 .scroll_offset([self.h_scroll_offset, 0.0].into())
+                 .show(ui, |ui| {
+                     ui.vertical(|ui| {
++                        if !self.embedded {
++                            self.loop_brace(ui, clip, w_notes);
++                        }
+                         let (rrect, rresp) =
+                             ui.allocate_exact_size(vec2(w_notes, ruler_h), Sense::click_and_drag());
+-                        self.paint_ruler(ui, rrect, loop_ticks);
+-                        self.interact_ruler(&rresp, rrect, notes, loop_ticks);
++                        self.paint_ruler(ui, rrect, loop_ticks, clip.loop_start_bar);
++                        if !self.panning {
++                            self.interact_ruler(&rresp, rrect, notes, loop_ticks);
++                        }
+ 
+                         // Sin ScrollArea vertical propio: el desplazamiento lo manda `scroll_key`
+                         // (teclado y rejilla comparten el mismo mapeo). Antes la rueda movía las
+@@ -1358,8 +1445,10 @@ impl PianoRoll {
+                                     Sense::click_and_drag(),
+                                 );
+                                 self.paint_notes(ui, rect, notes, loop_ticks, t, s, shared);
+-                                *changed |=
+-                                    self.interact_notes(&resp, rect, notes, loop_ticks, shared);
++                                if !self.panning {
++                                    *changed |=
++                                        self.interact_notes(&resp, rect, notes, loop_ticks, shared);
++                                }
+                                 self.paint_band_rect(ui, rect);
+                                 self.publish_grid_hint(&resp, rect, notes);
+                                 let vis = rect.intersect(ui.clip_rect());
+@@ -1371,13 +1460,22 @@ impl PianoRoll {
+                         let (vrect, vresp) =
+                             ui.allocate_exact_size(vec2(w_notes, h_vel), Sense::click_and_drag());
+                         self.paint_velocity(ui, vrect, notes, t, shared);
+-                        *changed |= self.interact_velocity(&vresp, vrect, notes);
+-
+-                        // Automatización mínima del clip (Lote 2)
+-                        self.show_clip_automation(ui, shared, t, s, w_notes, loop_ticks);
++                        if !self.panning {
++                            *changed |= self.interact_velocity(&vresp, vrect, notes);
++                        }
+                     });
+                 });
++            // Deja que la barra de scroll mande y evita pasarse del final.
++            self.h_scroll_offset = out.state.offset.x;
++            view_w = out.inner_rect.width();
+         });
++        // Automatización fuera del scroll: los botones quedan siempre a la vista.
++        let top = body.response.rect.min;
++        self.show_clip_automation(ui, shared, t, s, view_w, loop_ticks);
++        self.pan_rect = Some(Rect::from_min_max(
++            top,
++            pos2(body.response.rect.right(), ui.min_rect().bottom()),
++        ));
+         self.handle_wheel(ui);
+         self.hint_last = self.hint.clone();
+     }
+@@ -1388,7 +1486,7 @@ impl PianoRoll {
+         shared: &SessionShared,
+         t: usize,
+         s: usize,
+-        w_notes: f32,
++        view_w: f32,
+         loop_ticks: u32,
+     ) {
+         use lanzadera_core::arrangement::{
+@@ -1520,7 +1618,14 @@ impl PianoRoll {
+                     });
+                 }
+             });
+-            let (rect, resp) = ui.allocate_exact_size(vec2(w_notes, lane_h), Sense::click());
++            let (rect, resp) = ui
++                .horizontal(|ui| {
++                    ui.add_space(KEY_W + ui.spacing().item_spacing.x);
++                    ui.allocate_exact_size(vec2(view_w, lane_h), Sense::click())
++                })
++                .inner;
++            // Origen del tick 0, desplazado igual que la rejilla.
++            let x0_lane = rect.left() - self.h_scroll_offset;
+             let p = ui.painter_at(rect);
+             p.rect_filled(rect, 2.0, theme().panel);
+             p.rect_stroke(rect, 2.0, Stroke::new(1.0, theme().strip_border));
+@@ -1528,7 +1633,7 @@ impl PianoRoll {
+             let bar = TICKS_PER_BAR as f32;
+             let mut x = 0.0f32;
+             while x <= loop_ticks as f32 {
+-                let px = rect.left() + x * self.px_per_tick;
++                let px = x0_lane + x * self.px_per_tick;
+                 p.line_segment(
+                     [pos2(px, rect.top()), pos2(px, rect.bottom())],
+                     Stroke::new(1.0, theme().strip_border.gamma_multiply(0.5)),
+@@ -1542,8 +1647,8 @@ impl PianoRoll {
+                 for w in pts.windows(2) {
+                     let a = &w[0];
+                     let b = &w[1];
+-                    let x0 = rect.left() + a.tick as f32 * self.px_per_tick;
+-                    let x1 = rect.left() + b.tick as f32 * self.px_per_tick;
++                    let x0 = x0_lane + a.tick as f32 * self.px_per_tick;
++                    let x1 = x0_lane + b.tick as f32 * self.px_per_tick;
+                     let y0 = rect.bottom() - a.value.clamp(0.0, 1.0) * rect.height();
+                     let y1 = rect.bottom() - b.value.clamp(0.0, 1.0) * rect.height();
+                     p.line_segment(
+@@ -1553,14 +1658,40 @@ impl PianoRoll {
+                 }
+             }
+             for pt in &pts {
+-                let x = rect.left() + pt.tick as f32 * self.px_per_tick;
++                let x = x0_lane + pt.tick as f32 * self.px_per_tick;
+                 let y = rect.bottom() - pt.value.clamp(0.0, 1.0) * rect.height();
+                 p.circle_filled(pos2(x, y), 3.0, theme().accent_gold);
+             }
+             // click add point
+-            if resp.clicked() {
++            // Doble clic sobre un punto lo elimina; un clic simple en vacío lo crea.
++            let hit = resp.interact_pointer_pos().and_then(|pos| {
++                pts.iter()
++                    .map(|pt| {
++                        let at = pos2(
++                            x0_lane + pt.tick as f32 * self.px_per_tick,
++                            rect.bottom() - pt.value.clamp(0.0, 1.0) * rect.height(),
++                        );
++                        (pt.tick, at.distance(pos))
++                    })
++                    .filter(|(_, d)| *d <= 9.0)
++                    .min_by(|a, b| a.1.total_cmp(&b.1))
++                    .map(|(tick, _)| tick)
++            });
++            if let (true, Some(tick)) = (resp.double_clicked(), hit) {
++                shared.edit(|st| {
++                    if let Some(l) = st
++                        .tracks
++                        .get_mut(t)
++                        .and_then(|tr| tr.clips.get_mut(s))
++                        .and_then(|c| c.as_mut())
++                        .and_then(|c| c.automation.get_mut(li))
++                    {
++                        l.points.retain(|p| p.tick != tick);
++                    }
++                });
++            } else if resp.clicked() && hit.is_none() && !self.panning {
+                 if let Some(pos) = resp.interact_pointer_pos() {
+-                    let tick = (((pos.x - rect.left()) / self.px_per_tick).max(0.0) as u32)
++                    let tick = (((pos.x - x0_lane) / self.px_per_tick).max(0.0) as u32)
+                         .min(loop_ticks);
+                     let value = (1.0 - ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0))
+                         .clamp(0.0, 1.0);
+@@ -1586,7 +1717,7 @@ impl PianoRoll {
+             // right click remove nearest
+             if resp.secondary_clicked() {
+                 if let Some(pos) = resp.interact_pointer_pos() {
+-                    let tick = (((pos.x - rect.left()) / self.px_per_tick).max(0.0) as u32)
++                    let tick = (((pos.x - x0_lane) / self.px_per_tick).max(0.0) as u32)
+                         .min(loop_ticks);
+                     shared.edit(|st| {
+                         if let Some(l) = st
+@@ -1613,7 +1744,7 @@ impl PianoRoll {
+                 }
+             }
+             if resp.hovered() {
+-                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Automatización de clip: clic añade punto, clic derecho borra punto cercano".to_string())));
++                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hover_hint"), crate::view::HoverHint::simple("Automatización de clip: clic añade punto · doble clic o clic derecho lo borra".to_string())));
+             }
+         }
+     }
+@@ -2157,7 +2288,92 @@ impl PianoRoll {
+         }
+     }
+ 
+-    fn paint_ruler(&self, ui: &egui::Ui, rect: Rect, loop_ticks: u32) {
++    /// Fila fija con el rango del loop y botones para mover cada borde.
++    fn show_loop_controls(&mut self, ui: &mut egui::Ui, clip: &lanzadera_core::Clip) {
++        let (ds, de) = self.loop_drag.map_or((0, 0), |(part, _, d)| part.edges(d));
++        let len = clip.loop_bars.max(1) as i32;
++        let ds = ds.min(len + de - 1);
++        let start = clip.loop_start_bar + ds;
++        let new_len = (len - ds + de).clamp(1, 255);
++        ui.horizontal(|ui| {
++            ui.label(
++                egui::RichText::new(format!(
++                    "Loop: compás {} a {} · {} comp",
++                    bar_label(start),
++                    bar_label(start + new_len - 1),
++                    new_len
++                ))
++                .size(11.0)
++                .color(theme().accent_gold),
++            );
++            for (title, part) in [
++                ("Inicio", LoopPart::Start),
++                ("Fin", LoopPart::End),
++                ("Mover", LoopPart::Move),
++            ] {
++                ui.separator();
++                ui.label(egui::RichText::new(title).size(10.0).color(theme().text_dim));
++                for (label, d) in [("◀", -1), ("▶", 1)] {
++                    if ui.small_button(label).clicked() {
++                        self.pending_loop_move = Some(part.edges(d));
++                    }
++                }
++            }
++        });
++    }
++
++    /// Barra de loop: extremos para acortar o extender, centro para desplazar.
++    fn loop_brace(&mut self, ui: &mut egui::Ui, clip: &lanzadera_core::Clip, width: f32) {
++        let (rect, resp) =
++            ui.allocate_exact_size(vec2(width, LOOP_H), Sense::click_and_drag());
++        let bar_px = TICKS_PER_BAR as f32 * self.px_per_tick;
++        let len = clip.loop_bars.max(1) as i32;
++        let x_end = rect.left() + len as f32 * bar_px;
++        let part_at = |x: f32| {
++            let grip = 10.0f32.min(bar_px / 3.0);
++            if x <= rect.left() + grip {
++                LoopPart::Start
++            } else if x >= x_end - grip {
++                LoopPart::End
++            } else {
++                LoopPart::Move
++            }
++        };
++        if resp.drag_started_by(egui::PointerButton::Primary) {
++            if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
++                self.loop_drag = Some((part_at(p.x), p.x, 0));
++            }
++        }
++        if let (Some(drag), Some(p)) = (self.loop_drag.as_mut(), resp.interact_pointer_pos()) {
++            drag.2 = ((p.x - drag.1) / bar_px).round() as i32;
++        }
++        let (ds, de) = self.loop_drag.map_or((0, 0), |(part, _, d)| part.edges(d));
++        let ds = ds.min(len + de - 1);
++        let de = de.max(1 - len + ds);
++        if resp.drag_stopped() && self.loop_drag.take().is_some() && (ds, de) != (0, 0) {
++            self.pending_loop_move = Some((ds, de));
++        }
++        if let Some(p) = resp.hover_pos() {
++            ui.ctx().set_cursor_icon(match part_at(p.x) {
++                LoopPart::Move => egui::CursorIcon::Grab,
++                _ => egui::CursorIcon::ResizeHorizontal,
++            });
++        }
++
++        let p = ui.painter_at(rect);
++        p.rect_filled(rect, Rounding::ZERO, theme().surface_0);
++        let bar = Rect::from_min_max(
++            pos2(rect.left() + ds as f32 * bar_px, rect.top() + 2.0),
++            pos2(x_end + de as f32 * bar_px, rect.bottom() - 2.0),
++        );
++        p.rect_filled(bar, 2.0, theme().accent.gamma_multiply(0.45));
++        for x in [bar.left(), bar.right() - 6.0] {
++            let handle = Rect::from_min_size(pos2(x, bar.top()), vec2(6.0, bar.height()));
++            p.rect_filled(handle, 2.0, theme().accent);
++        }
++    }
++
++    fn paint_ruler(&self, ui: &egui::Ui, rect: Rect, loop_ticks: u32, start_bar: i32) {
+         let p = ui.painter_at(rect);
+         p.rect_filled(rect, Rounding::ZERO, theme().surface_1);
+         let px = self.px_per_tick;
+@@ -2185,7 +2401,7 @@ impl PianoRoll {
+                 Stroke::new(1.0, if strong { theme().text_dim } else { theme().border_strong }),
+             );
+             if strong {
+-                let bar = t / bar_ticks + 1;
++                let bar = bar_label(start_bar + (t / bar_ticks) as i32);
+                 p.text(
+                     pos2(x + 3.0, rect.top() + 2.0),
+                     Align2::LEFT_TOP,
+@@ -2760,6 +2976,23 @@ impl PianoRoll {
+                 NoteLane::Timbre => ((n.timbre + 1.0) * 0.5).clamp(0.0, 1.0),
+                 NoteLane::Pressure => n.pressure.clamp(0.0, 1.0),
+             };
++            // Expresión eliminada (valor neutro): sin barra, solo una marca tenue.
++            let mut neutral = n.clone();
++            reset_expr(&mut neutral, self.note_lane);
++            let is_neutral = self.note_lane != NoteLane::Velocity
++                && match self.note_lane {
++                    NoteLane::Release => n.release_vel == neutral.release_vel,
++                    NoteLane::Gain => n.gain == neutral.gain,
++                    NoteLane::Pan => n.pan == neutral.pan,
++                    NoteLane::Pitch => n.pitch_cents == neutral.pitch_cents,
++                    NoteLane::Timbre => n.timbre == neutral.timbre,
++                    NoteLane::Pressure => n.pressure == neutral.pressure,
++                    NoteLane::Velocity => false,
++                };
++            if is_neutral {
++                p.circle_filled(pos2(x + 2.0, rect.bottom() - 4.0), 1.5, theme().text_dim);
++                continue;
++            }
+             let selected = self.sel.contains(&i);
+             let base_col = match self.note_lane {
+                 NoteLane::Velocity => track_col,
+@@ -2821,8 +3054,18 @@ impl PianoRoll {
+         };
+         let px = self.px_per_tick;
+         let tk = ((pos.x - rect.left()) / px).max(0.0);
+-        let hit = notes.iter().position(|n| {
+-            tk >= n.tick_start as f32 && tk < (n.tick_start + n.tick_dur.max(1)) as f32
++        // La barra más cercana bajo el puntero; si no hay, la nota que cubre ese punto.
++        let near = notes
++            .iter()
++            .enumerate()
++            .map(|(i, n)| (i, (rect.left() + n.tick_start as f32 * px + 2.0 - pos.x).abs()))
++            .filter(|(_, d)| *d <= 6.0)
++            .min_by(|a, b| a.1.total_cmp(&b.1))
++            .map(|(i, _)| i);
++        let hit = near.or_else(|| {
++            notes.iter().position(|n| {
++                tk >= n.tick_start as f32 && tk < (n.tick_start + n.tick_dur.max(1)) as f32
++            })
+         });
+         if let Some(i) = hit {
+             if resp.double_clicked() {

@@ -94,12 +94,12 @@ impl SessionView {
             ui.horizontal_wrapped(|ui| {
                 let samples_on = self.groove_detail_tab == GrooveDetailTab::Chord;
                 let params_on = self.groove_detail_tab == GrooveDetailTab::Params;
-                if ui.selectable_label(samples_on, "SAMPLES").clicked() {
+                if ui.selectable_label(samples_on, "SAMPLES").on_hover_text("Inspector: biblioteca, bloqueo/dado por parámetro y muestra del pad").clicked() {
                     self.groove_detail_tab = GrooveDetailTab::Chord;
                     self.inspector_focus = InspectorFocus::GroovePad;
                     self.inspector_bus = None;
                 }
-                if ui.selectable_label(params_on, "PARAMS").clicked() {
+                if ui.selectable_label(params_on, "PARAMS").on_hover_text("Inspector: mezcla del pad (gain, pan, mute, solo, tono, punch)").clicked() {
                     self.groove_detail_tab = GrooveDetailTab::Params;
                     self.inspector_focus = InspectorFocus::GrooveMixer;
                     self.inspector_bus = None;
@@ -632,7 +632,7 @@ impl SessionView {
                     ui.add_space(6.0);
                     // Pantalla informativa
                     let help = if self.groove_help_text.is_empty() {
-                        "Flujo Groove Machine:\n1) Elige GÉNERO y pulsa Generar.\n2) Ajusta SWING/ACCENT/HUMAN/DENSITY.\n3) Toca pads y edita el patrón en RACK/Step.\n4) Usa CAMBIO MUESTRA para rotar samples por compás.\nPasa el mouse por un control para ver su ayuda aquí.".to_string()
+                        "Flujo Groove Machine:\n1) Elige GÉNERO y pulsa Generar.\n2) Ajusta SWING/ACCENT/HUMAN/DENSITY.\n3) Toca pads y edita el patrón en RACK/Step.\n4) Usa CAMBIO MUESTRA para rotar samples por compás.\n5) Guarda en un slot rápido o envíalo A Clip Launch.\nPasa el mouse por un control para ver su ayuda aquí.".to_string()
                     } else {
                         self.groove_help_text.clone()
                     };
@@ -647,6 +647,10 @@ impl SessionView {
                             ui.label(egui::RichText::new("INFO / FLUJO").size(9.0).color(theme().accent_gold).strong());
                             ui.add_space(4.0);
                             ui.label(egui::RichText::new(help).size(10.0).color(theme().text_secondary));
+                            ui.add_space(4.0);
+                            if ui.small_button("❓ Ver guía completa").clicked() {
+                                self.open_groove_help();
+                            }
                         });
                 });
             });
@@ -756,7 +760,7 @@ impl SessionView {
                             let (rect, resp) =
                                 ui.allocate_exact_size(vec2(pad_w, pad_h), Sense::click());
                             if resp.hovered() {
-                                self.groove_help_text = "PAD: selecciona el sonido/pieza. Clic = seleccionar, doble clic = disparar. Arrastra una muestra desde el Browser para cargarla en el pad.".into();
+                                self.groove_help_text = "PAD: clic = seleccionar, doble clic = disparar. Para cargarle una muestra, selecciónalo y haz doble clic en ella en el Browser (pestaña Groove).".into();
                             }
 
                             // Drop de muestra desde Browser -> pad (B)
@@ -1277,12 +1281,14 @@ impl SessionView {
             ui.separator();
             if ui
                 .selectable_label(self.groove_follow_playhead, "Seguir")
+                .on_hover_text("La vista avanza con la reproducción")
                 .clicked()
             {
                 self.groove_follow_playhead = true;
             }
             if ui
                 .selectable_label(!self.groove_follow_playhead, "Editar")
+                .on_hover_text("La vista se queda en el compás que elijas")
                 .clicked()
             {
                 self.groove_follow_playhead = false;
@@ -1351,7 +1357,7 @@ impl SessionView {
         let row_w = (name_w + cw * cols as f32 + 2.0).min(ui.available_width());
         let (outer, resp) = ui.allocate_exact_size(vec2(row_w, row_h + 4.0), Sense::hover());
         if resp.hovered() {
-            self.groove_help_text = "RACK / PATRÓN: muestra los 16 pasos del compás del pad seleccionado. Úsalo para ver el ritmo; edita detalle en la pestaña Step.".into();
+            self.groove_help_text = "RACK / PATRÓN: pasos del pad seleccionado (altura = velocidad, contorno = ghost). Solo lectura: para editar pulsa «Abrir Step».".into();
         }
         let paint = ui.painter_at(outer);
         let x0 = outer.min.x + name_w;
@@ -1693,6 +1699,7 @@ impl SessionView {
                 ui.label(egui::RichText::new("Modo").color(theme().text_dim).size(10.0));
                 if ui
                     .selectable_label(self.groove_follow_playhead, "Seguir")
+                    .on_hover_text("La vista avanza con la reproducción")
                     .clicked()
                 {
                     self.groove_follow_playhead = true;
@@ -1734,6 +1741,7 @@ impl SessionView {
                 }
                 if ui
                     .selectable_label(!self.groove_follow_playhead, "Editar")
+                    .on_hover_text("La vista se queda en el compás que elijas")
                     .clicked()
                 {
                     self.groove_follow_playhead = false;

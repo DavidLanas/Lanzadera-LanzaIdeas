@@ -660,6 +660,10 @@ pub struct SessionView {
     pub groove_genres: Vec<String>,
     /// Frase para generar patrón (ERASE).
     pub groove_phrase: String,
+    /// Guía completa de Groove Machine: ventana, tema y búsqueda.
+    groove_help_open: bool,
+    groove_help_topic: usize,
+    groove_help_query: String,
     /// Texto de ayuda contextual mostrado en Groove Machine (hover).
     pub groove_help_text: String,
     /// Compás visible en el step grid.
@@ -876,6 +880,9 @@ impl Default for SessionView {
             groove_rev: 0,
             groove_genres: Vec::new(),
             groove_phrase: String::new(),
+            groove_help_open: false,
+            groove_help_topic: 0,
+            groove_help_query: String::new(),
             groove_help_text: String::new(),
             groove_bar: 0,
             groove_root_input: String::new(),
