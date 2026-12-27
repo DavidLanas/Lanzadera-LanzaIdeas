@@ -834,7 +834,9 @@ impl SessionState {
                                 quantize: q,
                                 ..Default::default()
                             });
-                            tr.arm = true;
+                            if crate::prefs::get(&crate::prefs::ARM_ON_CREATE) {
+                                tr.arm = true;
+                            }
                         }
                     }
                 }
@@ -865,7 +867,9 @@ impl SessionState {
             ControlCmd::LaunchScene { scene } => {
                 let s = self.resolve_scene(scene);
                 self.launch_scene(s);
-                self.record_on_armed_empty_slot(s);
+                if crate::prefs::get(&crate::prefs::RECORD_ON_SCENE) {
+                    self.record_on_armed_empty_slot(s);
+                }
             }
             ControlCmd::StopAll => self.stop_all(),
             ControlCmd::Play => self.playing = true,

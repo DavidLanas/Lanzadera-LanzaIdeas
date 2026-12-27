@@ -87,6 +87,20 @@ fn snapshot_clip(c: &Clip, track_pass: u32) -> ClipSnapshot {
             c.loop_bars.max(1) as u32 * lanzadera_core::TICKS_PER_BAR as u32,
             64,
         ),
+        notes: if kind_label == "MIDI" {
+            let len = c.loop_bars.max(1) as f32 * lanzadera_core::TICKS_PER_BAR as f32;
+            c.midi_notes
+                .iter()
+                .filter(|n| (n.tick_start as f32) < len)
+                .take(512)
+                .map(|n| {
+                    let a = n.tick_start as f32 / len;
+                    (a, (a + n.tick_dur as f32 / len).min(1.0), n.note)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
         follow_icon: follow_icon(&c.follow_action),
         muted: c.muted,
         kind_label,

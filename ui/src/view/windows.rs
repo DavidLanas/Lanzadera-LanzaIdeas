@@ -439,6 +439,7 @@ impl SessionView {
                                     }
                                 },
                                 GrooveScreenTab::Step => {
+                                    self.inspector_groove_step_extras(ui, shared);
                                     if self.groove_view == 1 || self.groove_event {
                                         self.inspector_groove_cell(ui, shared);
                                     } else {

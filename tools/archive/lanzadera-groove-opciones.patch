@@ -1,0 +1,923 @@
+diff --git a/controller/src/lib.rs b/controller/src/lib.rs
+index bf03b93..26b7220 100644
+--- a/controller/src/lib.rs
++++ b/controller/src/lib.rs
+@@ -750,6 +750,14 @@ pub fn connect_mk3(
+                             }
+                             return;
+                         }
++                        37 if b.shift_held() => {
++                            // Cicla Mixer → DEVICE → MOD (y muestra el panel).
++                            shared.mixer_device_tab_toggle.store(true, Ordering::Relaxed);
++                            if let Ok(mut p) = shared.ui_popup.lock() {
++                                *p = Some("Mixer / DEVICE / MOD".into());
++                            }
++                            return;
++                        }
+                         42 if b.shift_held() => {
+                             shared.mk3_bar_req.store(3, Ordering::Relaxed);
+                             if let Ok(mut p) = shared.ui_popup.lock() { *p = Some("Groove: ir al compás actual".into()); }
+diff --git a/core/src/config.rs b/core/src/config.rs
+index 1dd5ed7..e7a019c 100644
+--- a/core/src/config.rs
++++ b/core/src/config.rs
+@@ -86,6 +86,12 @@ pub struct Config {
+     /// Tema de apariencia: "dark" | "light" | "high_contrast" | "lynx_dark" | ...
+     #[serde(default)]
+     pub bitwig_skin_applied: bool,
++    #[serde(default = "yes")]
++    pub arm_on_create_clip: bool,
++    #[serde(default = "yes")]
++    pub record_on_scene_launch: bool,
++    #[serde(default)]
++    pub midi_clip_roll: bool,
+     #[serde(default = "default_theme_mode")]
+     pub theme_mode: String,
+     /// Densidad de la UI: "comfortable" | "compact".
+@@ -153,6 +159,9 @@ impl Default for Config {
+             toolbar_icon_size: default_toolbar_icon_size(),
+             toolbar_visible: true,
+             bitwig_skin_applied: false,
++            arm_on_create_clip: true,
++            record_on_scene_launch: true,
++            midi_clip_roll: false,
+             theme_mode: default_theme_mode(),
+             density: default_density(),
+             theme_hue: 0.0,
+diff --git a/core/src/lib.rs b/core/src/lib.rs
+index a98ab8c..97483ba 100644
+--- a/core/src/lib.rs
++++ b/core/src/lib.rs
+@@ -4,6 +4,7 @@
+ //! Sin audio ni UI: estado, comandos y primitivas de concurrencia
+ //! (TripleBuffer / Spsc) portadas textualmente de caja-core.
+ 
++pub mod prefs;
+ pub mod arrangement;
+ pub mod arrange_versions;
+ pub mod audio_state;
+diff --git a/core/src/prefs.rs b/core/src/prefs.rs
+new file mode 100644
+index 0000000..9bcc923
+--- /dev/null
++++ b/core/src/prefs.rs
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++// Copyright (C) 2026 David Lanas
++//! Preferencias de flujo que el reductor y la GUI consultan en caliente.
++//! La GUI las carga desde `config` al arrancar y las actualiza al cambiarlas.
++use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++
++/// Crear un clip vacío arma la pista.
++pub static ARM_ON_CREATE: AtomicBool = AtomicBool::new(true);
++/// Lanzar una escena graba en la pista armada con la ranura vacía.
++pub static RECORD_ON_SCENE: AtomicBool = AtomicBool::new(true);
++/// Los clips MIDI se dibujan como piano roll (si no, como onda).
++pub static MIDI_CLIP_ROLL: AtomicBool = AtomicBool::new(false);
++
++pub fn get(flag: &AtomicBool) -> bool {
++    flag.load(Relaxed)
++}
++pub fn set(flag: &AtomicBool, value: bool) {
++    flag.store(value, Relaxed);
++}
+diff --git a/core/src/session.rs b/core/src/session.rs
+index d4a1d5d..67fae4f 100644
+--- a/core/src/session.rs
++++ b/core/src/session.rs
+@@ -834,7 +834,9 @@ impl SessionState {
+                                 quantize: q,
+                                 ..Default::default()
+                             });
+-                            tr.arm = true;
++                            if crate::prefs::get(&crate::prefs::ARM_ON_CREATE) {
++                                tr.arm = true;
++                            }
+                         }
+                     }
+                 }
+@@ -865,7 +867,9 @@ impl SessionState {
+             ControlCmd::LaunchScene { scene } => {
+                 let s = self.resolve_scene(scene);
+                 self.launch_scene(s);
+-                self.record_on_armed_empty_slot(s);
++                if crate::prefs::get(&crate::prefs::RECORD_ON_SCENE) {
++                    self.record_on_armed_empty_slot(s);
++                }
+             }
+             ControlCmd::StopAll => self.stop_all(),
+             ControlCmd::Play => self.playing = true,
+diff --git a/ui/src/eq_view.rs b/ui/src/eq_view.rs
+index 2ff08de..fcec948 100644
+--- a/ui/src/eq_view.rs
++++ b/ui/src/eq_view.rs
+@@ -73,6 +73,20 @@ pub fn curve_analyzer(
+     curve_impl(ui, p, Some(rt))
+ }
+ 
++const Q_MIN: f32 = 0.15;
++const Q_MAX: f32 = 8.0;
++
++/// Perilla de Q en escala logarítmica (doble clic: 0,7).
++pub fn q_knob(ui: &mut egui::Ui, q: &mut f32) -> bool {
++    let norm = |q: f32| (q / Q_MIN).ln() / (Q_MAX / Q_MIN).ln();
++    let mut t = norm(q.clamp(Q_MIN, Q_MAX));
++    let changed = crate::widgets::knob(ui, &mut t, 0.0, 1.0, norm(0.7), "Q");
++    if changed {
++        *q = Q_MIN * (Q_MAX / Q_MIN).powf(t);
++    }
++    changed
++}
++
+ const FFT_N: usize = 2048;
+ const POINTS: usize = 160;
+ const FLOOR_DB: f32 = -84.0;
+@@ -229,19 +243,24 @@ fn curve_impl(
+ 
+     let mut changed = false;
+ 
+-    // Scroll sobre el área → Q del mid (estilo ProQ3)
+-    if resp.hovered() {
+-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+-        if scroll.abs() > 0.1 {
+-            // Más cerca del handle mid → más efecto
+-            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+-                let mid_x = x_of(p.mid_f, rect);
+-                if (pos.x - mid_x).abs() < 40.0 || scroll.abs() > 2.0 {
+-                    // rueda arriba = Q más estrecho (más “campana”)
+-                    let factor = 1.0 + (-scroll * 0.004).clamp(-0.25, 0.25);
+-                    p.mid_q = (p.mid_q * factor).clamp(0.15, 8.0);
+-                    changed = true;
+-                }
++    // La rueda ajusta Q solo si el EQ tiene el foco (clic dentro) y el puntero
++    // está encima; en cualquier otro caso desplaza el inspector como siempre.
++    let focus_id = ui.id().with("eq_wheel_focus");
++    let mut focused = ui.ctx().data(|d| d.get_temp(focus_id)).unwrap_or(false);
++    if ui.input(|i| i.pointer.any_pressed()) {
++        focused = resp.hovered();
++        ui.ctx().data_mut(|d| d.insert_temp(focus_id, focused));
++    }
++    if focused {
++        painter.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0, theme().accent));
++        if resp.hovered() {
++            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
++            if scroll != 0.0 {
++                let factor = 1.0 + (-scroll * 0.004).clamp(-0.25, 0.25);
++                p.mid_q = (p.mid_q * factor).clamp(Q_MIN, Q_MAX);
++                changed = true;
++                // Se consume para que el ScrollArea del inspector no se mueva.
++                ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+             }
+         }
+     }
+diff --git a/ui/src/patches/build_snapshot.rs b/ui/src/patches/build_snapshot.rs
+index 7b89d25..4c78cab 100644
+--- a/ui/src/patches/build_snapshot.rs
++++ b/ui/src/patches/build_snapshot.rs
+@@ -87,6 +87,20 @@ fn snapshot_clip(c: &Clip, track_pass: u32) -> ClipSnapshot {
+             c.loop_bars.max(1) as u32 * lanzadera_core::TICKS_PER_BAR as u32,
+             64,
+         ),
++        notes: if kind_label == "MIDI" {
++            let len = c.loop_bars.max(1) as f32 * lanzadera_core::TICKS_PER_BAR as f32;
++            c.midi_notes
++                .iter()
++                .filter(|n| (n.tick_start as f32) < len)
++                .take(512)
++                .map(|n| {
++                    let a = n.tick_start as f32 / len;
++                    (a, (a + n.tick_dur as f32 / len).min(1.0), n.note)
++                })
++                .collect()
++        } else {
++            Vec::new()
++        },
+         follow_icon: follow_icon(&c.follow_action),
+         muted: c.muted,
+         kind_label,
+diff --git a/ui/src/patches/clip_grid.rs b/ui/src/patches/clip_grid.rs
+index bffe4cc..affdcea 100644
+--- a/ui/src/patches/clip_grid.rs
++++ b/ui/src/patches/clip_grid.rs
+@@ -356,6 +356,19 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
+         theme::TEXT_COLOR(),
+     );
+ 
++    if resp.hover_pos().is_some_and(|p| btn_rect.contains(p)) {
++        let text = if lanzadera_core::prefs::get(&lanzadera_core::prefs::RECORD_ON_SCENE) {
++            "▶ Lanzar escena: reproduce sus clips y graba en la pista armada si su ranura está vacía"
++        } else {
++            "▶ Lanzar escena: solo reproduce sus clips (no graba)"
++        };
++        ui.ctx().data_mut(|d| {
++            d.insert_temp(
++                egui::Id::new("hover_hint"),
++                crate::view::HoverHint::simple(text),
++            )
++        });
++    }
+     if resp.clicked() {
+         if let Some(pos) = resp.interact_pointer_pos() {
+             if btn_rect.contains(pos) {
+@@ -978,15 +991,27 @@ fn clip_cell(
+             FontId::proportional(theme::FONT_BASE),
+             paint(name_col),
+         );
+-        // Leyenda tipo de clip (Audio/MIDI) abajo a la derecha, sin pisar el nombre
++        // Leyenda Audio/MIDI arriba al centro; se corre si el nombre es largo.
+         if matches!(x.kind_label, "Audio" | "MIDI") {
+-            ui.painter().text(
+-                rect.right_bottom() + Vec2::new(-5.0, -9.0),
+-                Align2::RIGHT_BOTTOM,
+-                x.kind_label,
+-                FontId::proportional(9.0),
+-                paint(Color32::from_rgb(235, 236, 240)),
+-            );
++            let name_w = ui.fonts(|f| {
++                f.layout_no_wrap(
++                    x.name.clone(),
++                    FontId::proportional(theme::FONT_BASE),
++                    Color32::WHITE,
++                )
++                .size()
++                .x
++            });
++            let cx = rect.center().x.max(rect.left() + 26.0 + name_w + 18.0);
++            if cx < rect.right() - 48.0 {
++                ui.painter().text(
++                    Pos2::new(cx, rect.top() + 5.0),
++                    Align2::CENTER_TOP,
++                    x.kind_label,
++                    FontId::proportional(9.0),
++                    paint(crate::bitwig::text_on(track_tint)),
++                );
++            }
+         }
+         if x.muted {
+             ui.painter().text(
+@@ -1027,6 +1052,31 @@ fn clip_cell(
+                     ui.painter().rect_filled(cell, 2.0, paint(col));
+                 }
+             }
++        } else if !x.notes.is_empty()
++            && lanzadera_core::prefs::get(&lanzadera_core::prefs::MIDI_CLIP_ROLL)
++        {
++            // Mini piano roll, como los clips MIDI de Bitwig.
++            let area = Rect::from_min_max(
++                Pos2::new(rect.left() + 4.0, rect.top() + 26.0),
++                Pos2::new(rect.right() - 4.0, (rect.bottom() - 11.0).max(rect.top() + 30.0)),
++            );
++            let lo = x.notes.iter().map(|n| n.2).min().unwrap_or(48);
++            let hi = x.notes.iter().map(|n| n.2).max().unwrap_or(72);
++            // Al menos una octava, para que un solo tono no llene todo el clip.
++            let span = f32::from(hi - lo).max(11.0) + 1.0;
++            let base = f32::from(lo) - (span - f32::from(hi - lo) - 1.0) * 0.5;
++            let h = (area.height() / span).clamp(1.5, 5.0);
++            let col = paint(Color32::from_rgb(232, 234, 238));
++            for &(a, b, note) in &x.notes {
++                let y = area.bottom() - (f32::from(note) - base + 0.5) / span * area.height();
++                let x0 = area.left() + a * area.width();
++                let x1 = (area.left() + b * area.width() - 0.5).max(x0 + 1.5);
++                ui.painter().rect_filled(
++                    Rect::from_min_max(Pos2::new(x0, y - h * 0.5), Pos2::new(x1, y + h * 0.5)),
++                    0.0,
++                    col,
++                );
++            }
+         } else if !x.peaks.is_empty() {
+             let wv_l = rect.left() + 24.0;
+             let wv_t = rect.top() + 18.0;
+diff --git a/ui/src/patches/session_snapshot.rs b/ui/src/patches/session_snapshot.rs
+index 4753264..33fc09c 100644
+--- a/ui/src/patches/session_snapshot.rs
++++ b/ui/src/patches/session_snapshot.rs
+@@ -21,6 +21,8 @@ pub struct ClipSnapshot {
+     pub loop_bars: u8,
+     pub quantize_bars: u8,
+     pub peaks: Vec<f32>,
++    /// Notas para el dibujo tipo piano roll: (inicio, fin) 0..1 y nota MIDI.
++    pub notes: Vec<(f32, f32, u8)>,
+     pub follow_icon: Option<&'static str>,
+     pub muted: bool,
+     pub kind_label: &'static str,
+@@ -39,6 +41,7 @@ impl Default for ClipSnapshot {
+             loop_bars: 0,
+             quantize_bars: 0,
+             peaks: Vec::new(),
++            notes: Vec::new(),
+             follow_icon: None,
+             muted: false,
+             kind_label: "",
+diff --git a/ui/src/view.rs b/ui/src/view.rs
+index 580e0f0..3c067e1 100644
+--- a/ui/src/view.rs
++++ b/ui/src/view.rs
+@@ -1004,7 +1004,13 @@ impl Default for SessionView {
+             scan_rx: None,
+             midi_last_poll: 0.0,
+             ui_scale_edit: 1.0,
+-            theme_mode: crate::theme::ExtendedThemeMode::from_str(&cfg.theme_mode),
++            theme_mode: {
++                use lanzadera_core::prefs;
++                prefs::set(&prefs::ARM_ON_CREATE, cfg.arm_on_create_clip);
++                prefs::set(&prefs::RECORD_ON_SCENE, cfg.record_on_scene_launch);
++                prefs::set(&prefs::MIDI_CLIP_ROLL, cfg.midi_clip_roll);
++                crate::theme::ExtendedThemeMode::from_str(&cfg.theme_mode)
++            },
+             footer_audio_on: false,
+             density: crate::theme::Density::from_str(&cfg.density),
+             autosave_pending: false,
+@@ -2443,6 +2449,14 @@ impl SessionView {
+         }
+         if let Some((t, s)) = actions.create_and_record_clip {
+             let t = map_t(t);
++            // «Grabar» siempre necesita la pista armada, aunque crear vacío no arme.
++            let armed = {
++                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
++                st.tracks.get(t).is_some_and(|tr| tr.arm)
++            };
++            if !armed {
++                shared.apply_control(ControlCmd::ToggleArm { track: t as u8 });
++            }
+             shared.apply_control(ControlCmd::CreateClip {
+                 track: t as u8,
+                 scene: s as u8,
+@@ -4787,3 +4801,14 @@ mod tests {
+         assert_eq!(p, egui::pos2(area.min.x, area.min.y));
+     }
+ }
++
++/// Cambia una opción de flujo, la guarda en la configuración y la aplica al instante.
++pub(crate) fn set_flow_pref(flag: &'static std::sync::atomic::AtomicBool, value: bool) {
++    use lanzadera_core::prefs;
++    prefs::set(flag, value);
++    lanzadera_core::config::update(|c| {
++        c.arm_on_create_clip = prefs::get(&prefs::ARM_ON_CREATE);
++        c.record_on_scene_launch = prefs::get(&prefs::RECORD_ON_SCENE);
++        c.midi_clip_roll = prefs::get(&prefs::MIDI_CLIP_ROLL);
++    });
++}
+diff --git a/ui/src/view/dialogs.rs b/ui/src/view/dialogs.rs
+index 60d2e74..8c3e7d4 100644
+--- a/ui/src/view/dialogs.rs
++++ b/ui/src/view/dialogs.rs
+@@ -486,6 +486,31 @@ impl SessionView {
+     }
+ 
+     pub(super) fn prefs_look(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
++        {
++            use lanzadera_core::prefs;
++            ui.label(egui::RichText::new("Clips y grabación").strong());
++            let mut arm = prefs::get(&prefs::ARM_ON_CREATE);
++            if ui.checkbox(&mut arm, "Crear un clip vacío arma la pista").changed() {
++                super::set_flow_pref(&prefs::ARM_ON_CREATE, arm);
++            }
++            let mut rec = prefs::get(&prefs::RECORD_ON_SCENE);
++            if ui
++                .checkbox(&mut rec, "Lanzar escena graba en la pista armada (ranura vacía)")
++                .changed()
++            {
++                super::set_flow_pref(&prefs::RECORD_ON_SCENE, rec);
++            }
++            let mut roll = prefs::get(&prefs::MIDI_CLIP_ROLL);
++            ui.horizontal(|ui| {
++                ui.label("Dibujo de clips MIDI:");
++                let a = ui.selectable_value(&mut roll, false, "Onda").changed();
++                let b = ui.selectable_value(&mut roll, true, "Piano roll").changed();
++                if a || b {
++                    super::set_flow_pref(&prefs::MIDI_CLIP_ROLL, roll);
++                }
++            });
++            ui.separator();
++        }
+         ui.label(egui::RichText::new("Tema").strong());
+         let mut mode = self.theme_mode;
+         egui::ComboBox::from_id_source("theme_mode")
+diff --git a/ui/src/view/groove/help.rs b/ui/src/view/groove/help.rs
+index b5d6df2..b95b94f 100644
+--- a/ui/src/view/groove/help.rs
++++ b/ui/src/view/groove/help.rs
+@@ -110,7 +110,10 @@ const TOPICS: &[Topic] = &[
+     Topic { title: "6 · Rack / Patrón", sections: &[
+         ("Qué muestra", &[
+             ("", "La tira de pasos del pad seleccionado. La altura de cada barra es la velocidad; una barra solo con contorno es un golpe ghost (suave). Las líneas marcan compases."),
+-            ("Mouse", "Esta tira es solo de lectura: los clics no editan. Para editar usa Abrir Step."),
++            ("Clic izquierdo", "Pone o quita un paso del pad seleccionado."),
++            ("Arrastrar vertical", "Cambia la velocidad de un paso que ya existe."),
++            ("Clic derecho", "Marca o quita ghost."),
++            ("Clic rueda central", "Con clip vinculado, edita solo esa repetición."),
+         ]),
+         ("Botones", &[
+             ("Seguir", "La vista avanza sola con la reproducción."),
+@@ -176,6 +179,7 @@ const TOPICS: &[Topic] = &[
+             ("Cambio de muestra", "Al toque o cada 1 a 4 compases."),
+         ]),
+         ("En la pestaña Step", &[
++            ("Arriba", "En Step el inspector muestra además Patrones (A1 a B16), Síntesis por celda y Muestras."),
+             ("Patrón / Step", "En Piano Roll el inspector muestra los ajustes del patrón: groove, compases, semilla, género, Generar, Regenerar y Exportar .mid."),
+             ("Rack / EVENT", "Muestra los parámetros del pad (esta misma vista)."),
+         ]),
+diff --git a/ui/src/view/groove/inspectors.rs b/ui/src/view/groove/inspectors.rs
+index b88af1f..e9300f9 100644
+--- a/ui/src/view/groove/inspectors.rs
++++ b/ui/src/view/groove/inspectors.rs
+@@ -912,6 +912,83 @@ impl SessionView {
+         );
+         ui.separator();
+ 
++        self.groove_cell_synth(ui, shared);
++        ui.separator();
++
++        // ── Banco de la celda (clic = fijar + escuchar) ──
++        ui.separator();
++        // ── Acciones globales / cambio de muestra de celda (debajo de síntesis) ──
++        ui.label(
++            egui::RichText::new("Todas las celdas")
++                .color(theme().accent)
++                .size(12.0),
++        );
++        ui.horizontal_wrapped(|ui| {
++            if ui.button("🎲 All roll").clicked() {
++                shared.chords_all_roll();
++                self.msg = "All roll: las celdas vuelven a tirar el dado".to_string();
++            }
++            if ui.button("🔒 All lock").clicked() {
++                shared.chords_all_lock();
++                self.msg = "All lock: kit congelado".to_string();
++            }
++            if ui.button("💥 Todos golpe").clicked() {
++                for p in 0..lanzadera_engine::groove_kit::NUM_CELLS as u8 {
++                    shared.apply_control(ControlCmd::LivePadOn { pad: p, vel: 100 });
++                }
++            }
++        });
++        ui.add_space(4.0);
++        ui.label(
++            egui::RichText::new("Cambio de muestra de la celda")
++                .color(theme().accent)
++                .size(12.0),
++        );
++        ui.label(
++            egui::RichText::new("Cada cuánto re-tira el dado de muestra (por defecto 4c)")
++                .size(10.0)
++                .color(theme().text_dim),
++        );
++        ui.horizontal_wrapped(|ui| {
++            for (bars, lbl) in [
++                (0u8, "Al toque"),
++                (1, "1c"),
++                (2, "2c"),
++                (3, "3c"),
++                (4, "4c"),
++            ] {
++                let on = c.rate == bars;
++                let tip = if bars == 0 {
++                    "Cambia la muestra en cada golpe (dado activo)".to_string()
++                } else {
++                    format!("Re-tirar el dado cada {} compases", bars)
++                };
++                if ui
++                    .add(egui::Button::new(lbl).fill(if on { theme().accent } else { theme().panel }))
++                    .on_hover_text(tip)
++                    .clicked()
++                {
++                    shared.kit.set_rate(pad, bars);
++                    self.msg = if bars == 0 {
++                        "Muestra: al toque".to_string()
++                    } else {
++                        format!("Muestra: cambia cada {} compases", bars)
++                    };
++                }
++            }
++        });
++
++        self.groove_cell_samples(ui, shared);
++    }
++
++    /// Síntesis por celda (muestra, pitch, decay, filtro) del pad seleccionado.
++    fn groove_cell_synth(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
++        use caja_core::kit::{is_lock, ParamCfg, P_DECAY, P_FILTER, P_PITCH, P_SAMPLE};
++        use lanzadera_engine::caja_drums::engine::{cutoff_hz, decay_seconds, pitch_semitones};
++        let pad = self.groove_sel_pad.min(24);
++        let kit = shared.kit.clone();
++        let c = kit.snapshot_cfg()[pad].clone();
++        let mode = kit.snapshot_live().get(pad).map(|l| l.mode).unwrap_or(0);
+         // ── Síntesis por celda (arriba) con locks alrededor de cada parámetro ──
+         ui.label(
+             egui::RichText::new("Síntesis por celda")
+@@ -1008,71 +1085,13 @@ impl SessionView {
+             kit.set_param(pad, idx, pc);
+         }
+ 
+-        ui.separator();
+-
+-        // ── Banco de la celda (clic = fijar + escuchar) ──
+-        ui.separator();
+-        // ── Acciones globales / cambio de muestra de celda (debajo de síntesis) ──
+-        ui.label(
+-            egui::RichText::new("Todas las celdas")
+-                .color(theme().accent)
+-                .size(12.0),
+-        );
+-        ui.horizontal_wrapped(|ui| {
+-            if ui.button("🎲 All roll").clicked() {
+-                shared.chords_all_roll();
+-                self.msg = "All roll: las celdas vuelven a tirar el dado".to_string();
+-            }
+-            if ui.button("🔒 All lock").clicked() {
+-                shared.chords_all_lock();
+-                self.msg = "All lock: kit congelado".to_string();
+-            }
+-            if ui.button("💥 Todos golpe").clicked() {
+-                for p in 0..lanzadera_engine::groove_kit::NUM_CELLS as u8 {
+-                    shared.apply_control(ControlCmd::LivePadOn { pad: p, vel: 100 });
+-                }
+-            }
+-        });
+-        ui.add_space(4.0);
+-        ui.label(
+-            egui::RichText::new("Cambio de muestra de la celda")
+-                .color(theme().accent)
+-                .size(12.0),
+-        );
+-        ui.label(
+-            egui::RichText::new("Cada cuánto re-tira el dado de muestra (por defecto 4c)")
+-                .size(10.0)
+-                .color(theme().text_dim),
+-        );
+-        ui.horizontal_wrapped(|ui| {
+-            for (bars, lbl) in [
+-                (0u8, "Al toque"),
+-                (1, "1c"),
+-                (2, "2c"),
+-                (3, "3c"),
+-                (4, "4c"),
+-            ] {
+-                let on = c.rate == bars;
+-                let tip = if bars == 0 {
+-                    "Cambia la muestra en cada golpe (dado activo)".to_string()
+-                } else {
+-                    format!("Re-tirar el dado cada {} compases", bars)
+-                };
+-                if ui
+-                    .add(egui::Button::new(lbl).fill(if on { theme().accent } else { theme().panel }))
+-                    .on_hover_text(tip)
+-                    .clicked()
+-                {
+-                    shared.kit.set_rate(pad, bars);
+-                    self.msg = if bars == 0 {
+-                        "Muestra: al toque".to_string()
+-                    } else {
+-                        format!("Muestra: cambia cada {} compases", bars)
+-                    };
+-                }
+-            }
+-        });
++    }
+ 
++    /// Muestra actual, banco de la celda y favoritos del pad seleccionado.
++    fn groove_cell_samples(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
++        let pad = self.groove_sel_pad.min(24);
++        let c = shared.kit.snapshot_cfg()[pad].clone();
++        let current = shared.chords_current_sample(pad);
+         ui.separator();
+         // ── Muestra actual: dado, fijar, favorito ──
+         ui.label(egui::RichText::new("Muestra").color(theme().accent).size(12.0));
+@@ -1243,4 +1262,73 @@ impl SessionView {
+                 }
+             });
+     }
++
++    /// Patrones A1…B16, síntesis y muestras, para el inspector de la pestaña Step.
++    pub(in crate::view) fn inspector_groove_step_extras(
++        &mut self,
++        ui: &mut egui::Ui,
++        shared: &Arc<SessionShared>,
++    ) {
++        let (active, filled, names) = match &self.groove_snap {
++            Some(s) => (s.active, s.filled, s.names.clone()),
++            None => return,
++        };
++        egui::CollapsingHeader::new("Patrones")
++            .default_open(true)
++            .show(ui, |ui| {
++                for (bank, letter) in ["A", "B"].iter().enumerate() {
++                    egui::Grid::new(("gm_step_patterns", bank))
++                        .num_columns(8)
++                        .spacing(vec2(2.0, 2.0))
++                        .show(ui, |ui| {
++                            for i in 0..16 {
++                                let slot = bank * 16 + i;
++                                let tag = format!("{letter}{}", i + 1);
++                                let col = if slot == active {
++                                    theme().accent
++                                } else if filled[slot] {
++                                    theme().surface_3
++                                } else {
++                                    theme().surface_0
++                                };
++                                let resp = crate::bitwig::button(
++                                    ui,
++                                    &tag,
++                                    true,
++                                    col,
++                                    vec2(27.0, 20.0),
++                                    true,
++                                );
++                                let hint = if names[slot].is_empty() {
++                                    tag.clone()
++                                } else {
++                                    format!("{tag} · {}", names[slot])
++                                };
++                                if resp.on_hover_text(hint).clicked() {
++                                    shared.select_groove_pattern(slot);
++                                }
++                                if i % 8 == 7 {
++                                    ui.end_row();
++                                }
++                            }
++                        });
++                    ui.add_space(3.0);
++                }
++            });
++        let pad = self.groove_sel_pad.min(24);
++        ui.label(
++            egui::RichText::new(format!("Pad {} · {}", pad + 1, groove_pad_name(pad)))
++                .color(theme().accent)
++                .size(11.0),
++        );
++        egui::CollapsingHeader::new("Síntesis por celda")
++            .id_source("gm_step_synth")
++            .default_open(false)
++            .show(ui, |ui| self.groove_cell_synth(ui, shared));
++        egui::CollapsingHeader::new("Muestras")
++            .id_source("gm_step_samples")
++            .default_open(false)
++            .show(ui, |ui| self.groove_cell_samples(ui, shared));
++        ui.separator();
++    }
+ }
+diff --git a/ui/src/view/groove/ui.rs b/ui/src/view/groove/ui.rs
+index 8167c8c..a4b9cb4 100644
+--- a/ui/src/view/groove/ui.rs
++++ b/ui/src/view/groove/ui.rs
+@@ -55,7 +55,10 @@ impl SessionView {
+             *hover_bus = Some(BusFocus::Groove);
+             self.hover_hint = HoverHint::simple("Volumen master de Groove Machine");
+         }
+-        if resp.response.clicked() {
++        // El marco no recibe clics por sí solo: se mira el puntero sobre toda la tira.
++        let pressed = ui.rect_contains_pointer(resp.response.rect)
++            && ui.input(|i| i.pointer.primary_pressed());
++        if pressed {
+             self.inspector_bus = Some(BusFocus::Groove);
+             self.inspector_focus = InspectorFocus::None;
+         }
+@@ -1355,9 +1358,9 @@ impl SessionView {
+         let avail_w = (ui.available_width() - name_w - 10.0).max(80.0);
+         let cw = ((avail_w / cols.max(1) as f32).floor()).clamp(12.0, 58.0);
+         let row_w = (name_w + cw * cols as f32 + 2.0).min(ui.available_width());
+-        let (outer, resp) = ui.allocate_exact_size(vec2(row_w, row_h + 4.0), Sense::hover());
++        let (outer, resp) = ui.allocate_exact_size(vec2(row_w, row_h + 4.0), Sense::click_and_drag());
+         if resp.hovered() {
+-            self.groove_help_text = "RACK / PATRÓN: pasos del pad seleccionado (altura = velocidad, contorno = ghost). Solo lectura: para editar pulsa «Abrir Step».".into();
++            self.groove_help_text = "RACK / PATRÓN: clic pone o quita un paso, arrastrar cambia la velocidad, clic derecho marca ghost, rueda central edita solo esa repetición. Altura = velocidad.".into();
+         }
+         let paint = ui.painter_at(outer);
+         let x0 = outer.min.x + name_w;
+@@ -1426,6 +1429,61 @@ impl SessionView {
+                 );
+             }
+         }
++
++        // ── Edición directa en la fila (mismos gestos que la pestaña Step) ──
++        let cell_at = |pos: Pos2| -> Option<usize> {
++            if pos.x < x0 || pos.y < y0 || pos.y > y0 + row_h {
++                return None;
++            }
++            let c = ((pos.x - x0) / cw) as usize;
++            (c < cols && first + c < total_steps).then_some(first + c)
++        };
++        let origin = ui.input(|i| i.pointer.press_origin());
++        // Al empezar a editar la vista deja de seguir, para que no se mueva el compás.
++        if resp.is_pointer_button_down_on() && origin.and_then(cell_at).is_some() {
++            self.groove_follow_playhead = false;
++        }
++        if resp.drag_started_by(egui::PointerButton::Primary) {
++            if let Some(st) = origin.and_then(cell_at) {
++                let cell = pattern.cell[pc][st];
++                self.groove_drag = Some((pc, st, i32::from(cell.vel), cell.on()));
++            }
++        }
++        if resp.dragged_by(egui::PointerButton::Primary) {
++            if let (Some(d), Some(pos), Some(o)) =
++                (self.groove_drag, resp.interact_pointer_pos(), origin)
++            {
++                if d.3 {
++                    shared
++                        .groove
++                        .set_cell_vel(d.0, d.1, d.2 + ((o.y - pos.y) * 1.3) as i32);
++                }
++            }
++        }
++        if resp.drag_stopped() {
++            self.groove_drag = None;
++        }
++        if resp.clicked_by(egui::PointerButton::Primary) {
++            if let Some(st) = resp.interact_pointer_pos().and_then(cell_at) {
++                shared.groove.toggle_cell(pc, st);
++            }
++        }
++        if resp.secondary_clicked() {
++            if let Some(st) = resp.interact_pointer_pos().and_then(cell_at) {
++                shared.groove.toggle_ghost(pc, st);
++            }
++        }
++        if resp.clicked_by(egui::PointerButton::Middle) {
++            if let Some(st) = resp.interact_pointer_pos().and_then(cell_at) {
++                match self.groove_edit_clip {
++                    Some((tr, sc)) => {
++                        let (pid, step) = groove_make_unique_for_clip_step(shared, tr, sc, pc, st);
++                        cycle_groove_cell_shared(shared, pid, pc, step);
++                    }
++                    None => shared.groove.toggle_cell(pc, st),
++                }
++            }
++        }
+     }
+ 
+     pub(in crate::view) fn groove_mixer_tab(
+diff --git a/ui/src/view/inspector/clip.rs b/ui/src/view/inspector/clip.rs
+index a996855..d03387e 100644
+--- a/ui/src/view/inspector/clip.rs
++++ b/ui/src/view/inspector/clip.rs
+@@ -422,20 +422,24 @@ impl SessionView {
+                     );
+                     ui.horizontal(|ui| {
+                         ui.label("Nombre");
++                        self.row_help(ui, "Clip · Nombre: cómo se muestra en la celda del launcher.");
+                         changed |= ui.text_edit_singleline(&mut c.name).changed();
+                     });
+                     ui.horizontal(|ui| {
+                         ui.label("Mute");
++                        self.row_help(ui, "Clip · Mute: el clip sigue su curso pero no suena.");
+                         changed |= ui.checkbox(&mut c.muted, "Silenciado").changed();
+                     });
+                     ui.horizontal(|ui| {
+                         ui.label("Loop (compases)");
++                        self.row_help(ui, "Clip · Loop: largo del clip en compases (1 a 255). Para mover el inicio usa la barra de loop del Piano Roll.");
+                         changed |= ui
+                             .add(egui::DragValue::new(&mut c.loop_bars).range(1..=255))
+                             .changed();
+                     });
+                     ui.horizontal(|ui| {
+                         ui.label("Repeticiones (0=∞)");
++                        self.row_help(ui, "Clip · Repeticiones: vueltas que suena antes de detenerse o aplicar Follow. 0 = sin fin.");
+                         changed |= ui
+                             .add(egui::DragValue::new(&mut c.loop_count).range(0..=64))
+                             .changed();
+@@ -443,6 +447,7 @@ impl SessionView {
+                     // Loop steps (patrón por pasadas 1..8)
+                     ui.horizontal(|ui| {
+                         ui.label("Pasos loop");
++                        self.row_help(ui, "Clip · Pasos loop: patrón por vueltas (1 a 8). Con 2 o más eliges en qué vueltas suena y en cuáles calla.");
+                         let mut len = c.loop_steps.len as i32;
+                         let resp = ui.add(egui::DragValue::new(&mut len).range(1..=8));
+                         if resp.changed() {
+@@ -475,6 +480,7 @@ impl SessionView {
+                     }
+                     ui.horizontal(|ui| {
+                         ui.label("Quantize");
++                        self.row_help(ui, "Clip · Quantize: momento en que arranca o se detiene al lanzarlo (por ejemplo, al próximo compás).");
+                         egui::ComboBox::from_id_source("clip_q")
+                             .selected_text(q_label(c.quantize))
+                             .show_ui(ui, |ui| {
+@@ -486,6 +492,7 @@ impl SessionView {
+                     });
+                     ui.horizontal(|ui| {
+                         ui.label("Launch");
++                        self.row_help(ui, "Clip · Launch: cómo responde al botón (Trigger lanza; los otros modos cambian qué pasa al pulsar o soltar).");
+                         egui::ComboBox::from_id_source("clip_launch")
+                             .selected_text(format!("{:?}", c.launch_mode))
+                             .show_ui(ui, |ui| {
+@@ -504,6 +511,7 @@ impl SessionView {
+                     });
+                     ui.horizontal(|ui| {
+                         ui.label("Follow");
++                        self.row_help(ui, "Clip · Follow: qué se lanza solo cuando este clip termina sus repeticiones.");
+                         // El destino elegido se conserva al reabrir el combo.
+                         let jump_dest = match c.follow_action {
+                             FollowAction::JumpTo(n) => n,
+@@ -555,6 +563,7 @@ impl SessionView {
+                     );
+                     ui.horizontal(|ui| {
+                         ui.label("Seed");
++                        self.row_help(ui, "Clip · Seed: fija el azar de las notas con probabilidad. La misma semilla repite el mismo resultado.");
+                         let mut seed = c.seed as i64;
+                         if ui
+                             .add(
+@@ -1249,7 +1258,10 @@ impl SessionView {
+             ui.horizontal_wrapped(|ui| {
+                 ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                 eq_changed |= widgets::knob(ui, &mut eq_p.lo, -15.0, 15.0, 0.0, "Low");
+-                eq_changed |= widgets::knob(ui, &mut eq_p.mid, -15.0, 15.0, 0.0, "Mid");
++                ui.vertical(|ui| {
++                    eq_changed |= widgets::knob(ui, &mut eq_p.mid, -15.0, 15.0, 0.0, "Mid");
++                    eq_changed |= eq_view::q_knob(ui, &mut eq_p.mid_q);
++                });
+                 eq_changed |= widgets::knob(ui, &mut eq_p.hi, -15.0, 15.0, 0.0, "High");
+             });
+             ui.horizontal(|ui| {
+@@ -1450,3 +1462,16 @@ impl SessionView {
+         }
+     }
+ }
++
++impl SessionView {
++    /// Muestra la ayuda en el panel informativo al pasar por cualquier punto de la fila.
++    fn row_help(&mut self, ui: &egui::Ui, text: &str) {
++        let row = egui::Rect::from_x_y_ranges(
++            ui.max_rect().x_range(),
++            ui.min_rect().expand(3.0).y_range(),
++        );
++        if ui.rect_contains_pointer(row) {
++            self.hover_hint = HoverHint::simple(text);
++        }
++    }
++}
+diff --git a/ui/src/view/inspector/track.rs b/ui/src/view/inspector/track.rs
+index 83d0488..8033b78 100644
+--- a/ui/src/view/inspector/track.rs
++++ b/ui/src/view/inspector/track.rs
+@@ -326,7 +326,10 @@ impl SessionView {
+         changed |= eq_view::curve_analyzer(ui, &mut p, &shared.rt);
+         ui.horizontal_wrapped(|ui| {
+             changed |= widgets::knob(ui, &mut p.lo, -15.0, 15.0, 0.0, "Low");
+-            changed |= widgets::knob(ui, &mut p.mid, -15.0, 15.0, 0.0, "Mid");
++            ui.vertical(|ui| {
++                changed |= widgets::knob(ui, &mut p.mid, -15.0, 15.0, 0.0, "Mid");
++                changed |= eq_view::q_knob(ui, &mut p.mid_q);
++            });
+             changed |= widgets::knob(ui, &mut p.hi, -15.0, 15.0, 0.0, "High");
+         });
+         ui.horizontal(|ui| {
+diff --git a/ui/src/view/top_bar.rs b/ui/src/view/top_bar.rs
+index 56c095d..84093d7 100644
+--- a/ui/src/view/top_bar.rs
++++ b/ui/src/view/top_bar.rs
+@@ -133,7 +133,7 @@ impl SessionView {
+                     let est_widths = lanzadera_core::widths_for_groups(|g| match g {
+                         lanzadera_core::ToolbarGroup::Transport => 620,
+                         lanzadera_core::ToolbarGroup::Master => 140,
+-                        lanzadera_core::ToolbarGroup::Record => 150,
++                        lanzadera_core::ToolbarGroup::Record => 222,
+                         lanzadera_core::ToolbarGroup::Snap => 70,
+                         lanzadera_core::ToolbarGroup::Windows => 0,
+                         lanzadera_core::ToolbarGroup::File => 210,
+@@ -777,6 +777,34 @@ impl SessionView {
+             .arranger_capture
+             .load(std::sync::atomic::Ordering::Relaxed);
+         let rec_active = if arranger { master_rec } else { arrange_armed };
++        // Accesos directos a las opciones de grabación (también en Preferencias).
++        {
++            use lanzadera_core::prefs;
++            for (flag, icon, on_text, off_text) in [
++                (
++                    &prefs::ARM_ON_CREATE,
++                    "+●",
++                    "Crear clip vacío ARMA la pista · clic para desactivar",
++                    "Crear clip vacío NO arma la pista · clic para activar",
++                ),
++                (
++                    &prefs::RECORD_ON_SCENE,
++                    "▶●",
++                    "Lanzar escena GRABA en la pista armada · clic para solo lanzar",
++                    "Lanzar escena SOLO reproduce · clic para que también grabe",
++                ),
++            ] {
++                let on = prefs::get(flag);
++                let resp = crate::bitwig::button(ui, icon, on, theme().accent, vec2(32.0, 28.0), true);
++                if resp.clicked() {
++                    super::set_flow_pref(flag, !on);
++                }
++                if resp.hovered() {
++                    self.hover_hint = HoverHint::simple(if on { on_text } else { off_text });
++                }
++            }
++        }
++        ui.add_space(4.0);
+         let section_label = "Rec Arrange";
+         ui.vertical(|ui| {
+             ui.spacing_mut().item_spacing.y = 1.0;
+diff --git a/ui/src/view/windows.rs b/ui/src/view/windows.rs
+index 22f33dc..04b66ad 100644
+--- a/ui/src/view/windows.rs
++++ b/ui/src/view/windows.rs
+@@ -439,6 +439,7 @@ impl SessionView {
+                                     }
+                                 },
+                                 GrooveScreenTab::Step => {
++                                    self.inspector_groove_step_extras(ui, shared);
+                                     if self.groove_view == 1 || self.groove_event {
+                                         self.inspector_groove_cell(ui, shared);
+                                     } else {

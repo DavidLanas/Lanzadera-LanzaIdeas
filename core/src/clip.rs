@@ -142,7 +142,8 @@ pub struct HiddenPoint {
 
 impl Clip {
     /// Mueve los bordes del loop en compases enteros (positivo = a la derecha).
-    /// `d_start == d_end` desplaza el loop sin cambiar su largo. No borra nada.
+    /// `d_start == d_end` desplaza el loop sin cambiar su largo.
+    /// Solo mueve el rango del loop: notas/expresiones mantienen su posición absoluta.
     /// `tempo_bpm` sirve para correr también el inicio del audio del clip.
     /// Devuelve `false` si no hubo cambios.
     pub fn move_loop_edges(&mut self, d_start: i32, d_end: i32, tempo_bpm: f64) -> bool {
@@ -155,71 +156,16 @@ impl Clip {
             d_start = d_start.max(-room);
         }
         let new_len = (old_len - d_start + d_end).clamp(1, 255);
-        if d_start == 0 && new_len == old_len {
+        let new_start = self.loop_start_bar + d_start;
+        if new_start == self.loop_start_bar && new_len == old_len {
             return false;
         }
         self.loop_bars = new_len as u8;
-        if d_start == 0 {
-            return true;
-        }
-        self.loop_start_bar += d_start;
+        self.loop_start_bar = new_start;
         if self.audio_path.is_some() {
             self.loop_start_sec = (self.loop_start_sec as f64 + d_start as f64 * bar_sec).max(0.0) as f32;
         }
-        let shift = d_start as i64 * TICKS_PER_BAR as i64;
-
-        let notes: Vec<(i64, MidiNote)> = std::mem::take(&mut self.midi_notes)
-            .into_iter()
-            .map(|n| (n.tick_start as i64 - shift, n))
-            .chain(
-                std::mem::take(&mut self.hidden_notes)
-                    .into_iter()
-                    .map(|h| (h.offset - shift, h.note)),
-            )
-            .collect();
-        for (pos, mut note) in notes {
-            if pos >= 0 {
-                note.tick_start = pos as u32;
-                self.midi_notes.push(note);
-            } else {
-                self.hidden_notes.push(HiddenNote { offset: pos, note });
-            }
-        }
-        self.midi_notes.sort_by_key(|n| n.tick_start);
-
-        let mut hidden = std::mem::take(&mut self.hidden_points);
-        for h in &mut hidden {
-            h.offset -= shift;
-        }
-        for lane in &mut self.automation {
-            let target = lane.target.clone();
-            let mut keep = Vec::new();
-            for mut p in std::mem::take(&mut lane.points) {
-                let pos = p.tick as i64 - shift;
-                if pos >= 0 {
-                    p.tick = pos as u64;
-                    keep.push(p);
-                } else {
-                    hidden.push(HiddenPoint { target: target.clone(), offset: pos, value: p.value, curve: p.curve });
-                }
-            }
-            let mut i = 0;
-            while i < hidden.len() {
-                if hidden[i].target == target && hidden[i].offset >= 0 {
-                    let h = hidden.remove(i);
-                    keep.push(crate::arrangement::AutomationPoint {
-                        tick: h.offset as u64,
-                        value: h.value,
-                        curve: h.curve,
-                    });
-                } else {
-                    i += 1;
-                }
-            }
-            keep.sort_by_key(|p| p.tick);
-            lane.points = keep;
-        }
-        self.hidden_points = hidden;
+        // Importante: no se desplazan notas ni puntos de automatización; solo se mueve el loop.
         true
     }
 
@@ -445,27 +391,32 @@ mod loop_edge_tests {
     }
 
     #[test]
-    fn de_nueve_compases_quedan_del_2_al_9_y_se_recupera() {
+    fn mover_inicio_no_desplaza_notas() {
         let mut c = clip(9);
         assert!(c.move_loop_edges(1, 0, 120.0));
         assert_eq!((c.loop_bars, c.loop_start_bar), (8, 1));
-        assert_eq!((c.midi_notes[0].note, c.midi_notes[0].tick_start), (61, 0));
-        assert_eq!(c.hidden_notes.len(), 1);
+        // Las notas no se mueven: siguen en su tick absoluto.
+        assert_eq!((c.midi_notes[0].note, c.midi_notes[0].tick_start), (60, 0));
+        assert_eq!((c.midi_notes[1].note, c.midi_notes[1].tick_start), (61, TICKS_PER_BAR as u32));
+        assert!(c.hidden_notes.is_empty());
         c.move_loop_edges(-1, 0, 120.0);
         assert_eq!((c.loop_bars, c.loop_start_bar), (9, 0));
         assert_eq!(c.midi_notes.len(), 9);
-        assert!(c.hidden_notes.is_empty());
+        assert_eq!(c.midi_notes[0].tick_start, 0);
     }
 
     #[test]
-    fn extender_antes_del_primero_y_desplazar() {
+    fn extender_antes_del_primero_no_mueve_notas() {
         let mut c = clip(4);
         c.move_loop_edges(-2, 0, 120.0);
         assert_eq!((c.loop_bars, c.loop_start_bar), (6, -2));
-        assert_eq!(c.midi_notes[0].tick_start, 2 * TICKS_PER_BAR as u32);
+        // Las notas conservan su posición original.
+        assert_eq!(c.midi_notes[0].tick_start, 0);
+        assert_eq!(c.midi_notes[0].note, 60);
         c.move_loop_edges(3, 3, 120.0);
         assert_eq!((c.loop_bars, c.loop_start_bar), (6, 1));
-        assert_eq!(c.midi_notes[0].note, 61);
+        assert_eq!(c.midi_notes[0].note, 60);
+        assert_eq!(c.midi_notes[0].tick_start, 0);
     }
 
     #[test]

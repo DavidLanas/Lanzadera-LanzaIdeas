@@ -55,7 +55,10 @@ impl SessionView {
             *hover_bus = Some(BusFocus::Groove);
             self.hover_hint = HoverHint::simple("Volumen master de Groove Machine");
         }
-        if resp.response.clicked() {
+        // El marco no recibe clics por sí solo: se mira el puntero sobre toda la tira.
+        let pressed = ui.rect_contains_pointer(resp.response.rect)
+            && ui.input(|i| i.pointer.primary_pressed());
+        if pressed {
             self.inspector_bus = Some(BusFocus::Groove);
             self.inspector_focus = InspectorFocus::None;
         }
@@ -1355,9 +1358,9 @@ impl SessionView {
         let avail_w = (ui.available_width() - name_w - 10.0).max(80.0);
         let cw = ((avail_w / cols.max(1) as f32).floor()).clamp(12.0, 58.0);
         let row_w = (name_w + cw * cols as f32 + 2.0).min(ui.available_width());
-        let (outer, resp) = ui.allocate_exact_size(vec2(row_w, row_h + 4.0), Sense::hover());
+        let (outer, resp) = ui.allocate_exact_size(vec2(row_w, row_h + 4.0), Sense::click_and_drag());
         if resp.hovered() {
-            self.groove_help_text = "RACK / PATRÓN: pasos del pad seleccionado (altura = velocidad, contorno = ghost). Solo lectura: para editar pulsa «Abrir Step».".into();
+            self.groove_help_text = "RACK / PATRÓN: clic pone o quita un paso, arrastrar cambia la velocidad, clic derecho marca ghost, rueda central edita solo esa repetición. Altura = velocidad.".into();
         }
         let paint = ui.painter_at(outer);
         let x0 = outer.min.x + name_w;
@@ -1424,6 +1427,61 @@ impl SessionView {
                     0.0,
                     theme().accent_green.gamma_multiply(0.10),
                 );
+            }
+        }
+
+        // ── Edición directa en la fila (mismos gestos que la pestaña Step) ──
+        let cell_at = |pos: Pos2| -> Option<usize> {
+            if pos.x < x0 || pos.y < y0 || pos.y > y0 + row_h {
+                return None;
+            }
+            let c = ((pos.x - x0) / cw) as usize;
+            (c < cols && first + c < total_steps).then_some(first + c)
+        };
+        let origin = ui.input(|i| i.pointer.press_origin());
+        // Al empezar a editar la vista deja de seguir, para que no se mueva el compás.
+        if resp.is_pointer_button_down_on() && origin.and_then(cell_at).is_some() {
+            self.groove_follow_playhead = false;
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(st) = origin.and_then(cell_at) {
+                let cell = pattern.cell[pc][st];
+                self.groove_drag = Some((pc, st, i32::from(cell.vel), cell.on()));
+            }
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(d), Some(pos), Some(o)) =
+                (self.groove_drag, resp.interact_pointer_pos(), origin)
+            {
+                if d.3 {
+                    shared
+                        .groove
+                        .set_cell_vel(d.0, d.1, d.2 + ((o.y - pos.y) * 1.3) as i32);
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            self.groove_drag = None;
+        }
+        if resp.clicked_by(egui::PointerButton::Primary) {
+            if let Some(st) = resp.interact_pointer_pos().and_then(cell_at) {
+                shared.groove.toggle_cell(pc, st);
+            }
+        }
+        if resp.secondary_clicked() {
+            if let Some(st) = resp.interact_pointer_pos().and_then(cell_at) {
+                shared.groove.toggle_ghost(pc, st);
+            }
+        }
+        if resp.clicked_by(egui::PointerButton::Middle) {
+            if let Some(st) = resp.interact_pointer_pos().and_then(cell_at) {
+                match self.groove_edit_clip {
+                    Some((tr, sc)) => {
+                        let (pid, step) = groove_make_unique_for_clip_step(shared, tr, sc, pc, st);
+                        cycle_groove_cell_shared(shared, pid, pc, step);
+                    }
+                    None => shared.groove.toggle_cell(pc, st),
+                }
             }
         }
     }

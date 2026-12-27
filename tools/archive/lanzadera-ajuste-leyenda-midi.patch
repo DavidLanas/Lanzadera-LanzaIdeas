@@ -1,0 +1,66 @@
+diff --git a/ui/src/eq_view.rs b/ui/src/eq_view.rs
+index fcec948..b7893ee 100644
+--- a/ui/src/eq_view.rs
++++ b/ui/src/eq_view.rs
+@@ -304,7 +304,7 @@ fn curve_impl(
+     if resp.hovered() {
+         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+         let tip = format!(
+-            "Low {:+.1} dB  ·  Mid {:+.1} dB @ {:.0} Hz  Q={:.2}  ·  High {:+.1} dB\nRueda sobre MID = Q (campana)",
++            "Low {:+.1} dB  ·  Mid {:+.1} dB @ {:.0} Hz  Q={:.2}  ·  High {:+.1} dB\nClic en el EQ y rueda = Q (campana)",
+             p.lo, p.mid, p.mid_f, p.mid_q, p.hi
+         );
+         resp.on_hover_text(tip);
+diff --git a/ui/src/patches/clip_grid.rs b/ui/src/patches/clip_grid.rs
+index affdcea..aedb349 100644
+--- a/ui/src/patches/clip_grid.rs
++++ b/ui/src/patches/clip_grid.rs
+@@ -1003,9 +1003,9 @@ fn clip_cell(
+                 .x
+             });
+             let cx = rect.center().x.max(rect.left() + 26.0 + name_w + 18.0);
+-            if cx < rect.right() - 48.0 {
++            {
+                 ui.painter().text(
+-                    Pos2::new(cx, rect.top() + 5.0),
++                    Pos2::new(cx.min(rect.right() - 16.0), rect.top() + 5.0),
+                     Align2::CENTER_TOP,
+                     x.kind_label,
+                     FontId::proportional(9.0),
+@@ -1058,7 +1058,7 @@ fn clip_cell(
+             // Mini piano roll, como los clips MIDI de Bitwig.
+             let area = Rect::from_min_max(
+                 Pos2::new(rect.left() + 4.0, rect.top() + 26.0),
+-                Pos2::new(rect.right() - 4.0, (rect.bottom() - 11.0).max(rect.top() + 30.0)),
++                Pos2::new(rect.right() - 4.0, (rect.bottom() - 20.0).max(rect.top() + 30.0)),
+             );
+             let lo = x.notes.iter().map(|n| n.2).min().unwrap_or(48);
+             let hi = x.notes.iter().map(|n| n.2).max().unwrap_or(72);
+@@ -1115,11 +1115,11 @@ fn clip_cell(
+         }
+ 
+         ui.painter().text(
+-            rect.right_top() + Vec2::new(-4.0, 4.0),
+-            Align2::RIGHT_TOP,
++            rect.right_bottom() + Vec2::new(-4.0, -9.0),
++            Align2::RIGHT_BOTTOM,
+             format!("{}b Q{}", x.loop_bars, x.quantize_bars),
+             FontId::monospace(9.0),
+-            paint(crate::bitwig::text_on(track_tint)),
++            paint(Color32::from_rgb(235, 236, 240)),
+         );
+ 
+         if let Some(icon) = x.follow_icon {
+diff --git a/ui/src/view/inspector/clip.rs b/ui/src/view/inspector/clip.rs
+index d03387e..7b50bec 100644
+--- a/ui/src/view/inspector/clip.rs
++++ b/ui/src/view/inspector/clip.rs
+@@ -1230,7 +1230,7 @@ impl SessionView {
+             }
+             ui.label(egui::RichText::new(format!("EQ · Pista {}", t + 1)).size(12.0));
+             ui.label(
+-                egui::RichText::new("Rueda sobre MID = Q (campana) · drag horizontal = freq")
++                egui::RichText::new("Clic en el EQ y rueda = Q (campana) · drag horizontal = freq")
+                     .size(9.0)
+                     .color(theme().text_dim),
+             );

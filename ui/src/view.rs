@@ -1004,7 +1004,13 @@ impl Default for SessionView {
             scan_rx: None,
             midi_last_poll: 0.0,
             ui_scale_edit: 1.0,
-            theme_mode: crate::theme::ExtendedThemeMode::from_str(&cfg.theme_mode),
+            theme_mode: {
+                use lanzadera_core::prefs;
+                prefs::set(&prefs::ARM_ON_CREATE, cfg.arm_on_create_clip);
+                prefs::set(&prefs::RECORD_ON_SCENE, cfg.record_on_scene_launch);
+                prefs::set(&prefs::MIDI_CLIP_ROLL, cfg.midi_clip_roll);
+                crate::theme::ExtendedThemeMode::from_str(&cfg.theme_mode)
+            },
             footer_audio_on: false,
             density: crate::theme::Density::from_str(&cfg.density),
             autosave_pending: false,
@@ -2443,6 +2449,14 @@ impl SessionView {
         }
         if let Some((t, s)) = actions.create_and_record_clip {
             let t = map_t(t);
+            // «Grabar» siempre necesita la pista armada, aunque crear vacío no arme.
+            let armed = {
+                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.tracks.get(t).is_some_and(|tr| tr.arm)
+            };
+            if !armed {
+                shared.apply_control(ControlCmd::ToggleArm { track: t as u8 });
+            }
             shared.apply_control(ControlCmd::CreateClip {
                 track: t as u8,
                 scene: s as u8,
@@ -4786,4 +4800,15 @@ mod tests {
             SessionView::fit_window(egui::pos2(-50.0, 0.0), egui::vec2(300.0, 200.0), area);
         assert_eq!(p, egui::pos2(area.min.x, area.min.y));
     }
+}
+
+/// Cambia una opción de flujo, la guarda en la configuración y la aplica al instante.
+pub(crate) fn set_flow_pref(flag: &'static std::sync::atomic::AtomicBool, value: bool) {
+    use lanzadera_core::prefs;
+    prefs::set(flag, value);
+    lanzadera_core::config::update(|c| {
+        c.arm_on_create_clip = prefs::get(&prefs::ARM_ON_CREATE);
+        c.record_on_scene_launch = prefs::get(&prefs::RECORD_ON_SCENE);
+        c.midi_clip_roll = prefs::get(&prefs::MIDI_CLIP_ROLL);
+    });
 }

@@ -110,7 +110,10 @@ const TOPICS: &[Topic] = &[
     Topic { title: "6 · Rack / Patrón", sections: &[
         ("Qué muestra", &[
             ("", "La tira de pasos del pad seleccionado. La altura de cada barra es la velocidad; una barra solo con contorno es un golpe ghost (suave). Las líneas marcan compases."),
-            ("Mouse", "Esta tira es solo de lectura: los clics no editan. Para editar usa Abrir Step."),
+            ("Clic izquierdo", "Pone o quita un paso del pad seleccionado."),
+            ("Arrastrar vertical", "Cambia la velocidad de un paso que ya existe."),
+            ("Clic derecho", "Marca o quita ghost."),
+            ("Clic rueda central", "Con clip vinculado, edita solo esa repetición."),
         ]),
         ("Botones", &[
             ("Seguir", "La vista avanza sola con la reproducción."),
@@ -176,6 +179,7 @@ const TOPICS: &[Topic] = &[
             ("Cambio de muestra", "Al toque o cada 1 a 4 compases."),
         ]),
         ("En la pestaña Step", &[
+            ("Arriba", "En Step el inspector muestra además Patrones (A1 a B16), Síntesis por celda y Muestras."),
             ("Patrón / Step", "En Piano Roll el inspector muestra los ajustes del patrón: groove, compases, semilla, género, Generar, Regenerar y Exportar .mid."),
             ("Rack / EVENT", "Muestra los parámetros del pad (esta misma vista)."),
         ]),

@@ -326,7 +326,10 @@ impl SessionView {
         changed |= eq_view::curve_analyzer(ui, &mut p, &shared.rt);
         ui.horizontal_wrapped(|ui| {
             changed |= widgets::knob(ui, &mut p.lo, -15.0, 15.0, 0.0, "Low");
-            changed |= widgets::knob(ui, &mut p.mid, -15.0, 15.0, 0.0, "Mid");
+            ui.vertical(|ui| {
+                changed |= widgets::knob(ui, &mut p.mid, -15.0, 15.0, 0.0, "Mid");
+                changed |= eq_view::q_knob(ui, &mut p.mid_q);
+            });
             changed |= widgets::knob(ui, &mut p.hi, -15.0, 15.0, 0.0, "High");
         });
         ui.horizontal(|ui| {

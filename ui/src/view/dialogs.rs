@@ -486,6 +486,31 @@ impl SessionView {
     }
 
     pub(super) fn prefs_look(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        {
+            use lanzadera_core::prefs;
+            ui.label(egui::RichText::new("Clips y grabación").strong());
+            let mut arm = prefs::get(&prefs::ARM_ON_CREATE);
+            if ui.checkbox(&mut arm, "Crear un clip vacío arma la pista").changed() {
+                super::set_flow_pref(&prefs::ARM_ON_CREATE, arm);
+            }
+            let mut rec = prefs::get(&prefs::RECORD_ON_SCENE);
+            if ui
+                .checkbox(&mut rec, "Lanzar escena graba en la pista armada (ranura vacía)")
+                .changed()
+            {
+                super::set_flow_pref(&prefs::RECORD_ON_SCENE, rec);
+            }
+            let mut roll = prefs::get(&prefs::MIDI_CLIP_ROLL);
+            ui.horizontal(|ui| {
+                ui.label("Dibujo de clips MIDI:");
+                let a = ui.selectable_value(&mut roll, false, "Onda").changed();
+                let b = ui.selectable_value(&mut roll, true, "Piano roll").changed();
+                if a || b {
+                    super::set_flow_pref(&prefs::MIDI_CLIP_ROLL, roll);
+                }
+            });
+            ui.separator();
+        }
         ui.label(egui::RichText::new("Tema").strong());
         let mut mode = self.theme_mode;
         egui::ComboBox::from_id_source("theme_mode")

@@ -750,6 +750,14 @@ pub fn connect_mk3(
                             }
                             return;
                         }
+                        37 if b.shift_held() => {
+                            // Cicla Mixer → DEVICE → MOD (y muestra el panel).
+                            shared.mixer_device_tab_toggle.store(true, Ordering::Relaxed);
+                            if let Ok(mut p) = shared.ui_popup.lock() {
+                                *p = Some("Mixer / DEVICE / MOD".into());
+                            }
+                            return;
+                        }
                         42 if b.shift_held() => {
                             shared.mk3_bar_req.store(3, Ordering::Relaxed);
                             if let Ok(mut p) = shared.ui_popup.lock() { *p = Some("Groove: ir al compás actual".into()); }

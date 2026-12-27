@@ -21,6 +21,8 @@ pub struct ClipSnapshot {
     pub loop_bars: u8,
     pub quantize_bars: u8,
     pub peaks: Vec<f32>,
+    /// Notas para el dibujo tipo piano roll: (inicio, fin) 0..1 y nota MIDI.
+    pub notes: Vec<(f32, f32, u8)>,
     pub follow_icon: Option<&'static str>,
     pub muted: bool,
     pub kind_label: &'static str,
@@ -39,6 +41,7 @@ impl Default for ClipSnapshot {
             loop_bars: 0,
             quantize_bars: 0,
             peaks: Vec::new(),
+            notes: Vec::new(),
             follow_icon: None,
             muted: false,
             kind_label: "",

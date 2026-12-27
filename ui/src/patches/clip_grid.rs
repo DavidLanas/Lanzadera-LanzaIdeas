@@ -356,6 +356,19 @@ fn scene_header(ui: &mut Ui, si: usize, scene_name: &str, w: f32, h: f32, a: &mu
         theme::TEXT_COLOR(),
     );
 
+    if resp.hover_pos().is_some_and(|p| btn_rect.contains(p)) {
+        let text = if lanzadera_core::prefs::get(&lanzadera_core::prefs::RECORD_ON_SCENE) {
+            "▶ Lanzar escena: reproduce sus clips y graba en la pista armada si su ranura está vacía"
+        } else {
+            "▶ Lanzar escena: solo reproduce sus clips (no graba)"
+        };
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("hover_hint"),
+                crate::view::HoverHint::simple(text),
+            )
+        });
+    }
     if resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
             if btn_rect.contains(pos) {
@@ -978,15 +991,27 @@ fn clip_cell(
             FontId::proportional(theme::FONT_BASE),
             paint(name_col),
         );
-        // Leyenda tipo de clip (Audio/MIDI) abajo a la derecha, sin pisar el nombre
+        // Leyenda Audio/MIDI arriba al centro; se corre si el nombre es largo.
         if matches!(x.kind_label, "Audio" | "MIDI") {
-            ui.painter().text(
-                rect.right_bottom() + Vec2::new(-5.0, -9.0),
-                Align2::RIGHT_BOTTOM,
-                x.kind_label,
-                FontId::proportional(9.0),
-                paint(Color32::from_rgb(235, 236, 240)),
-            );
+            let name_w = ui.fonts(|f| {
+                f.layout_no_wrap(
+                    x.name.clone(),
+                    FontId::proportional(theme::FONT_BASE),
+                    Color32::WHITE,
+                )
+                .size()
+                .x
+            });
+            let cx = rect.center().x.max(rect.left() + 26.0 + name_w + 18.0);
+            {
+                ui.painter().text(
+                    Pos2::new(cx.min(rect.right() - 16.0), rect.top() + 5.0),
+                    Align2::CENTER_TOP,
+                    x.kind_label,
+                    FontId::proportional(9.0),
+                    paint(crate::bitwig::text_on(track_tint)),
+                );
+            }
         }
         if x.muted {
             ui.painter().text(
@@ -1027,6 +1052,31 @@ fn clip_cell(
                     ui.painter().rect_filled(cell, 2.0, paint(col));
                 }
             }
+        } else if !x.notes.is_empty()
+            && lanzadera_core::prefs::get(&lanzadera_core::prefs::MIDI_CLIP_ROLL)
+        {
+            // Mini piano roll, como los clips MIDI de Bitwig.
+            let area = Rect::from_min_max(
+                Pos2::new(rect.left() + 4.0, rect.top() + 26.0),
+                Pos2::new(rect.right() - 4.0, (rect.bottom() - 20.0).max(rect.top() + 30.0)),
+            );
+            let lo = x.notes.iter().map(|n| n.2).min().unwrap_or(48);
+            let hi = x.notes.iter().map(|n| n.2).max().unwrap_or(72);
+            // Al menos una octava, para que un solo tono no llene todo el clip.
+            let span = f32::from(hi - lo).max(11.0) + 1.0;
+            let base = f32::from(lo) - (span - f32::from(hi - lo) - 1.0) * 0.5;
+            let h = (area.height() / span).clamp(1.5, 5.0);
+            let col = paint(Color32::from_rgb(232, 234, 238));
+            for &(a, b, note) in &x.notes {
+                let y = area.bottom() - (f32::from(note) - base + 0.5) / span * area.height();
+                let x0 = area.left() + a * area.width();
+                let x1 = (area.left() + b * area.width() - 0.5).max(x0 + 1.5);
+                ui.painter().rect_filled(
+                    Rect::from_min_max(Pos2::new(x0, y - h * 0.5), Pos2::new(x1, y + h * 0.5)),
+                    0.0,
+                    col,
+                );
+            }
         } else if !x.peaks.is_empty() {
             let wv_l = rect.left() + 24.0;
             let wv_t = rect.top() + 18.0;
@@ -1065,11 +1115,11 @@ fn clip_cell(
         }
 
         ui.painter().text(
-            rect.right_top() + Vec2::new(-4.0, 4.0),
-            Align2::RIGHT_TOP,
+            rect.right_bottom() + Vec2::new(-4.0, -9.0),
+            Align2::RIGHT_BOTTOM,
             format!("{}b Q{}", x.loop_bars, x.quantize_bars),
             FontId::monospace(9.0),
-            paint(crate::bitwig::text_on(track_tint)),
+            paint(Color32::from_rgb(235, 236, 240)),
         );
 
         if let Some(icon) = x.follow_icon {

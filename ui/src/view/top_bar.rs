@@ -133,7 +133,7 @@ impl SessionView {
                     let est_widths = lanzadera_core::widths_for_groups(|g| match g {
                         lanzadera_core::ToolbarGroup::Transport => 620,
                         lanzadera_core::ToolbarGroup::Master => 140,
-                        lanzadera_core::ToolbarGroup::Record => 150,
+                        lanzadera_core::ToolbarGroup::Record => 222,
                         lanzadera_core::ToolbarGroup::Snap => 70,
                         lanzadera_core::ToolbarGroup::Windows => 0,
                         lanzadera_core::ToolbarGroup::File => 210,
@@ -777,6 +777,34 @@ impl SessionView {
             .arranger_capture
             .load(std::sync::atomic::Ordering::Relaxed);
         let rec_active = if arranger { master_rec } else { arrange_armed };
+        // Accesos directos a las opciones de grabación (también en Preferencias).
+        {
+            use lanzadera_core::prefs;
+            for (flag, icon, on_text, off_text) in [
+                (
+                    &prefs::ARM_ON_CREATE,
+                    "+●",
+                    "Crear clip vacío ARMA la pista · clic para desactivar",
+                    "Crear clip vacío NO arma la pista · clic para activar",
+                ),
+                (
+                    &prefs::RECORD_ON_SCENE,
+                    "▶●",
+                    "Lanzar escena GRABA en la pista armada · clic para solo lanzar",
+                    "Lanzar escena SOLO reproduce · clic para que también grabe",
+                ),
+            ] {
+                let on = prefs::get(flag);
+                let resp = crate::bitwig::button(ui, icon, on, theme().accent, vec2(32.0, 28.0), true);
+                if resp.clicked() {
+                    super::set_flow_pref(flag, !on);
+                }
+                if resp.hovered() {
+                    self.hover_hint = HoverHint::simple(if on { on_text } else { off_text });
+                }
+            }
+        }
+        ui.add_space(4.0);
         let section_label = "Rec Arrange";
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;

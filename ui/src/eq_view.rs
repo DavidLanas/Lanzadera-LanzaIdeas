@@ -73,6 +73,20 @@ pub fn curve_analyzer(
     curve_impl(ui, p, Some(rt))
 }
 
+const Q_MIN: f32 = 0.15;
+const Q_MAX: f32 = 8.0;
+
+/// Perilla de Q en escala logarítmica (doble clic: 0,7).
+pub fn q_knob(ui: &mut egui::Ui, q: &mut f32) -> bool {
+    let norm = |q: f32| (q / Q_MIN).ln() / (Q_MAX / Q_MIN).ln();
+    let mut t = norm(q.clamp(Q_MIN, Q_MAX));
+    let changed = crate::widgets::knob(ui, &mut t, 0.0, 1.0, norm(0.7), "Q");
+    if changed {
+        *q = Q_MIN * (Q_MAX / Q_MIN).powf(t);
+    }
+    changed
+}
+
 const FFT_N: usize = 2048;
 const POINTS: usize = 160;
 const FLOOR_DB: f32 = -84.0;
@@ -229,19 +243,24 @@ fn curve_impl(
 
     let mut changed = false;
 
-    // Scroll sobre el área → Q del mid (estilo ProQ3)
-    if resp.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll.abs() > 0.1 {
-            // Más cerca del handle mid → más efecto
-            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
-                let mid_x = x_of(p.mid_f, rect);
-                if (pos.x - mid_x).abs() < 40.0 || scroll.abs() > 2.0 {
-                    // rueda arriba = Q más estrecho (más “campana”)
-                    let factor = 1.0 + (-scroll * 0.004).clamp(-0.25, 0.25);
-                    p.mid_q = (p.mid_q * factor).clamp(0.15, 8.0);
-                    changed = true;
-                }
+    // La rueda ajusta Q solo si el EQ tiene el foco (clic dentro) y el puntero
+    // está encima; en cualquier otro caso desplaza el inspector como siempre.
+    let focus_id = ui.id().with("eq_wheel_focus");
+    let mut focused = ui.ctx().data(|d| d.get_temp(focus_id)).unwrap_or(false);
+    if ui.input(|i| i.pointer.any_pressed()) {
+        focused = resp.hovered();
+        ui.ctx().data_mut(|d| d.insert_temp(focus_id, focused));
+    }
+    if focused {
+        painter.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0, theme().accent));
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                let factor = 1.0 + (-scroll * 0.004).clamp(-0.25, 0.25);
+                p.mid_q = (p.mid_q * factor).clamp(Q_MIN, Q_MAX);
+                changed = true;
+                // Se consume para que el ScrollArea del inspector no se mueva.
+                ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
     }
@@ -285,7 +304,7 @@ fn curve_impl(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         let tip = format!(
-            "Low {:+.1} dB  ·  Mid {:+.1} dB @ {:.0} Hz  Q={:.2}  ·  High {:+.1} dB\nRueda sobre MID = Q (campana)",
+            "Low {:+.1} dB  ·  Mid {:+.1} dB @ {:.0} Hz  Q={:.2}  ·  High {:+.1} dB\nClic en el EQ y rueda = Q (campana)",
             p.lo, p.mid, p.mid_f, p.mid_q, p.hi
         );
         resp.on_hover_text(tip);

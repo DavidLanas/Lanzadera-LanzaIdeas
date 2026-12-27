@@ -912,6 +912,83 @@ impl SessionView {
         );
         ui.separator();
 
+        self.groove_cell_synth(ui, shared);
+        ui.separator();
+
+        // ── Banco de la celda (clic = fijar + escuchar) ──
+        ui.separator();
+        // ── Acciones globales / cambio de muestra de celda (debajo de síntesis) ──
+        ui.label(
+            egui::RichText::new("Todas las celdas")
+                .color(theme().accent)
+                .size(12.0),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("🎲 All roll").clicked() {
+                shared.chords_all_roll();
+                self.msg = "All roll: las celdas vuelven a tirar el dado".to_string();
+            }
+            if ui.button("🔒 All lock").clicked() {
+                shared.chords_all_lock();
+                self.msg = "All lock: kit congelado".to_string();
+            }
+            if ui.button("💥 Todos golpe").clicked() {
+                for p in 0..lanzadera_engine::groove_kit::NUM_CELLS as u8 {
+                    shared.apply_control(ControlCmd::LivePadOn { pad: p, vel: 100 });
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new("Cambio de muestra de la celda")
+                .color(theme().accent)
+                .size(12.0),
+        );
+        ui.label(
+            egui::RichText::new("Cada cuánto re-tira el dado de muestra (por defecto 4c)")
+                .size(10.0)
+                .color(theme().text_dim),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for (bars, lbl) in [
+                (0u8, "Al toque"),
+                (1, "1c"),
+                (2, "2c"),
+                (3, "3c"),
+                (4, "4c"),
+            ] {
+                let on = c.rate == bars;
+                let tip = if bars == 0 {
+                    "Cambia la muestra en cada golpe (dado activo)".to_string()
+                } else {
+                    format!("Re-tirar el dado cada {} compases", bars)
+                };
+                if ui
+                    .add(egui::Button::new(lbl).fill(if on { theme().accent } else { theme().panel }))
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    shared.kit.set_rate(pad, bars);
+                    self.msg = if bars == 0 {
+                        "Muestra: al toque".to_string()
+                    } else {
+                        format!("Muestra: cambia cada {} compases", bars)
+                    };
+                }
+            }
+        });
+
+        self.groove_cell_samples(ui, shared);
+    }
+
+    /// Síntesis por celda (muestra, pitch, decay, filtro) del pad seleccionado.
+    fn groove_cell_synth(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
+        use caja_core::kit::{is_lock, ParamCfg, P_DECAY, P_FILTER, P_PITCH, P_SAMPLE};
+        use lanzadera_engine::caja_drums::engine::{cutoff_hz, decay_seconds, pitch_semitones};
+        let pad = self.groove_sel_pad.min(24);
+        let kit = shared.kit.clone();
+        let c = kit.snapshot_cfg()[pad].clone();
+        let mode = kit.snapshot_live().get(pad).map(|l| l.mode).unwrap_or(0);
         // ── Síntesis por celda (arriba) con locks alrededor de cada parámetro ──
         ui.label(
             egui::RichText::new("Síntesis por celda")
@@ -1008,71 +1085,13 @@ impl SessionView {
             kit.set_param(pad, idx, pc);
         }
 
-        ui.separator();
+    }
 
-        // ── Banco de la celda (clic = fijar + escuchar) ──
-        ui.separator();
-        // ── Acciones globales / cambio de muestra de celda (debajo de síntesis) ──
-        ui.label(
-            egui::RichText::new("Todas las celdas")
-                .color(theme().accent)
-                .size(12.0),
-        );
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("🎲 All roll").clicked() {
-                shared.chords_all_roll();
-                self.msg = "All roll: las celdas vuelven a tirar el dado".to_string();
-            }
-            if ui.button("🔒 All lock").clicked() {
-                shared.chords_all_lock();
-                self.msg = "All lock: kit congelado".to_string();
-            }
-            if ui.button("💥 Todos golpe").clicked() {
-                for p in 0..lanzadera_engine::groove_kit::NUM_CELLS as u8 {
-                    shared.apply_control(ControlCmd::LivePadOn { pad: p, vel: 100 });
-                }
-            }
-        });
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new("Cambio de muestra de la celda")
-                .color(theme().accent)
-                .size(12.0),
-        );
-        ui.label(
-            egui::RichText::new("Cada cuánto re-tira el dado de muestra (por defecto 4c)")
-                .size(10.0)
-                .color(theme().text_dim),
-        );
-        ui.horizontal_wrapped(|ui| {
-            for (bars, lbl) in [
-                (0u8, "Al toque"),
-                (1, "1c"),
-                (2, "2c"),
-                (3, "3c"),
-                (4, "4c"),
-            ] {
-                let on = c.rate == bars;
-                let tip = if bars == 0 {
-                    "Cambia la muestra en cada golpe (dado activo)".to_string()
-                } else {
-                    format!("Re-tirar el dado cada {} compases", bars)
-                };
-                if ui
-                    .add(egui::Button::new(lbl).fill(if on { theme().accent } else { theme().panel }))
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    shared.kit.set_rate(pad, bars);
-                    self.msg = if bars == 0 {
-                        "Muestra: al toque".to_string()
-                    } else {
-                        format!("Muestra: cambia cada {} compases", bars)
-                    };
-                }
-            }
-        });
-
+    /// Muestra actual, banco de la celda y favoritos del pad seleccionado.
+    fn groove_cell_samples(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
+        let pad = self.groove_sel_pad.min(24);
+        let c = shared.kit.snapshot_cfg()[pad].clone();
+        let current = shared.chords_current_sample(pad);
         ui.separator();
         // ── Muestra actual: dado, fijar, favorito ──
         ui.label(egui::RichText::new("Muestra").color(theme().accent).size(12.0));
@@ -1242,5 +1261,74 @@ impl SessionView {
                     }
                 }
             });
+    }
+
+    /// Patrones A1…B16, síntesis y muestras, para el inspector de la pestaña Step.
+    pub(in crate::view) fn inspector_groove_step_extras(
+        &mut self,
+        ui: &mut egui::Ui,
+        shared: &Arc<SessionShared>,
+    ) {
+        let (active, filled, names) = match &self.groove_snap {
+            Some(s) => (s.active, s.filled, s.names.clone()),
+            None => return,
+        };
+        egui::CollapsingHeader::new("Patrones")
+            .default_open(true)
+            .show(ui, |ui| {
+                for (bank, letter) in ["A", "B"].iter().enumerate() {
+                    egui::Grid::new(("gm_step_patterns", bank))
+                        .num_columns(8)
+                        .spacing(vec2(2.0, 2.0))
+                        .show(ui, |ui| {
+                            for i in 0..16 {
+                                let slot = bank * 16 + i;
+                                let tag = format!("{letter}{}", i + 1);
+                                let col = if slot == active {
+                                    theme().accent
+                                } else if filled[slot] {
+                                    theme().surface_3
+                                } else {
+                                    theme().surface_0
+                                };
+                                let resp = crate::bitwig::button(
+                                    ui,
+                                    &tag,
+                                    true,
+                                    col,
+                                    vec2(27.0, 20.0),
+                                    true,
+                                );
+                                let hint = if names[slot].is_empty() {
+                                    tag.clone()
+                                } else {
+                                    format!("{tag} · {}", names[slot])
+                                };
+                                if resp.on_hover_text(hint).clicked() {
+                                    shared.select_groove_pattern(slot);
+                                }
+                                if i % 8 == 7 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    ui.add_space(3.0);
+                }
+            });
+        let pad = self.groove_sel_pad.min(24);
+        ui.label(
+            egui::RichText::new(format!("Pad {} · {}", pad + 1, groove_pad_name(pad)))
+                .color(theme().accent)
+                .size(11.0),
+        );
+        egui::CollapsingHeader::new("Síntesis por celda")
+            .id_source("gm_step_synth")
+            .default_open(false)
+            .show(ui, |ui| self.groove_cell_synth(ui, shared));
+        egui::CollapsingHeader::new("Muestras")
+            .id_source("gm_step_samples")
+            .default_open(false)
+            .show(ui, |ui| self.groove_cell_samples(ui, shared));
+        ui.separator();
     }
 }

@@ -422,20 +422,24 @@ impl SessionView {
                     );
                     ui.horizontal(|ui| {
                         ui.label("Nombre");
+                        self.row_help(ui, "Clip · Nombre: cómo se muestra en la celda del launcher.");
                         changed |= ui.text_edit_singleline(&mut c.name).changed();
                     });
                     ui.horizontal(|ui| {
                         ui.label("Mute");
+                        self.row_help(ui, "Clip · Mute: el clip sigue su curso pero no suena.");
                         changed |= ui.checkbox(&mut c.muted, "Silenciado").changed();
                     });
                     ui.horizontal(|ui| {
                         ui.label("Loop (compases)");
+                        self.row_help(ui, "Clip · Loop: largo del clip en compases (1 a 255). Para mover el inicio usa la barra de loop del Piano Roll.");
                         changed |= ui
                             .add(egui::DragValue::new(&mut c.loop_bars).range(1..=255))
                             .changed();
                     });
                     ui.horizontal(|ui| {
                         ui.label("Repeticiones (0=∞)");
+                        self.row_help(ui, "Clip · Repeticiones: vueltas que suena antes de detenerse o aplicar Follow. 0 = sin fin.");
                         changed |= ui
                             .add(egui::DragValue::new(&mut c.loop_count).range(0..=64))
                             .changed();
@@ -443,6 +447,7 @@ impl SessionView {
                     // Loop steps (patrón por pasadas 1..8)
                     ui.horizontal(|ui| {
                         ui.label("Pasos loop");
+                        self.row_help(ui, "Clip · Pasos loop: patrón por vueltas (1 a 8). Con 2 o más eliges en qué vueltas suena y en cuáles calla.");
                         let mut len = c.loop_steps.len as i32;
                         let resp = ui.add(egui::DragValue::new(&mut len).range(1..=8));
                         if resp.changed() {
@@ -475,6 +480,7 @@ impl SessionView {
                     }
                     ui.horizontal(|ui| {
                         ui.label("Quantize");
+                        self.row_help(ui, "Clip · Quantize: momento en que arranca o se detiene al lanzarlo (por ejemplo, al próximo compás).");
                         egui::ComboBox::from_id_source("clip_q")
                             .selected_text(q_label(c.quantize))
                             .show_ui(ui, |ui| {
@@ -486,6 +492,7 @@ impl SessionView {
                     });
                     ui.horizontal(|ui| {
                         ui.label("Launch");
+                        self.row_help(ui, "Clip · Launch: cómo responde al botón (Trigger lanza; los otros modos cambian qué pasa al pulsar o soltar).");
                         egui::ComboBox::from_id_source("clip_launch")
                             .selected_text(format!("{:?}", c.launch_mode))
                             .show_ui(ui, |ui| {
@@ -504,6 +511,7 @@ impl SessionView {
                     });
                     ui.horizontal(|ui| {
                         ui.label("Follow");
+                        self.row_help(ui, "Clip · Follow: qué se lanza solo cuando este clip termina sus repeticiones.");
                         // El destino elegido se conserva al reabrir el combo.
                         let jump_dest = match c.follow_action {
                             FollowAction::JumpTo(n) => n,
@@ -555,6 +563,7 @@ impl SessionView {
                     );
                     ui.horizontal(|ui| {
                         ui.label("Seed");
+                        self.row_help(ui, "Clip · Seed: fija el azar de las notas con probabilidad. La misma semilla repite el mismo resultado.");
                         let mut seed = c.seed as i64;
                         if ui
                             .add(
@@ -1221,7 +1230,7 @@ impl SessionView {
             }
             ui.label(egui::RichText::new(format!("EQ · Pista {}", t + 1)).size(12.0));
             ui.label(
-                egui::RichText::new("Rueda sobre MID = Q (campana) · drag horizontal = freq")
+                egui::RichText::new("Clic en el EQ y rueda = Q (campana) · drag horizontal = freq")
                     .size(9.0)
                     .color(theme().text_dim),
             );
@@ -1249,7 +1258,10 @@ impl SessionView {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                 eq_changed |= widgets::knob(ui, &mut eq_p.lo, -15.0, 15.0, 0.0, "Low");
-                eq_changed |= widgets::knob(ui, &mut eq_p.mid, -15.0, 15.0, 0.0, "Mid");
+                ui.vertical(|ui| {
+                    eq_changed |= widgets::knob(ui, &mut eq_p.mid, -15.0, 15.0, 0.0, "Mid");
+                    eq_changed |= eq_view::q_knob(ui, &mut eq_p.mid_q);
+                });
                 eq_changed |= widgets::knob(ui, &mut eq_p.hi, -15.0, 15.0, 0.0, "High");
             });
             ui.horizontal(|ui| {
@@ -1447,6 +1459,19 @@ impl SessionView {
         if let Some((t, s, p)) = open_modal {
             self.audio_modal = Some((t, s));
             self.audio_path_input = p.unwrap_or_default();
+        }
+    }
+}
+
+impl SessionView {
+    /// Muestra la ayuda en el panel informativo al pasar por cualquier punto de la fila.
+    fn row_help(&mut self, ui: &egui::Ui, text: &str) {
+        let row = egui::Rect::from_x_y_ranges(
+            ui.max_rect().x_range(),
+            ui.min_rect().expand(3.0).y_range(),
+        );
+        if ui.rect_contains_pointer(row) {
+            self.hover_hint = HoverHint::simple(text);
         }
     }
 }

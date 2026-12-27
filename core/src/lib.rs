@@ -4,6 +4,7 @@
 //! Sin audio ni UI: estado, comandos y primitivas de concurrencia
 //! (TripleBuffer / Spsc) portadas textualmente de caja-core.
 
+pub mod prefs;
 pub mod arrangement;
 pub mod arrange_versions;
 pub mod audio_state;

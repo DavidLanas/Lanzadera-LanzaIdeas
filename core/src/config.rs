@@ -86,6 +86,12 @@ pub struct Config {
     /// Tema de apariencia: "dark" | "light" | "high_contrast" | "lynx_dark" | ...
     #[serde(default)]
     pub bitwig_skin_applied: bool,
+    #[serde(default = "yes")]
+    pub arm_on_create_clip: bool,
+    #[serde(default = "yes")]
+    pub record_on_scene_launch: bool,
+    #[serde(default)]
+    pub midi_clip_roll: bool,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
     /// Densidad de la UI: "comfortable" | "compact".
@@ -153,6 +159,9 @@ impl Default for Config {
             toolbar_icon_size: default_toolbar_icon_size(),
             toolbar_visible: true,
             bitwig_skin_applied: false,
+            arm_on_create_clip: true,
+            record_on_scene_launch: true,
+            midi_clip_roll: false,
             theme_mode: default_theme_mode(),
             density: default_density(),
             theme_hue: 0.0,
