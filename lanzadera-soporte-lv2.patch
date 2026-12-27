@@ -1,0 +1,1561 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 2e24816..e7069b5 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -127,7 +127,7 @@ dependencies = [
+  "objc2 0.6.5",
+  "objc2-app-kit 0.3.2",
+  "objc2-foundation 0.3.2",
+- "parking_lot",
++ "parking_lot 0.12.5",
+  "percent-encoding",
+  "windows-sys 0.61.2",
+  "x11rb",
+@@ -776,7 +776,7 @@ dependencies = [
+  "objc2 0.5.3",
+  "objc2-app-kit 0.2.2",
+  "objc2-foundation 0.2.2",
+- "parking_lot",
++ "parking_lot 0.12.5",
+  "percent-encoding",
+  "raw-window-handle 0.5.2",
+  "raw-window-handle 0.6.2",
+@@ -897,7 +897,7 @@ dependencies = [
+  "emath",
+  "log",
+  "nohash-hasher",
+- "parking_lot",
++ "parking_lot 0.12.5",
+ ]
+ 
+ [[package]]
+@@ -1582,8 +1582,9 @@ dependencies = [
+  "hound",
+  "lanzadera-core",
+  "libc",
++ "livi",
+  "midly",
+- "ringbuf",
++ "ringbuf 0.4.8",
+  "serde",
+  "serde_json",
+  "symphonia",
+@@ -1647,6 +1648,28 @@ dependencies = [
+  "redox_syscall 0.9.5",
+ ]
+ 
++[[package]]
++name = "lilv"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "545bc0ad72d4c3ede7540b8ae71da8c6c26d5f655e0280f68ec5ff7d6f1650ca"
++dependencies = [
++ "lilv-sys",
++ "lv2-sys",
++ "lv2_raw",
++ "parking_lot 0.13.0",
++ "pkg-config",
++]
++
++[[package]]
++name = "lilv-sys"
++version = "0.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f123f1760991dfea3552044e8ec48c7ba05095ed1e3bef01a9b474dcdbdd1bd0"
++dependencies = [
++ "lv2_raw",
++]
++
+ [[package]]
+ name = "linux-raw-sys"
+ version = "0.4.15"
+@@ -1671,6 +1694,19 @@ version = "1.0.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
+ 
++[[package]]
++name = "livi"
++version = "0.9.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ad88d10d0e990bd50b4b87681f7d56ed5bb1f508f829469a6409cb44760bbb74"
++dependencies = [
++ "lilv",
++ "log",
++ "lv2-sys",
++ "lv2_raw",
++ "ringbuf 0.5.3",
++]
++
+ [[package]]
+ name = "lock_api"
+ version = "0.4.14"
+@@ -1680,12 +1716,36 @@ dependencies = [
+  "scopeguard",
+ ]
+ 
++[[package]]
++name = "lock_api"
++version = "0.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
++dependencies = [
++ "scopeguard",
++]
++
+ [[package]]
+ name = "log"
+ version = "0.4.35"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+ 
++[[package]]
++name = "lv2-sys"
++version = "2.0.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9dd0f9e7de3649dcec348de51cbf611ab88688b97c0ce038f8c07b996b2a8e30"
++
++[[package]]
++name = "lv2_raw"
++version = "0.3.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c6dd8e859491c39ac8b3f4f1306bad2458d467f3057a19ebb5a6b133df0caee8"
++dependencies = [
++ "libc",
++]
++
+ [[package]]
+ name = "mach2"
+ version = "0.4.3"
+@@ -2252,8 +2312,18 @@ version = "0.12.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
+ dependencies = [
+- "lock_api",
+- "parking_lot_core",
++ "lock_api 0.4.14",
++ "parking_lot_core 0.9.12",
++]
++
++[[package]]
++name = "parking_lot"
++version = "0.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
++dependencies = [
++ "lock_api 0.5.0",
++ "parking_lot_core 0.10.0",
+ ]
+ 
+ [[package]]
+@@ -2269,6 +2339,18 @@ dependencies = [
+  "windows-link",
+ ]
+ 
++[[package]]
++name = "parking_lot_core"
++version = "0.10.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
++dependencies = [
++ "libc",
++ "redox_syscall 0.9.5",
++ "smallvec",
++ "windows-link",
++]
++
+ [[package]]
+ name = "paste"
+ version = "1.0.15"
+@@ -2534,6 +2616,17 @@ dependencies = [
+  "portable-atomic-util",
+ ]
+ 
++[[package]]
++name = "ringbuf"
++version = "0.5.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b58b631e416dd7d84549d7e6a50f767e111f9b03e30d04f40072f6618f386aaf"
++dependencies = [
++ "crossbeam-utils",
++ "portable-atomic",
++ "portable-atomic-util",
++]
++
+ [[package]]
+ name = "rtrb"
+ version = "0.3.6"
+@@ -3462,7 +3555,7 @@ dependencies = [
+  "document-features",
+  "js-sys",
+  "log",
+- "parking_lot",
++ "parking_lot 0.12.5",
+  "profiling",
+  "raw-window-handle 0.6.2",
+  "smallvec",
+@@ -3491,7 +3584,7 @@ dependencies = [
+  "log",
+  "naga",
+  "once_cell",
+- "parking_lot",
++ "parking_lot 0.12.5",
+  "profiling",
+  "raw-window-handle 0.6.2",
+  "rustc-hash 1.1.0",
+@@ -3530,7 +3623,7 @@ dependencies = [
+  "ndk-sys",
+  "objc",
+  "once_cell",
+- "parking_lot",
++ "parking_lot 0.12.5",
+  "profiling",
+  "raw-window-handle 0.6.2",
+  "renderdoc-sys",
+diff --git a/README.md b/README.md
+index 25bc4f0..93748f4 100644
+--- a/README.md
++++ b/README.md
+@@ -65,6 +65,17 @@ cargo build --release -p lanzadera --features clap,vst3,jack
+ # binario: target/release/lanzadera
+ ```
+ 
++### Plugins LV2 (Linux)
++
++```bash
++sudo apt install liblilv-dev lv2-dev
++cargo build --release -p lanzadera --features clap,vst3,lv2,jack
++```
++
++Se buscan en las rutas estándar (`~/.lv2`, `/usr/lib/lv2`, …) o en `LV2_PATH`.
++Soporta instrumentos, Note FX, efectos, parámetros y Worker. Aún no: interfaces
++gráficas propias, extensión State (muestras/presets internos) ni envío de tempo.
++
+ ## Compilar en Windows (nativo)
+ 
+ Requisitos:
+diff --git a/app/Cargo.toml b/app/Cargo.toml
+index a80f6bb..6bfc5cc 100644
+--- a/app/Cargo.toml
++++ b/app/Cargo.toml
+@@ -18,3 +18,4 @@ eframe = { version = "0.28", default-features = false, features = ["default_font
+ jack = ["lanzadera-engine/jack"]
+ clap = ["lanzadera-engine/clap"]
+ vst3 = ["clap", "lanzadera-engine/vst3"]
++lv2 = ["clap", "lanzadera-engine/lv2"]
+diff --git a/core/src/lib.rs b/core/src/lib.rs
+index 97483ba..8a29e3b 100644
+--- a/core/src/lib.rs
++++ b/core/src/lib.rs
+@@ -53,7 +53,7 @@ pub use session::{
+     FX_RETURN_DRIVE, FX_RETURN_OFF, FX_RETURN_REVERB,
+ };
+ pub use spsc::Spsc;
+-pub use track::{PluginKind, PluginSlot, Track, TrackKind};
++pub use track::{plugin_stem, PluginKind, PluginSlot, Track, TrackKind};
+ 
+ pub use meter_scale::{
+     db_to_gain, db_to_norm, format_db_mark, gain_to_db, is_major_mark, norm_to_db,
+diff --git a/core/src/track.rs b/core/src/track.rs
+index 8dd54a4..f907a04 100644
+--- a/core/src/track.rs
++++ b/core/src/track.rs
+@@ -15,6 +15,19 @@ pub enum TrackKind {
+     Master,
+ }
+ 
++/// Nombre corto de un plugin a partir de su ruta: el archivo sin extensión o,
++/// para LV2 (`lv2:<URI>`), el último tramo de la URI.
++pub fn plugin_stem(path: &str) -> &str {
++    if let Some(uri) = path.strip_prefix("lv2:") {
++        let uri = uri.trim_end_matches(['/', '#']);
++        return uri.rsplit(['/', '#', ':']).next().unwrap_or(uri);
++    }
++    std::path::Path::new(path)
++        .file_stem()
++        .and_then(|s| s.to_str())
++        .unwrap_or(path)
++}
++
+ /// Rol de un plugin según lo que declara (CLAP `features`, VST3 `sub_categories`).
+ /// `Unknown` = no se pudo saber sin cargarlo; el browser lo muestra en todas las listas.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+diff --git a/engine/Cargo.toml b/engine/Cargo.toml
+index 6d272d0..b7a524f 100644
+--- a/engine/Cargo.toml
++++ b/engine/Cargo.toml
+@@ -14,6 +14,8 @@ hound = "3.5"
+ # Hosting CLAP (Fase 3B): solo se compila con --features clap
+ clack-host = { version = "0.2", optional = true }
+ clack-extensions = { version = "0.2", optional = true, features = ["clack-host", "gui", "params", "timer", "thread-check", "state", "posix-fd", "latency", "audio-ports"]}
++# Hosting LV2 (--features lv2): enlaza con la librería de sistema liblilv
++livi = { version = "0.9", optional = true }
+ # Hosting VST3 (Fase 7): solo se compila con --features vst3
+ vst3-host = { version = "0.11", optional = true, default-features = false }
+ serde = { version = "1", features = ["derive"] }
+@@ -39,6 +41,8 @@ clap = ["dep:clack-host", "dep:clack-extensions", "clack-extensions/params", "cl
+ # vst3 implica clap: el motor reutiliza la cola de eventos, la tabla de
+ # parametros y el sistema de GUI que hoy viven bajo la feature clap.
+ vst3 = ["dep:vst3-host", "clap"]
++# Hosting de plugins LV2. Implica clap por la misma razón que vst3.
++lv2 = ["dep:livi", "clap"]
+ 
+ # ── Fase 4: motor de drums de Caja ──
+ # caja-core = { path = "../../caja/core" }
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index 402c072..222d4b7 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -111,6 +111,8 @@ const MAX_EVENTS: usize = crate::plugin_events::MAX_PLUGIN_EVENTS;
+ 
+ #[cfg(feature = "clap")]
+ use crate::clap_host::{self, Processor};
++#[cfg(feature = "lv2")]
++use crate::lv2_host;
+ #[cfg(feature = "vst3")]
+ use crate::vst3_slot;
+ #[cfg(feature = "clap")]
+@@ -154,6 +156,9 @@ pub struct AudioHandle {
+         usize,
+         std::sync::Arc<std::sync::Mutex<vst3_host::plugin::Plugin>>,
+     )>,
++    /// (pista, tipo, índice de slot, parámetros) de cada plugin LV2 cargado.
++    #[cfg(feature = "lv2")]
++    lv2_controls: Vec<(usize, u8, usize, Arc<lv2_host::Controls>)>,
+     /// (pista, ranura 0=instrumento 1=Note FX 2=FX, ruta) de cada plugin cargado: sirve para
+     /// saber a qué plugin pertenece el estado que se captura.
+     loaded: Vec<(usize, u8, usize, String)>,
+@@ -205,6 +210,12 @@ impl AudioHandle {
+                 }
+             }
+         }
++        #[cfg(feature = "lv2")]
++        for (t, kind, i, c) in &self.lv2_controls {
++            if let Some(b) = c.save_state() {
++                got.push((*t, *kind, *i, lanzadera_core::b64::encode(&b)));
++            }
++        }
+         if got.is_empty() {
+             return;
+         }
+@@ -266,6 +277,14 @@ impl AudioHandle {
+         let Some(bytes) = lanzadera_core::b64::decode(state_b64) else {
+             return false;
+         };
++        #[cfg(feature = "lv2")]
++        if let Some((.., c)) = self
++            .lv2_controls
++            .iter()
++            .find(|(t, k, i, _)| *t == track && *k == kind && (kind == 0 || *i == slot_index))
++        {
++            return c.load_state(&bytes);
++        }
+         #[cfg(feature = "clap")]
+         {
+             if kind == 0 {
+@@ -793,6 +812,11 @@ pub(crate) struct Renderer {
+     plugins: [Option<Processor>; MAX_TRACKS],
+     #[cfg(feature = "vst3")]
+     vst3_plugins: [Option<vst3_slot::Vst3Slot>; MAX_TRACKS],
++    #[cfg(feature = "lv2")]
++    lv2_plugins: [Option<lv2_host::Lv2Slot>; MAX_TRACKS],
++    /// Note FX LV2 por pista; se procesan después de los CLAP.
++    #[cfg(feature = "lv2")]
++    lv2_note_fx: [Vec<(u64, lv2_host::Lv2Slot)>; MAX_TRACKS],
+     /// Cadena de Note FX CLAP por pista: transforman las notas, en orden, antes del instrumento.
+     #[cfg(feature = "clap")]
+     note_fx: [Vec<Processor>; MAX_TRACKS],
+@@ -869,6 +893,15 @@ enum FxInst {
+     Clap { proc: Processor, uid: u64 },
+     #[cfg(feature = "vst3")]
+     Vst3 { slot: vst3_slot::Vst3Slot, uid: u64 },
++    #[cfg(feature = "lv2")]
++    Lv2 { slot: lv2_host::Lv2Slot, uid: u64 },
++}
++
++#[cfg(feature = "lv2")]
++fn restore_lv2_state(slot: &lv2_host::Lv2Slot, state: Option<&str>) {
++    if let Some(bytes) = state.and_then(lanzadera_core::b64::decode) {
++        slot.controls.load_state(&bytes);
++    }
+ }
+ 
+ /// Nombre legible de una pista o de un bus con cadena FX propia.
+@@ -910,6 +943,8 @@ impl Drop for Renderer {
+                         }
+                         #[cfg(feature = "vst3")]
+                         FxInst::Vst3 { .. } => {}
++                        #[cfg(feature = "lv2")]
++                        FxInst::Lv2 { .. } => {}
+                     }
+                 }
+             }
+@@ -997,6 +1032,10 @@ impl Renderer {
+             vst3_plugins,
+             #[cfg(feature = "clap")]
+             note_fx,
++            #[cfg(feature = "lv2")]
++            lv2_plugins: std::array::from_fn(|_| None),
++            #[cfg(feature = "lv2")]
++            lv2_note_fx: std::array::from_fn(|_| Vec::new()),
+             fx_chains,
+             #[cfg(feature = "clap")]
+             nfx_in: EventBuffer::with_capacity(MAX_EVENTS),
+@@ -1108,6 +1147,15 @@ impl Renderer {
+     fn process_inserts(&mut self, t: usize, frames: usize) {
+         for ci in 0..self.fx_chains[t].len() {
+             match &mut self.fx_chains[t][ci] {
++                #[cfg(feature = "lv2")]
++                FxInst::Lv2 { slot, .. } => {
++                    let buf = &mut self.bufs[t];
++                    let input = Some((&buf[0][..frames], &buf[1][..frames]));
++                    if slot.process(None, input, frames, &mut self.pbuf) {
++                        buf[0][..frames].copy_from_slice(&self.pbuf[0][..frames]);
++                        buf[1][..frames].copy_from_slice(&self.pbuf[1][..frames]);
++                    }
++                }
+                 #[cfg(feature = "vst3")]
+                 FxInst::Vst3 { slot, .. } => {
+                     let sc_src = self.sc_source[t] as usize;
+@@ -1280,6 +1328,10 @@ impl Renderer {
+         if self.vst3_plugins[t].is_some() {
+             return true;
+         }
++        #[cfg(feature = "lv2")]
++        if self.lv2_plugins[t].is_some() {
++            return true;
++        }
+         #[cfg(not(any(feature = "clap", feature = "vst3")))]
+         let _ = t;
+         false
+@@ -1500,6 +1552,22 @@ impl Renderer {
+                     }
+                 }
+             }
++            #[cfg(feature = "lv2")]
++            {
++                if e.dev_kind == 0 {
++                    if let Some(slot) = self.lv2_plugins[e.track].as_mut() {
++                        slot.modulate_param(e.native_id, effective);
++                    }
++                } else if e.dev_kind == 2 {
++                    for inst in &mut self.fx_chains[e.track] {
++                        if let FxInst::Lv2 { slot, uid } = inst {
++                            if *uid == e.slot_uid {
++                                slot.modulate_param(e.native_id, effective);
++                            }
++                        }
++                    }
++                }
++            }
+             #[cfg(feature = "clap")]
+             {
+                 let translated = if e.dev_kind == 0 {
+@@ -1704,6 +1772,28 @@ impl Renderer {
+                     }
+                 }
+             }
++            #[cfg(feature = "lv2")]
++            {
++                if dev == crate::param_queue::ParamDevKind::Instrument as u8 {
++                    if let Some(slot) = self.lv2_plugins[t].as_mut() {
++                        slot.set_param_normalized(msg.param_id, norm);
++                    }
++                } else if dev == crate::param_queue::ParamDevKind::Fx as u8 {
++                    for inst in &mut self.fx_chains[t] {
++                        if let FxInst::Lv2 { slot, uid } = inst {
++                            if *uid == msg.slot_uid {
++                                slot.set_param_normalized(msg.param_id, norm);
++                            }
++                        }
++                    }
++                } else {
++                    for (uid, slot) in &mut self.lv2_note_fx[t] {
++                        if *uid == msg.slot_uid {
++                            slot.set_param_normalized(msg.param_id, norm);
++                        }
++                    }
++                }
++            }
+             #[cfg(feature = "clap")]
+             {
+                 let translated = if dev == crate::param_queue::ParamDevKind::Instrument as u8 {
+@@ -2427,6 +2517,14 @@ impl Renderer {
+                             param_idx,
+                             value,
+                         } => {
++                            #[cfg(feature = "lv2")]
++                            {
++                                let t = (track as usize).min(n.saturating_sub(1));
++                                if let Some(slot) = self.lv2_plugins[t].as_mut() {
++                                    slot.set_param_by_index(param_idx as usize, value);
++                                }
++                            }
++
+                             #[cfg(feature = "clap")]
+                             {
+                                 let t = (track as usize).min(n.saturating_sub(1));
+@@ -2728,6 +2826,31 @@ impl Renderer {
+             } // cadena Note FX
+         }
+ 
++        // ── Note FX LV2 ──
++        #[cfg(feature = "lv2")]
++        for t in 0..n {
++            if self.lv2_note_fx[t].is_empty() || !self.has_plugin(t) {
++                continue;
++            }
++            for (_, slot) in &mut self.lv2_note_fx[t] {
++                slot.process_midi(&mut self.pev[t], frames);
++            }
++        }
++
++        // ── Instrumentos LV2: su salida se suma a la pista ──
++        #[cfg(feature = "lv2")]
++        for t in 0..n {
++            let Some(slot) = self.lv2_plugins[t].as_mut() else {
++                continue;
++            };
++            if slot.process(Some(&self.pev[t]), None, frames, &mut self.pbuf) {
++                for f in 0..frames {
++                    self.bufs[t][0][f] += self.pbuf[0][f];
++                    self.bufs[t][1][f] += self.pbuf[1][f];
++                }
++            }
++        }
++
+         // ── Plugins VST3: un process_bus_audio() por pista y bloque ──
+         // Efectos: la señal de la pista entra por los buses de audio del plugin
+         // y la salida sustituye al dry (no se suma dos veces). Instrumentos:
+@@ -3719,9 +3842,9 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+                 .collect()
+         };
+         for (t, path, id, state) in plugs {
+-            if path.ends_with(".vst3") {
++            if path.ends_with(".vst3") || path.starts_with("lv2:") {
+                 continue;
+-            } // lo carga el bloque VST3
++            } // los cargan los bloques VST3 / LV2
+             match clap_host::load(&path, id.as_deref(), sample_rate, MAX_BLOCK as u32, t) {
+                 Ok((mut inst, proc, name, params, latency, supports_sc)) => {
+                     shared.track_latency_samples[t]
+@@ -3842,6 +3965,65 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+     #[cfg(feature = "vst3")]
+     let _ = &mut vst3_plugins;
+ 
++    #[cfg(feature = "lv2")]
++    let mut lv2_plugins: [Option<lv2_host::Lv2Slot>; MAX_TRACKS] = std::array::from_fn(|_| None);
++    #[cfg(feature = "lv2")]
++    let mut lv2_note_fx: [Vec<(u64, lv2_host::Lv2Slot)>; MAX_TRACKS] =
++        std::array::from_fn(|_| Vec::new());
++    #[cfg(feature = "lv2")]
++    let mut lv2_controls: Vec<(usize, u8, usize, Arc<lv2_host::Controls>)> = Vec::new();
++    #[cfg(feature = "lv2")]
++    {
++        let plugs: Vec<(usize, String, Option<String>)> = {
++            let st = shared.state.lock().unwrap();
++            st.tracks
++                .iter()
++                .enumerate()
++                .take(MAX_TRACKS)
++                .filter_map(|(i, tr)| {
++                    tr.plugin_path
++                        .as_ref()
++                        .filter(|p| lv2_host::is_lv2(p))
++                        .map(|p| (i, p.clone(), tr.plugin_state.clone()))
++                })
++                .collect()
++        };
++        for (t, path, state) in plugs {
++            match lv2_host::load(&path, sample_rate, MAX_BLOCK as u32) {
++                Ok(slot) => {
++                    println!("[lanzadera] LV2 pista {}: {}", t + 1, slot.name);
++                    restore_lv2_state(&slot, state.as_deref());
++                    // Tabla RT y lista de la UI, igual que VST3 (valores 0..1).
++                    let ui_params = slot.controls.ui_params();
++                    let infos: Vec<clap_host::PluginParamInfo> = slot
++                        .controls
++                        .params
++                        .iter()
++                        .zip(&ui_params)
++                        .map(|(p, ui)| clap_host::PluginParamInfo {
++                            id: p.id,
++                            name: p.name.clone(),
++                            value: ui.2,
++                            min: 0.0,
++                            max: 1.0,
++                        })
++                        .collect();
++                    crate::clap_params::set_track_params(t, &infos);
++                    shared.set_plugin_params(t, ui_params);
++                    shared.track_latency_samples[t]
++                        .store(slot.latency, std::sync::atomic::Ordering::Relaxed);
++                    loaded.push((t, 0, 0, path.clone()));
++                    lv2_controls.push((t, 0, 0, slot.controls.clone()));
++                    lv2_plugins[t] = Some(slot);
++                }
++                Err(e) => {
++                    crate::clap_params::clear_track_params(t);
++                    crate::clap_gui::notify(format!("⚠ LV2 pista {}: {}", t + 1, e));
++                }
++            }
++        }
++    }
++
+     // ── Note FX / FX por pista (paso 2) ──
+     // Note FX: solo CLAP y solo en pistas con instrumento plugin (las notas llegan al
+     // instrumento por la cola neutral pev). FX: CLAP o VST3, en pistas MIDI y de audio.
+@@ -3907,6 +4089,41 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+                 if slot.bypass || !has_instr {
+                     continue;
+                 }
++                if slot.path.starts_with("lv2:") {
++                    #[cfg(feature = "lv2")]
++                    match lv2_host::load(&slot.path, sample_rate, MAX_BLOCK as u32) {
++                        Ok(s) if s.kind == lanzadera_core::PluginKind::NoteFx => {
++                            println!("[lanzadera] Note FX LV2 pista {}: {}", t + 1, s.name);
++                            restore_lv2_state(&s, slot.state.as_deref());
++                            shared.set_chain_plugin_params(
++                                t,
++                                lanzadera_core::remote::DeviceRef::NoteFx {
++                                    slot_uid: slot.slot_uid,
++                                },
++                                s.controls.ui_params(),
++                            );
++                            loaded.push((t, 1, _i, slot.path.clone()));
++                            lv2_controls.push((t, 1, _i, s.controls.clone()));
++                            lv2_note_fx[t].push((slot.slot_uid, s));
++                        }
++                        Ok(s) => crate::clap_gui::notify(format!(
++                            "⚠ Note FX pista {}: «{}» no es un efecto MIDI",
++                            t + 1,
++                            s.name
++                        )),
++                        Err(e) => crate::clap_gui::notify(format!(
++                            "⚠ Note FX LV2 pista {}: {}",
++                            t + 1,
++                            e
++                        )),
++                    }
++                    #[cfg(not(feature = "lv2"))]
++                    crate::clap_gui::notify(format!(
++                        "⚠ Note FX pista {}: compila con --features lv2",
++                        t + 1
++                    ));
++                    continue;
++                }
+                 if slot.path.trim_end_matches('/').ends_with(".vst3") {
+                     crate::clap_gui::notify(format!("⚠ Note FX pista {}: los Note FX VST3 aún no se procesan; usa la versión CLAP", t + 1));
+                     continue;
+@@ -3975,7 +4192,55 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+                 let gui_id = crate::clap_gui::fx_gui_id(t, i);
+                 #[cfg(not(feature = "clap"))]
+                 let _gui_id = crate::clap_gui::fx_gui_id(t, i);
+-                if slot.path.trim_end_matches('/').ends_with(".vst3") {
++                if slot.path.starts_with("lv2:") {
++                    #[cfg(feature = "lv2")]
++                    match lv2_host::load(&slot.path, sample_rate, MAX_BLOCK as u32) {
++                        Ok(s) if s.kind == lanzadera_core::PluginKind::Fx => {
++                            println!(
++                                "[lanzadera] FX LV2 {} en {}: {}",
++                                i + 1,
++                                bus_label(t),
++                                s.name
++                            );
++                            restore_lv2_state(&s, slot.state.as_deref());
++                            shared.set_chain_plugin_params(
++                                t,
++                                lanzadera_core::remote::DeviceRef::Fx {
++                                    slot_uid: slot.slot_uid,
++                                },
++                                s.controls.ui_params(),
++                            );
++                            if t < MAX_TRACKS {
++                                shared.track_latency_samples[t].fetch_max(
++                                    s.latency,
++                                    std::sync::atomic::Ordering::Relaxed,
++                                );
++                            }
++                            loaded.push((t, 2, i, slot.path.clone()));
++                            lv2_controls.push((t, 2, i, s.controls.clone()));
++                            fx_chains[t].push(FxInst::Lv2 {
++                                slot: s,
++                                uid: slot.slot_uid,
++                            });
++                        }
++                        Ok(s) => crate::clap_gui::notify(format!(
++                            "⚠ FX {}: «{}» no es un efecto de audio",
++                            bus_label(t),
++                            s.name
++                        )),
++                        Err(e) => crate::clap_gui::notify(format!(
++                            "⚠ FX LV2 {} en {}: {}",
++                            i + 1,
++                            bus_label(t),
++                            e
++                        )),
++                    }
++                    #[cfg(not(feature = "lv2"))]
++                    crate::clap_gui::notify(format!(
++                        "⚠ FX {}: compila con --features lv2",
++                        bus_label(t)
++                    ));
++                } else if slot.path.trim_end_matches('/').ends_with(".vst3") {
+                     #[cfg(feature = "vst3")]
+                     match vst3_slot::load(&slot.path, sample_rate, MAX_BLOCK as u32) {
+                         Ok(vslot) => {
+@@ -4179,6 +4444,11 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+         fx_chains,
+         #[cfg(feature = "clap")] retire_tx,
+     );
++    #[cfg(feature = "lv2")]
++    {
++        renderer.lv2_plugins = lv2_plugins;
++        renderer.lv2_note_fx = lv2_note_fx;
++    }
+     let _ = &mut renderer;
+     // Reanudar la reproducción si este arranque viene de un reinicio por plugins/pistas
+     // (no al abrir proyectos: ahí `restore_playback` está apagado).
+@@ -4370,6 +4640,8 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+         retire_rx,
+         #[cfg(feature = "clap")]
+         clap_embed: crate::clap_gui::EmbedHost::default(),
++        #[cfg(feature = "lv2")]
++        lv2_controls,
+         #[cfg(feature = "vst3")]
+         vst3_handles,
+         #[cfg(feature = "vst3")]
+diff --git a/engine/src/lib.rs b/engine/src/lib.rs
+index e64e4bb..6e43449 100644
+--- a/engine/src/lib.rs
++++ b/engine/src/lib.rs
+@@ -20,6 +20,8 @@ pub mod eq;
+ pub mod fx_return;
+ pub mod groove_compile;
+ pub mod loader;
++#[cfg(feature = "lv2")]
++pub mod lv2_host;
+ pub mod midi;
+ pub mod midi_ctl;
+ pub mod midi_file;
+@@ -42,6 +44,17 @@ pub mod xwin;
+ pub const CLAP_ENABLED: bool = cfg!(feature = "clap");
+ /// true si el binario se compiló con hosting VST3 (--features vst3).
+ pub const VST3_ENABLED: bool = cfg!(feature = "vst3");
++/// true si el binario se compiló con hosting LV2 (--features lv2).
++pub const LV2_ENABLED: bool = cfg!(feature = "lv2");
++/// Plugins LV2 instalados: (("lv2:<URI>", URI, nombre), rol).
++#[cfg(feature = "lv2")]
++pub fn lv2_scan_kinds() -> Vec<((String, String, String), lanzadera_core::PluginKind)> {
++    lv2_host::scan()
++}
++#[cfg(not(feature = "lv2"))]
++pub fn lv2_scan_kinds() -> Vec<((String, String, String), lanzadera_core::PluginKind)> {
++    Vec::new()
++}
+ #[cfg(feature = "vst3")]
+ pub mod vst3_slot;
+ #[cfg(feature = "vst3")]
+diff --git a/engine/src/lv2_host.rs b/engine/src/lv2_host.rs
+new file mode 100644
+index 0000000..8804a8e
+--- /dev/null
++++ b/engine/src/lv2_host.rs
+@@ -0,0 +1,488 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++// Copyright (C) 2026 David Lanas
++//! Hosting LV2 (`--features lv2`) sobre lilv, vía el crate `livi`.
++//!
++//! Un plugin LV2 se guarda en la sesión como `lv2:<URI>`, así que el formato de
++//! proyecto no cambia. Soporta instrumentos, Note FX (MIDI), efectos de audio,
++//! parámetros (puertos de control), Worker, latencia y guardado de parámetros.
++//! Pendiente: interfaces gráficas, extensión State (muestras/presets internos)
++//! y posición de transporte/tempo.
++
++use std::sync::atomic::{AtomicU32, Ordering};
++use std::sync::{Arc, Mutex, OnceLock};
++
++use lanzadera_core::PluginKind;
++
++use crate::plugin_events::{EvKind, PluginEvents, MAX_PLUGIN_EVENTS};
++
++pub const PREFIX: &str = "lv2:";
++const ATOM_CAPACITY: usize = 32 * 1024;
++const MIDI_EVENT_URI: &str = "http://lv2plug.in/ns/ext/midi#MidiEvent";
++
++pub fn is_lv2(path: &str) -> bool {
++    path.starts_with(PREFIX)
++}
++
++// ── Mundo lilv compartido ──
++
++struct Host {
++    world: livi::World,
++}
++// SAFETY: el mundo lilv solo se toca con el Mutex de `host()` tomado.
++unsafe impl Send for Host {}
++
++fn host() -> &'static Mutex<Option<Host>> {
++    static HOST: OnceLock<Mutex<Option<Host>>> = OnceLock::new();
++    HOST.get_or_init(|| Mutex::new(None))
++}
++
++/// Features (mapa URID, bloque y hilo Worker): una sola vez por proceso.
++fn features(world: &livi::World, max_block: usize) -> Result<Arc<livi::Features>, String> {
++    static FEATURES: OnceLock<Arc<livi::Features>> = OnceLock::new();
++    if let Some(f) = FEATURES.get() {
++        return Ok(f.clone());
++    }
++    let built = world
++        .try_build_features(livi::FeaturesBuilder {
++            min_block_length: 1,
++            max_block_length: max_block,
++        })
++        .map_err(|e| format!("features LV2: {e:?}"))?;
++    Ok(FEATURES.get_or_init(|| built).clone())
++}
++
++// ── Escaneo ──
++
++fn kind_of(plugin: &livi::Plugin) -> PluginKind {
++    let c = plugin.port_counts();
++    let midi_in = c.atom_sequence_inputs > 0;
++    if c.audio_outputs == 0 {
++        if midi_in && c.atom_sequence_outputs > 0 && c.audio_inputs == 0 {
++            return PluginKind::NoteFx;
++        }
++        return PluginKind::Unknown;
++    }
++    if plugin.is_instrument() || (midi_in && c.audio_inputs == 0) {
++        PluginKind::Instrument
++    } else if c.audio_inputs > 0 {
++        PluginKind::Fx
++    } else {
++        PluginKind::Unknown
++    }
++}
++
++/// Plugins LV2 instalados: (("lv2:<URI>", "<URI>", nombre), rol).
++/// Vuelve a leer los bundles (rutas estándar o `LV2_PATH`) en cada llamada.
++pub fn scan() -> Vec<((String, String, String), PluginKind)> {
++    let world = livi::World::new();
++    let blacklist = crate::plugin_scan::load_blacklist();
++    let mut out: Vec<_> = world
++        .iter_plugins()
++        .filter_map(|p| {
++            let uri = p.uri();
++            let path = format!("{PREFIX}{uri}");
++            if crate::plugin_scan::is_blacklisted(&blacklist, &path, &uri) {
++                return None;
++            }
++            // Sin salida de audio ni MIDI (analizadores, etc.): no hay dónde usarlos.
++            let c = p.port_counts();
++            if c.audio_outputs == 0 && c.atom_sequence_outputs == 0 {
++                return None;
++            }
++            Some(((path, uri, p.name()), kind_of(&p)))
++        })
++        .collect();
++    out.sort_by_key(|(r, _)| r.2.to_lowercase());
++    if let Ok(mut g) = host().lock() {
++        *g = Some(Host { world });
++    }
++    out
++}
++
++// ── Parámetros ──
++
++#[derive(Clone)]
++pub struct Param {
++    /// Índice del puerto de control (es el ID de parámetro).
++    pub id: u32,
++    pub symbol: String,
++    pub name: String,
++    pub min: f32,
++    pub max: f32,
++    integer: bool,
++    toggled: bool,
++    logarithmic: bool,
++}
++
++impl Param {
++    fn plain(&self, norm: f32) -> f32 {
++        let n = norm.clamp(0.0, 1.0);
++        if self.toggled {
++            return if n >= 0.5 { self.max } else { self.min };
++        }
++        let v = if self.logarithmic && self.min > 0.0 && self.max > self.min {
++            self.min * (self.max / self.min).powf(n)
++        } else {
++            self.min + n * (self.max - self.min)
++        };
++        if self.integer {
++            v.round()
++        } else {
++            v
++        }
++    }
++
++    fn normalized(&self, plain: f32) -> f32 {
++        if self.max <= self.min {
++            return 0.0;
++        }
++        let n = if self.logarithmic && self.min > 0.0 {
++            (plain.max(self.min) / self.min).ln() / (self.max / self.min).ln()
++        } else {
++            (plain - self.min) / (self.max - self.min)
++        };
++        n.clamp(0.0, 1.0)
++    }
++}
++
++/// Valores base de los parámetros, compartidos entre el hilo principal
++/// (guardar/cargar estado) y el de audio. Sin locks.
++pub struct Controls {
++    pub params: Vec<Param>,
++    values: Vec<AtomicU32>,
++}
++
++impl Controls {
++    fn get(&self, i: usize) -> f32 {
++        f32::from_bits(self.values[i].load(Ordering::Relaxed))
++    }
++
++    fn set(&self, i: usize, v: f32) {
++        self.values[i].store(v.to_bits(), Ordering::Relaxed);
++    }
++
++    /// (id, nombre, valor 0..1) tal como los espera la UI.
++    pub fn ui_params(&self) -> Vec<(String, String, f32)> {
++        self.params
++            .iter()
++            .enumerate()
++            .map(|(i, p)| (p.id.to_string(), p.name.clone(), p.normalized(self.get(i))))
++            .collect()
++    }
++
++    /// Estado del proyecto: JSON `[[símbolo, valor], …]`.
++    pub fn save_state(&self) -> Option<Vec<u8>> {
++        let v: Vec<(&str, f32)> = self
++            .params
++            .iter()
++            .enumerate()
++            .map(|(i, p)| (p.symbol.as_str(), self.get(i)))
++            .collect();
++        serde_json::to_vec(&v).ok()
++    }
++
++    pub fn load_state(&self, bytes: &[u8]) -> bool {
++        let Ok(v) = serde_json::from_slice::<Vec<(String, f32)>>(bytes) else {
++            return false;
++        };
++        for (symbol, value) in v {
++            if let Some(i) = self.params.iter().position(|p| p.symbol == symbol) {
++                let p = &self.params[i];
++                self.set(i, value.clamp(p.min, p.max));
++            }
++        }
++        true
++    }
++}
++
++fn read_params(plugin: &livi::Plugin, world: &livi::World) -> (Vec<Param>, Vec<f32>) {
++    let lilv = world.raw();
++    let node = |uri: &str| lilv.new_uri(uri);
++    let integer = node("http://lv2plug.in/ns/lv2core#integer");
++    let toggled = node("http://lv2plug.in/ns/lv2core#toggled");
++    let enumeration = node("http://lv2plug.in/ns/lv2core#enumeration");
++    let sample_rate = node("http://lv2plug.in/ns/lv2core#sampleRate");
++    let log = node("http://lv2plug.in/ns/ext/port-props#logarithmic");
++    let hidden = node("http://lv2plug.in/ns/ext/port-props#notOnGUI");
++    let designation = node("http://lv2plug.in/ns/lv2core#designation");
++
++    let mut params = Vec::new();
++    let mut defaults = Vec::new();
++    for p in plugin.ports_with_type(livi::PortType::ControlInput) {
++        let Some(port) = plugin.raw().port_by_index(p.index.0) else {
++            continue;
++        };
++        // Puertos que gestiona el host (enabled, freewheel…) o sin rango.
++        if port.has_property(&hidden)
++            || port.has_property(&sample_rate)
++            || port.value(&designation).iter().next().is_some()
++        {
++            continue;
++        }
++        let toggled = port.has_property(&toggled);
++        let (min, max) = match (p.min_value, p.max_value) {
++            (Some(a), Some(b)) if a.is_finite() && b.is_finite() && b > a => (a, b),
++            _ if toggled => (0.0, 1.0),
++            _ => continue,
++        };
++        let default = if p.default_value.is_finite() {
++            p.default_value.clamp(min, max)
++        } else {
++            min
++        };
++        defaults.push(default);
++        params.push(Param {
++            id: p.index.0 as u32,
++            symbol: p.symbol,
++            name: p.name,
++            min,
++            max,
++            integer: port.has_property(&integer) || port.has_property(&enumeration),
++            toggled,
++            logarithmic: port.has_property(&log),
++        });
++    }
++    (params, defaults)
++}
++
++// ── Instancia ──
++
++pub struct Lv2Slot {
++    pub name: String,
++    pub kind: PluginKind,
++    pub controls: Arc<Controls>,
++    /// Latencia declarada por el plugin, en frames.
++    pub latency: u32,
++    instance: livi::Instance,
++    /// Último valor escrito en el plugin (bits).
++    applied: Vec<u32>,
++    /// Valor modulado para el próximo bloque; sin modulación manda la base.
++    modulated: Vec<Option<f32>>,
++    midi_urid: u32,
++    /// Índice (entre los puertos atom de entrada) del que recibe MIDI.
++    midi_port: Option<usize>,
++    audio_in: Vec<Vec<f32>>,
++    audio_out: Vec<Vec<f32>>,
++    atom_in: Vec<livi::event::LV2AtomSequence>,
++    atom_out: Vec<livi::event::LV2AtomSequence>,
++    cv_in: Vec<Vec<f32>>,
++    cv_out: Vec<Vec<f32>>,
++}
++
++fn latency_port(plugin: &livi::Plugin) -> Option<livi::PortIndex> {
++    if !plugin.raw().has_latency() {
++        return None;
++    }
++    plugin.raw().latency_port_index().map(livi::PortIndex)
++}
++
++/// Instancia el plugin `lv2:<URI>`. Hilo principal.
++pub fn load(path: &str, sample_rate: u32, max_block: u32) -> Result<Lv2Slot, String> {
++    let uri = path.strip_prefix(PREFIX).unwrap_or(path);
++    let empty = host().lock().map_err(|_| "LV2 bloqueado")?.is_none();
++    if empty {
++        scan();
++    }
++    let guard = host().lock().map_err(|_| "LV2 bloqueado")?;
++    let world = &guard.as_ref().ok_or("LV2 no disponible")?.world;
++    let plugin = world
++        .plugin_by_uri(uri)
++        .ok_or_else(|| format!("plugin LV2 no instalado o no soportado: {uri}"))?;
++    let max_block = max_block as usize;
++    let features = features(world, max_block)?;
++    // SAFETY: el plugin viene del sistema del usuario; los buffers que se le
++    // conectan viven en el propio slot y duran toda cada llamada a `run`.
++    let instance = unsafe { plugin.instantiate(features.clone(), sample_rate as f64) }
++        .map_err(|e| format!("no se pudo instanciar: {e:?}"))?;
++
++    let midi = world.raw().new_uri(MIDI_EVENT_URI);
++    let midi_port = plugin
++        .ports_with_type(livi::PortType::AtomSequenceInput)
++        .position(|p| {
++            plugin
++                .raw()
++                .port_by_index(p.index.0)
++                .is_some_and(|port| port.supports_event(&midi))
++        });
++    let (params, defaults) = read_params(&plugin, world);
++    let c = *plugin.port_counts();
++    let buffers = |n: usize| (0..n).map(|_| vec![0.0f32; max_block]).collect::<Vec<_>>();
++    let atoms = |n: usize| {
++        (0..n)
++            .map(|_| livi::event::LV2AtomSequence::new(&features, ATOM_CAPACITY))
++            .collect::<Vec<_>>()
++    };
++    let mut slot = Lv2Slot {
++        name: plugin.name(),
++        kind: kind_of(&plugin),
++        applied: defaults.iter().map(|v| v.to_bits()).collect(),
++        modulated: vec![None; defaults.len()],
++        controls: Arc::new(Controls {
++            params,
++            values: defaults.iter().map(|v| AtomicU32::new(v.to_bits())).collect(),
++        }),
++        latency: 0,
++        midi_urid: features.midi_urid(),
++        midi_port,
++        audio_in: buffers(c.audio_inputs),
++        audio_out: buffers(c.audio_outputs),
++        atom_in: atoms(c.atom_sequence_inputs),
++        atom_out: atoms(c.atom_sequence_outputs),
++        cv_in: buffers(c.cv_inputs),
++        cv_out: buffers(c.cv_outputs),
++        instance,
++    };
++    // Un bloque en silencio: el puerto de latencia solo es válido tras `run`.
++    if slot.run(max_block.min(256)) {
++        slot.latency = latency_port(&plugin)
++            .and_then(|i| slot.instance.control_output(i))
++            .map_or(0, |v| v.max(0.0) as u32);
++    }
++    Ok(slot)
++}
++
++impl Lv2Slot {
++    /// Escribe en el plugin los parámetros que hayan cambiado.
++    fn sync_controls(&mut self) {
++        for i in 0..self.applied.len() {
++            let target = self.modulated[i]
++                .take()
++                .unwrap_or_else(|| self.controls.get(i));
++            if target.to_bits() != self.applied[i] {
++                self.applied[i] = target.to_bits();
++                let port = livi::PortIndex(self.controls.params[i].id as usize);
++                self.instance.set_control_input(port, target);
++            }
++        }
++    }
++
++    /// Cambio del usuario (UI / controlador): pasa a ser el valor base.
++    pub fn set_param_normalized(&mut self, id: u32, norm: f32) {
++        if let Some(i) = self.controls.params.iter().position(|p| p.id == id) {
++            let v = self.controls.params[i].plain(norm);
++            self.controls.set(i, v);
++        }
++    }
++
++    /// Igual, pero por posición en la lista de parámetros.
++    pub fn set_param_by_index(&mut self, i: usize, norm: f32) {
++        if let Some(p) = self.controls.params.get(i) {
++            let v = p.plain(norm);
++            self.controls.set(i, v);
++        }
++    }
++
++    /// Modulación: valor efectivo del próximo bloque, sin tocar la base guardada.
++    pub fn modulate_param(&mut self, id: u32, norm: f32) {
++        if let Some(i) = self.controls.params.iter().position(|p| p.id == id) {
++            self.modulated[i] = Some(self.controls.params[i].plain(norm));
++        }
++    }
++
++    fn run(&mut self, frames: usize) -> bool {
++        self.sync_controls();
++        let ports = livi::PortConnections {
++            audio_inputs: self.audio_in.iter().map(Vec::as_slice),
++            audio_outputs: self.audio_out.iter_mut().map(Vec::as_mut_slice),
++            atom_sequence_inputs: self.atom_in.iter(),
++            atom_sequence_outputs: self.atom_out.iter_mut(),
++            cv_inputs: self.cv_in.iter().map(Vec::as_slice),
++            cv_outputs: self.cv_out.iter_mut().map(Vec::as_mut_slice),
++        };
++        // SAFETY: todos los buffers son del slot, con capacidad >= `frames`.
++        unsafe { self.instance.run(frames, ports) }.is_ok()
++    }
++
++    fn write_midi(&mut self, events: Option<&PluginEvents>, frames: usize) {
++        for seq in &mut self.atom_in {
++            seq.clear();
++        }
++        let (Some(q), Some(port)) = (events, self.midi_port) else {
++            return;
++        };
++        let seq = &mut self.atom_in[port];
++        for e in q.as_slice() {
++            let msg = match e.kind {
++                EvKind::NoteOn => [0x90 | (e.c & 0x0f), e.a, e.b],
++                EvKind::NoteOff => [0x80 | (e.c & 0x0f), e.a, e.b],
++                EvKind::Midi3 => [e.a, e.b, e.c],
++                EvKind::Param | EvKind::NoteExpr => continue,
++            };
++            // Program change y channel pressure ocupan 2 bytes.
++            let len = if matches!(msg[0] & 0xf0, 0xc0 | 0xd0) { 2 } else { 3 };
++            let frame = (e.frame as usize).min(frames.saturating_sub(1)) as i64;
++            let _ = seq.push_midi_event::<3>(frame, self.midi_urid, &msg[..len]);
++        }
++    }
++
++    /// Instrumento (`input = None`) o efecto. Deja la salida estéreo en `out`.
++    /// Devuelve false (sin tocar `out`) si el plugin no produjo audio.
++    pub fn process(
++        &mut self,
++        events: Option<&PluginEvents>,
++        input: Option<(&[f32], &[f32])>,
++        frames: usize,
++        out: &mut [[f32; crate::audio_io::MAX_BLOCK]; 2],
++    ) -> bool {
++        if frames == 0 || self.audio_out.is_empty() {
++            return false;
++        }
++        if let Some((l, r)) = input {
++            if self.audio_in.len() == 1 {
++                // Efecto mono: recibe la mezcla de ambos canales.
++                for f in 0..frames {
++                    self.audio_in[0][f] = 0.5 * (l[f] + r[f]);
++                }
++            } else if self.audio_in.len() >= 2 {
++                self.audio_in[0][..frames].copy_from_slice(&l[..frames]);
++                self.audio_in[1][..frames].copy_from_slice(&r[..frames]);
++            }
++        }
++        self.write_midi(events, frames);
++        if !self.run(frames) {
++            return false;
++        }
++        let right = 1.min(self.audio_out.len() - 1);
++        out[0][..frames].copy_from_slice(&self.audio_out[0][..frames]);
++        out[1][..frames].copy_from_slice(&self.audio_out[right][..frames]);
++        true
++    }
++
++    /// Note FX: reemplaza las notas/MIDI de `q` por la salida del plugin.
++    pub fn process_midi(&mut self, q: &mut PluginEvents, frames: usize) {
++        if frames == 0 || self.atom_out.is_empty() || self.midi_port.is_none() {
++            return;
++        }
++        self.write_midi(Some(q), frames);
++        if !self.run(frames) {
++            return; // si falla, las notas pasan sin transformar
++        }
++        // Conservar los eventos que no viajan como MIDI.
++        let mut kept = 0usize;
++        let mut keep = [None; MAX_PLUGIN_EVENTS];
++        for e in q.as_slice() {
++            if matches!(e.kind, EvKind::Param | EvKind::NoteExpr) {
++                keep[kept] = Some(*e);
++                kept += 1;
++            }
++        }
++        q.clear();
++        for e in keep.iter().take(kept).flatten() {
++            q.push_ev(*e);
++        }
++        for ev in self.atom_out[0].iter() {
++            if ev.event.body.type_ != self.midi_urid || ev.data.len() < 2 {
++                continue;
++            }
++            let frame = (ev.event.time_in_frames.max(0) as usize).min(frames - 1) as u32;
++            let (status, d1) = (ev.data[0], ev.data[1]);
++            let d2 = ev.data.get(2).copied().unwrap_or(0);
++            match status & 0xf0 {
++                0x90 if d2 > 0 => q.note_on(frame, d1, d2, status & 0x0f),
++                0x80 | 0x90 => q.note_off(frame, d1, d2, status & 0x0f),
++                _ => q.midi3(frame, status, d1, d2),
++            }
++        }
++        q.sort_by_frame();
++    }
++}
+diff --git a/engine/tests/lv2_host.rs b/engine/tests/lv2_host.rs
+new file mode 100644
+index 0000000..74c33a5
+--- /dev/null
++++ b/engine/tests/lv2_host.rs
+@@ -0,0 +1,53 @@
++//! Humo del host LV2 contra los plugins instalados en el sistema.
++//! Si no están (paquete `mda-lv2`), la prueba se omite.
++#![cfg(feature = "lv2")]
++
++use lanzadera_engine::{audio_io::MAX_BLOCK, lv2_host, plugin_events::PluginEvents};
++
++const EPIANO: &str = "lv2:http://drobilla.net/plugins/mda/EPiano";
++const OVERDRIVE: &str = "lv2:http://drobilla.net/plugins/mda/Overdrive";
++
++fn peak(b: &[[f32; MAX_BLOCK]; 2], n: usize) -> f32 {
++    b.iter().flat_map(|c| &c[..n]).fold(0.0, |m, v| m.max(v.abs()))
++}
++
++#[test]
++fn instrumento_efecto_y_estado() {
++    if !lv2_host::scan().iter().any(|(r, _)| r.0 == EPIANO) {
++        eprintln!("mda-lv2 no instalado: se omite");
++        return;
++    }
++    let mut out = Box::new([[0.0f32; MAX_BLOCK]; 2]);
++    let mut piano = lv2_host::load(EPIANO, 48000, MAX_BLOCK as u32).unwrap();
++    let mut q = PluginEvents::new();
++    q.note_on(0, 60, 100, 0);
++    assert!(piano.process(Some(&q), None, 512, &mut out));
++    assert!(peak(&out, 512) > 0.001, "el instrumento no suena");
++
++    let mut fx = lv2_host::load(OVERDRIVE, 48000, MAX_BLOCK as u32).unwrap();
++    let dry = vec![0.5f32; 512];
++    assert!(fx.process(None, Some((&dry, &dry)), 512, &mut out));
++    assert!(peak(&out, 512) > 0.0, "el efecto no deja pasar audio");
++
++    let id = fx.controls.params[0].id;
++    fx.set_param_normalized(id, 1.0);
++    let saved = fx.controls.save_state().unwrap();
++    fx.set_param_normalized(id, 0.0);
++    assert!(fx.controls.load_state(&saved));
++    assert_eq!(fx.controls.ui_params()[0].2, 1.0);
++}
++
++#[test]
++fn note_fx_transforma_las_notas() {
++    const FIFTHS: &str = "lv2:http://lv2plug.in/plugins/eg-fifths";
++    if !lv2_host::scan().iter().any(|(r, _)| r.0 == FIFTHS) {
++        eprintln!("lv2-examples no instalado: se omite");
++        return;
++    }
++    let mut fx = lv2_host::load(FIFTHS, 48000, MAX_BLOCK as u32).unwrap();
++    let mut q = PluginEvents::new();
++    q.note_on(3, 60, 100, 0);
++    fx.process_midi(&mut q, 512);
++    let notes: Vec<u8> = q.as_slice().iter().map(|e| e.a).collect();
++    assert_eq!(notes, [60, 67]);
++}
+diff --git a/ui/src/plugin_window.rs b/ui/src/plugin_window.rs
+index bd5cfc2..1c2a8de 100644
+--- a/ui/src/plugin_window.rs
++++ b/ui/src/plugin_window.rs
+@@ -119,16 +119,16 @@ impl PluginWindows {
+ }
+ 
+ fn plugin_name_from_path(path: &str) -> String {
+-    std::path::Path::new(path)
+-        .file_stem()
+-        .and_then(|s| s.to_str())
+-        .unwrap_or(path)
++    lanzadera_core::plugin_stem(path)
+         .trim_end_matches(".clap")
+         .trim_end_matches(".vst3")
+         .to_string()
+ }
+ 
+ fn format_from_path(path: &str) -> String {
++    if path.starts_with("lv2:") {
++        return "lv2".into();
++    }
+     let ext = path.rsplit('.').next().unwrap_or("").to_lowercase();
+     match ext.as_str() {
+         "clap" => "clap".into(),
+@@ -383,6 +383,7 @@ fn show_one(
+                 let (badge_text, badge_color) = match snap.format.as_str() {
+                     "clap" => ("CLAP", Color32::from_rgb(80, 160, 230)),
+                     "vst3" => ("VST3", Color32::from_rgb(200, 120, 60)),
++                    "lv2" => ("LV2", Color32::from_rgb(120, 180, 90)),
+                     _ => ("PLUGIN", theme().text_dim),
+                 };
+                 ui.label(RichText::new(badge_text).size(9.0).color(badge_color).background_color(badge_color.gamma_multiply(0.18)));
+diff --git a/ui/src/view.rs b/ui/src/view.rs
+index 3c067e1..66e531d 100644
+--- a/ui/src/view.rs
++++ b/ui/src/view.rs
+@@ -33,6 +33,7 @@ use self::groove::{groove_head, PAD_PALETTE};
+ pub enum BrowserMode {
+     Clap,
+     Vst3,
++    Lv2,
+ }
+ /// A qué ranura de la pista va el plugin que se elige en el browser.
+ #[derive(Clone, Copy, PartialEq, Debug)]
+diff --git a/ui/src/view/browser.rs b/ui/src/view/browser.rs
+index ca77cfb..4e073b4 100644
+--- a/ui/src/view/browser.rs
++++ b/ui/src/view/browser.rs
+@@ -22,6 +22,14 @@ fn plugin_fav_key(path: &str, id: &str) -> String {
+     format!("plugin:{}|{}", path, id)
+ }
+ 
++fn preset_format(path: Option<&str>) -> &'static str {
++    match path {
++        Some(p) if p.ends_with(".vst3") => "vst3",
++        Some(p) if p.starts_with("lv2:") => "lv2",
++        _ => "clap",
++    }
++}
++
+ impl SessionView {
+     pub(super) fn browser_files_tab(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
+         ui.horizontal(|ui| {
+@@ -530,6 +538,13 @@ impl SessionView {
+                         (p, String::new(), n)
+                     })
+                     .collect(),
++                BrowserMode::Lv2 => lanzadera_engine::lv2_scan_kinds()
++                    .into_iter()
++                    .map(|(r, k)| {
++                        kinds.insert((r.0.clone(), r.1.clone()), k);
++                        r
++                    })
++                    .collect(),
+             };
+             let _ = tx.send((mode, list, kinds));
+         });
+@@ -603,6 +618,14 @@ impl SessionView {
+                 self.browser_mode = BrowserMode::Vst3;
+                 self.browser_list = None;
+             }
++            if lanzadera_engine::LV2_ENABLED
++                && ui
++                    .selectable_label(self.browser_mode == BrowserMode::Lv2, "LV2")
++                    .clicked()
++            {
++                self.browser_mode = BrowserMode::Lv2;
++                self.browser_list = None;
++            }
+             ui.checkbox(&mut self.browser_show_all, "Mostrar todos");
+             ui.checkbox(&mut self.browser_favorites_only, "⭐ solo favoritos");
+             if crate::icons::small_icon_button(
+@@ -677,11 +700,7 @@ impl SessionView {
+                 } else if matches!(target, BrowserTarget::MasterFx) {
+                     let mst = &st.master_fx_chain;
+                     let sl = mst.last();
+-                    let fmt = if sl.map(|s| s.path.ends_with(".vst3")).unwrap_or(false) {
+-                        "vst3"
+-                    } else {
+-                        "clap"
+-                    };
++                    let fmt = preset_format(sl.map(|s| s.path.as_str()));
+                     (
+                         fmt.to_string(),
+                         sl.and_then(|s| s.id.clone()).unwrap_or_default(),
+@@ -692,16 +711,7 @@ impl SessionView {
+                 } else if let Some(tr) = st.tracks.get(t) {
+                     match target {
+                         BrowserTarget::Instrument => {
+-                            let fmt = if tr
+-                                .plugin_path
+-                                .as_ref()
+-                                .map(|p| p.ends_with(".vst3"))
+-                                .unwrap_or(false)
+-                            {
+-                                "vst3"
+-                            } else {
+-                                "clap"
+-                            };
++                            let fmt = preset_format(tr.plugin_path.as_deref());
+                             (
+                                 fmt.to_string(),
+                                 tr.plugin_id.clone().unwrap_or_default(),
+@@ -712,11 +722,7 @@ impl SessionView {
+                         }
+                         BrowserTarget::NoteFx => {
+                             let sl = tr.note_fx_chain.last();
+-                            let fmt = if sl.map(|s| s.path.ends_with(".vst3")).unwrap_or(false) {
+-                                "vst3"
+-                            } else {
+-                                "clap"
+-                            };
++                            let fmt = preset_format(sl.map(|s| s.path.as_str()));
+                             (
+                                 fmt.to_string(),
+                                 sl.and_then(|s| s.id.clone()).unwrap_or_default(),
+@@ -727,11 +733,7 @@ impl SessionView {
+                         }
+                         BrowserTarget::Fx => {
+                             let sl = tr.fx_chain.last();
+-                            let fmt = if sl.map(|s| s.path.ends_with(".vst3")).unwrap_or(false) {
+-                                "vst3"
+-                            } else {
+-                                "clap"
+-                            };
++                            let fmt = preset_format(sl.map(|s| s.path.as_str()));
+                             (
+                                 fmt.to_string(),
+                                 sl.and_then(|s| s.id.clone()).unwrap_or_default(),
+@@ -917,6 +919,7 @@ impl SessionView {
+                     ui.label(match self.browser_mode {
+                         BrowserMode::Clap => "Sin plugins CLAP encontrados.",
+                         BrowserMode::Vst3 => "Sin plugins VST3 encontrados.",
++                        BrowserMode::Lv2 => "Sin plugins LV2 encontrados.",
+                     });
+                     return;
+                 }
+diff --git a/ui/src/view/dialogs.rs b/ui/src/view/dialogs.rs
+index 8c3e7d4..7965553 100644
+--- a/ui/src/view/dialogs.rs
++++ b/ui/src/view/dialogs.rs
+@@ -102,7 +102,7 @@ impl SessionView {
+                     )
+                     .show_inside(ui, |ui| {
+                         let (title, sub) = match self.prefs_tab {
+-                            PrefsTab::Plugins => ("Plugins", "Dónde buscar instrumentos y efectos CLAP / VST3."),
++                            PrefsTab::Plugins => ("Plugins", "Dónde buscar instrumentos y efectos CLAP / VST3 / LV2."),
+                             PrefsTab::Midi => ("Controladores MIDI", "Conecta teclados y superficies de control."),
+                             PrefsTab::Audio => ("Audio", "Dispositivo de salida y entrada."),
+                             PrefsTab::Apariencia => ("Apariencia", "Tema, densidad y aspecto del mixer."),
+@@ -172,6 +172,13 @@ impl SessionView {
+                 .size(10.0)
+                 .color(theme().text_dim),
+             );
++            if lanzadera_engine::LV2_ENABLED {
++                ui.label(
++                    egui::RichText::new("LV2: rutas estándar (~/.lv2, /usr/lib/lv2…) o LV2_PATH")
++                        .size(10.0)
++                        .color(theme().text_dim),
++                );
++            }
+         }
+         for (fmt, title) in [
+             (BrowserMode::Clap, "Carpetas CLAP añadidas"),
+diff --git a/ui/src/view/inspector/clip.rs b/ui/src/view/inspector/clip.rs
+index 7b50bec..2e41ea3 100644
+--- a/ui/src/view/inspector/clip.rs
++++ b/ui/src/view/inspector/clip.rs
+@@ -848,10 +848,7 @@ impl SessionView {
+                     );
+                 }
+                 if let Some(p) = &cur {
+-                    let plugin_name = std::path::Path::new(p)
+-                        .file_stem()
+-                        .and_then(|s| s.to_str())
+-                        .unwrap_or(p);
++                    let plugin_name = lanzadera_core::plugin_stem(p);
+                     ui.label(
+                         egui::RichText::new(trunc(plugin_name, 28))
+                             .size(10.0)
+@@ -911,6 +908,19 @@ impl SessionView {
+                             self.browser_show_all = false;
+                             self.browser_list = None;
+                         }
++                        if lanzadera_engine::LV2_ENABLED
++                            && ui
++                                .button("🔍 LV2")
++                                .on_hover_text("Elegir instrumento LV2")
++                                .clicked()
++                        {
++                            self.windows.browser_visible = true;
++                            self.browser_tab = BrowserTab::Instruments;
++                            self.browser_target = BrowserTarget::Instrument;
++                            self.browser_mode = BrowserMode::Lv2;
++                            self.browser_show_all = false;
++                            self.browser_list = None;
++                        }
+                         if cur.is_some()
+                             && crate::icons::small_icon_button(
+                                 ui,
+@@ -1011,11 +1021,7 @@ impl SessionView {
+                                     });
+                             }
+                             for (i, slot) in chain.iter().enumerate() {
+-                                let stem = std::path::Path::new(&slot.path)
+-                                    .file_stem()
+-                                    .and_then(|x| x.to_str())
+-                                    .unwrap_or(&slot.path)
+-                                    .to_string();
++                                let stem = lanzadera_core::plugin_stem(&slot.path).to_string();
+                                 let slot_fill = if slot.bypass {
+                                     theme().bg
+                                 } else {
+diff --git a/ui/src/view/inspector/track.rs b/ui/src/view/inspector/track.rs
+index 8033b78..0f9bdd9 100644
+--- a/ui/src/view/inspector/track.rs
++++ b/ui/src/view/inspector/track.rs
+@@ -190,11 +190,7 @@ impl SessionView {
+                     lanzadera_engine::clap_gui::MASTER_BUS
+                 };
+                 for (i, slot) in chain.iter().enumerate() {
+-                    let stem = std::path::Path::new(&slot.path)
+-                        .file_stem()
+-                        .and_then(|x| x.to_str())
+-                        .unwrap_or(&slot.path)
+-                        .to_string();
++                    let stem = lanzadera_core::plugin_stem(&slot.path).to_string();
+                     let slot_fill = if slot.bypass {
+                         theme().bg
+                     } else {

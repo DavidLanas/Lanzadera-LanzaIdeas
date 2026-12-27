@@ -111,6 +111,8 @@ const MAX_EVENTS: usize = crate::plugin_events::MAX_PLUGIN_EVENTS;
 
 #[cfg(feature = "clap")]
 use crate::clap_host::{self, Processor};
+#[cfg(feature = "lv2")]
+use crate::lv2_host;
 #[cfg(feature = "vst3")]
 use crate::vst3_slot;
 #[cfg(feature = "clap")]
@@ -154,6 +156,9 @@ pub struct AudioHandle {
         usize,
         std::sync::Arc<std::sync::Mutex<vst3_host::plugin::Plugin>>,
     )>,
+    /// (pista, tipo, índice de slot, parámetros) de cada plugin LV2 cargado.
+    #[cfg(feature = "lv2")]
+    lv2_controls: Vec<(usize, u8, usize, Arc<lv2_host::Controls>)>,
     /// (pista, ranura 0=instrumento 1=Note FX 2=FX, ruta) de cada plugin cargado: sirve para
     /// saber a qué plugin pertenece el estado que se captura.
     loaded: Vec<(usize, u8, usize, String)>,
@@ -203,6 +208,12 @@ impl AudioHandle {
                         }
                     }
                 }
+            }
+        }
+        #[cfg(feature = "lv2")]
+        for (t, kind, i, c) in &self.lv2_controls {
+            if let Some(b) = c.save_state() {
+                got.push((*t, *kind, *i, lanzadera_core::b64::encode(&b)));
             }
         }
         if got.is_empty() {
@@ -266,6 +277,14 @@ impl AudioHandle {
         let Some(bytes) = lanzadera_core::b64::decode(state_b64) else {
             return false;
         };
+        #[cfg(feature = "lv2")]
+        if let Some((.., c)) = self
+            .lv2_controls
+            .iter()
+            .find(|(t, k, i, _)| *t == track && *k == kind && (kind == 0 || *i == slot_index))
+        {
+            return c.load_state(&bytes);
+        }
         #[cfg(feature = "clap")]
         {
             if kind == 0 {
@@ -793,6 +812,11 @@ pub(crate) struct Renderer {
     plugins: [Option<Processor>; MAX_TRACKS],
     #[cfg(feature = "vst3")]
     vst3_plugins: [Option<vst3_slot::Vst3Slot>; MAX_TRACKS],
+    #[cfg(feature = "lv2")]
+    lv2_plugins: [Option<lv2_host::Lv2Slot>; MAX_TRACKS],
+    /// Note FX LV2 por pista; se procesan después de los CLAP.
+    #[cfg(feature = "lv2")]
+    lv2_note_fx: [Vec<(u64, lv2_host::Lv2Slot)>; MAX_TRACKS],
     /// Cadena de Note FX CLAP por pista: transforman las notas, en orden, antes del instrumento.
     #[cfg(feature = "clap")]
     note_fx: [Vec<Processor>; MAX_TRACKS],
@@ -869,6 +893,15 @@ enum FxInst {
     Clap { proc: Processor, uid: u64 },
     #[cfg(feature = "vst3")]
     Vst3 { slot: vst3_slot::Vst3Slot, uid: u64 },
+    #[cfg(feature = "lv2")]
+    Lv2 { slot: lv2_host::Lv2Slot, uid: u64 },
+}
+
+#[cfg(feature = "lv2")]
+fn restore_lv2_state(slot: &lv2_host::Lv2Slot, state: Option<&str>) {
+    if let Some(bytes) = state.and_then(lanzadera_core::b64::decode) {
+        slot.controls.load_state(&bytes);
+    }
 }
 
 /// Nombre legible de una pista o de un bus con cadena FX propia.
@@ -910,6 +943,8 @@ impl Drop for Renderer {
                         }
                         #[cfg(feature = "vst3")]
                         FxInst::Vst3 { .. } => {}
+                        #[cfg(feature = "lv2")]
+                        FxInst::Lv2 { .. } => {}
                     }
                 }
             }
@@ -997,6 +1032,10 @@ impl Renderer {
             vst3_plugins,
             #[cfg(feature = "clap")]
             note_fx,
+            #[cfg(feature = "lv2")]
+            lv2_plugins: std::array::from_fn(|_| None),
+            #[cfg(feature = "lv2")]
+            lv2_note_fx: std::array::from_fn(|_| Vec::new()),
             fx_chains,
             #[cfg(feature = "clap")]
             nfx_in: EventBuffer::with_capacity(MAX_EVENTS),
@@ -1108,6 +1147,15 @@ impl Renderer {
     fn process_inserts(&mut self, t: usize, frames: usize) {
         for ci in 0..self.fx_chains[t].len() {
             match &mut self.fx_chains[t][ci] {
+                #[cfg(feature = "lv2")]
+                FxInst::Lv2 { slot, .. } => {
+                    let buf = &mut self.bufs[t];
+                    let input = Some((&buf[0][..frames], &buf[1][..frames]));
+                    if slot.process(None, input, frames, &mut self.pbuf) {
+                        buf[0][..frames].copy_from_slice(&self.pbuf[0][..frames]);
+                        buf[1][..frames].copy_from_slice(&self.pbuf[1][..frames]);
+                    }
+                }
                 #[cfg(feature = "vst3")]
                 FxInst::Vst3 { slot, .. } => {
                     let sc_src = self.sc_source[t] as usize;
@@ -1278,6 +1326,10 @@ impl Renderer {
         }
         #[cfg(feature = "vst3")]
         if self.vst3_plugins[t].is_some() {
+            return true;
+        }
+        #[cfg(feature = "lv2")]
+        if self.lv2_plugins[t].is_some() {
             return true;
         }
         #[cfg(not(any(feature = "clap", feature = "vst3")))]
@@ -1500,6 +1552,22 @@ impl Renderer {
                     }
                 }
             }
+            #[cfg(feature = "lv2")]
+            {
+                if e.dev_kind == 0 {
+                    if let Some(slot) = self.lv2_plugins[e.track].as_mut() {
+                        slot.modulate_param(e.native_id, effective);
+                    }
+                } else if e.dev_kind == 2 {
+                    for inst in &mut self.fx_chains[e.track] {
+                        if let FxInst::Lv2 { slot, uid } = inst {
+                            if *uid == e.slot_uid {
+                                slot.modulate_param(e.native_id, effective);
+                            }
+                        }
+                    }
+                }
+            }
             #[cfg(feature = "clap")]
             {
                 let translated = if e.dev_kind == 0 {
@@ -1700,6 +1768,28 @@ impl Renderer {
                             if *uid == msg.slot_uid {
                                 let _ = vst3_slot::set_param_normalized(slot, msg.param_id, norm);
                             }
+                        }
+                    }
+                }
+            }
+            #[cfg(feature = "lv2")]
+            {
+                if dev == crate::param_queue::ParamDevKind::Instrument as u8 {
+                    if let Some(slot) = self.lv2_plugins[t].as_mut() {
+                        slot.set_param_normalized(msg.param_id, norm);
+                    }
+                } else if dev == crate::param_queue::ParamDevKind::Fx as u8 {
+                    for inst in &mut self.fx_chains[t] {
+                        if let FxInst::Lv2 { slot, uid } = inst {
+                            if *uid == msg.slot_uid {
+                                slot.set_param_normalized(msg.param_id, norm);
+                            }
+                        }
+                    }
+                } else {
+                    for (uid, slot) in &mut self.lv2_note_fx[t] {
+                        if *uid == msg.slot_uid {
+                            slot.set_param_normalized(msg.param_id, norm);
                         }
                     }
                 }
@@ -2427,6 +2517,14 @@ impl Renderer {
                             param_idx,
                             value,
                         } => {
+                            #[cfg(feature = "lv2")]
+                            {
+                                let t = (track as usize).min(n.saturating_sub(1));
+                                if let Some(slot) = self.lv2_plugins[t].as_mut() {
+                                    slot.set_param_by_index(param_idx as usize, value);
+                                }
+                            }
+
                             #[cfg(feature = "clap")]
                             {
                                 let t = (track as usize).min(n.saturating_sub(1));
@@ -2726,6 +2824,31 @@ impl Renderer {
                 crate::plugin_events::read_clap(&self.nfx_out, &mut self.pev[t]);
                 self.pev[t].sort_by_frame();
             } // cadena Note FX
+        }
+
+        // ── Note FX LV2 ──
+        #[cfg(feature = "lv2")]
+        for t in 0..n {
+            if self.lv2_note_fx[t].is_empty() || !self.has_plugin(t) {
+                continue;
+            }
+            for (_, slot) in &mut self.lv2_note_fx[t] {
+                slot.process_midi(&mut self.pev[t], frames);
+            }
+        }
+
+        // ── Instrumentos LV2: su salida se suma a la pista ──
+        #[cfg(feature = "lv2")]
+        for t in 0..n {
+            let Some(slot) = self.lv2_plugins[t].as_mut() else {
+                continue;
+            };
+            if slot.process(Some(&self.pev[t]), None, frames, &mut self.pbuf) {
+                for f in 0..frames {
+                    self.bufs[t][0][f] += self.pbuf[0][f];
+                    self.bufs[t][1][f] += self.pbuf[1][f];
+                }
+            }
         }
 
         // ── Plugins VST3: un process_bus_audio() por pista y bloque ──
@@ -3719,9 +3842,9 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                 .collect()
         };
         for (t, path, id, state) in plugs {
-            if path.ends_with(".vst3") {
+            if path.ends_with(".vst3") || path.starts_with("lv2:") {
                 continue;
-            } // lo carga el bloque VST3
+            } // los cargan los bloques VST3 / LV2
             match clap_host::load(&path, id.as_deref(), sample_rate, MAX_BLOCK as u32, t) {
                 Ok((mut inst, proc, name, params, latency, supports_sc)) => {
                     shared.track_latency_samples[t]
@@ -3842,6 +3965,65 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     #[cfg(feature = "vst3")]
     let _ = &mut vst3_plugins;
 
+    #[cfg(feature = "lv2")]
+    let mut lv2_plugins: [Option<lv2_host::Lv2Slot>; MAX_TRACKS] = std::array::from_fn(|_| None);
+    #[cfg(feature = "lv2")]
+    let mut lv2_note_fx: [Vec<(u64, lv2_host::Lv2Slot)>; MAX_TRACKS] =
+        std::array::from_fn(|_| Vec::new());
+    #[cfg(feature = "lv2")]
+    let mut lv2_controls: Vec<(usize, u8, usize, Arc<lv2_host::Controls>)> = Vec::new();
+    #[cfg(feature = "lv2")]
+    {
+        let plugs: Vec<(usize, String, Option<String>)> = {
+            let st = shared.state.lock().unwrap();
+            st.tracks
+                .iter()
+                .enumerate()
+                .take(MAX_TRACKS)
+                .filter_map(|(i, tr)| {
+                    tr.plugin_path
+                        .as_ref()
+                        .filter(|p| lv2_host::is_lv2(p))
+                        .map(|p| (i, p.clone(), tr.plugin_state.clone()))
+                })
+                .collect()
+        };
+        for (t, path, state) in plugs {
+            match lv2_host::load(&path, sample_rate, MAX_BLOCK as u32) {
+                Ok(slot) => {
+                    println!("[lanzadera] LV2 pista {}: {}", t + 1, slot.name);
+                    restore_lv2_state(&slot, state.as_deref());
+                    // Tabla RT y lista de la UI, igual que VST3 (valores 0..1).
+                    let ui_params = slot.controls.ui_params();
+                    let infos: Vec<clap_host::PluginParamInfo> = slot
+                        .controls
+                        .params
+                        .iter()
+                        .zip(&ui_params)
+                        .map(|(p, ui)| clap_host::PluginParamInfo {
+                            id: p.id,
+                            name: p.name.clone(),
+                            value: ui.2,
+                            min: 0.0,
+                            max: 1.0,
+                        })
+                        .collect();
+                    crate::clap_params::set_track_params(t, &infos);
+                    shared.set_plugin_params(t, ui_params);
+                    shared.track_latency_samples[t]
+                        .store(slot.latency, std::sync::atomic::Ordering::Relaxed);
+                    loaded.push((t, 0, 0, path.clone()));
+                    lv2_controls.push((t, 0, 0, slot.controls.clone()));
+                    lv2_plugins[t] = Some(slot);
+                }
+                Err(e) => {
+                    crate::clap_params::clear_track_params(t);
+                    crate::clap_gui::notify(format!("⚠ LV2 pista {}: {}", t + 1, e));
+                }
+            }
+        }
+    }
+
     // ── Note FX / FX por pista (paso 2) ──
     // Note FX: solo CLAP y solo en pistas con instrumento plugin (las notas llegan al
     // instrumento por la cola neutral pev). FX: CLAP o VST3, en pistas MIDI y de audio.
@@ -3905,6 +4087,41 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
             }
             for (_i, slot) in nchain.iter().enumerate().take(crate::clap_gui::CHAIN_MAX) {
                 if slot.bypass || !has_instr {
+                    continue;
+                }
+                if slot.path.starts_with("lv2:") {
+                    #[cfg(feature = "lv2")]
+                    match lv2_host::load(&slot.path, sample_rate, MAX_BLOCK as u32) {
+                        Ok(s) if s.kind == lanzadera_core::PluginKind::NoteFx => {
+                            println!("[lanzadera] Note FX LV2 pista {}: {}", t + 1, s.name);
+                            restore_lv2_state(&s, slot.state.as_deref());
+                            shared.set_chain_plugin_params(
+                                t,
+                                lanzadera_core::remote::DeviceRef::NoteFx {
+                                    slot_uid: slot.slot_uid,
+                                },
+                                s.controls.ui_params(),
+                            );
+                            loaded.push((t, 1, _i, slot.path.clone()));
+                            lv2_controls.push((t, 1, _i, s.controls.clone()));
+                            lv2_note_fx[t].push((slot.slot_uid, s));
+                        }
+                        Ok(s) => crate::clap_gui::notify(format!(
+                            "⚠ Note FX pista {}: «{}» no es un efecto MIDI",
+                            t + 1,
+                            s.name
+                        )),
+                        Err(e) => crate::clap_gui::notify(format!(
+                            "⚠ Note FX LV2 pista {}: {}",
+                            t + 1,
+                            e
+                        )),
+                    }
+                    #[cfg(not(feature = "lv2"))]
+                    crate::clap_gui::notify(format!(
+                        "⚠ Note FX pista {}: compila con --features lv2",
+                        t + 1
+                    ));
                     continue;
                 }
                 if slot.path.trim_end_matches('/').ends_with(".vst3") {
@@ -3975,7 +4192,55 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                 let gui_id = crate::clap_gui::fx_gui_id(t, i);
                 #[cfg(not(feature = "clap"))]
                 let _gui_id = crate::clap_gui::fx_gui_id(t, i);
-                if slot.path.trim_end_matches('/').ends_with(".vst3") {
+                if slot.path.starts_with("lv2:") {
+                    #[cfg(feature = "lv2")]
+                    match lv2_host::load(&slot.path, sample_rate, MAX_BLOCK as u32) {
+                        Ok(s) if s.kind == lanzadera_core::PluginKind::Fx => {
+                            println!(
+                                "[lanzadera] FX LV2 {} en {}: {}",
+                                i + 1,
+                                bus_label(t),
+                                s.name
+                            );
+                            restore_lv2_state(&s, slot.state.as_deref());
+                            shared.set_chain_plugin_params(
+                                t,
+                                lanzadera_core::remote::DeviceRef::Fx {
+                                    slot_uid: slot.slot_uid,
+                                },
+                                s.controls.ui_params(),
+                            );
+                            if t < MAX_TRACKS {
+                                shared.track_latency_samples[t].fetch_max(
+                                    s.latency,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                            }
+                            loaded.push((t, 2, i, slot.path.clone()));
+                            lv2_controls.push((t, 2, i, s.controls.clone()));
+                            fx_chains[t].push(FxInst::Lv2 {
+                                slot: s,
+                                uid: slot.slot_uid,
+                            });
+                        }
+                        Ok(s) => crate::clap_gui::notify(format!(
+                            "⚠ FX {}: «{}» no es un efecto de audio",
+                            bus_label(t),
+                            s.name
+                        )),
+                        Err(e) => crate::clap_gui::notify(format!(
+                            "⚠ FX LV2 {} en {}: {}",
+                            i + 1,
+                            bus_label(t),
+                            e
+                        )),
+                    }
+                    #[cfg(not(feature = "lv2"))]
+                    crate::clap_gui::notify(format!(
+                        "⚠ FX {}: compila con --features lv2",
+                        bus_label(t)
+                    ));
+                } else if slot.path.trim_end_matches('/').ends_with(".vst3") {
                     #[cfg(feature = "vst3")]
                     match vst3_slot::load(&slot.path, sample_rate, MAX_BLOCK as u32) {
                         Ok(vslot) => {
@@ -4179,6 +4444,11 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         fx_chains,
         #[cfg(feature = "clap")] retire_tx,
     );
+    #[cfg(feature = "lv2")]
+    {
+        renderer.lv2_plugins = lv2_plugins;
+        renderer.lv2_note_fx = lv2_note_fx;
+    }
     let _ = &mut renderer;
     // Reanudar la reproducción si este arranque viene de un reinicio por plugins/pistas
     // (no al abrir proyectos: ahí `restore_playback` está apagado).
@@ -4370,6 +4640,8 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         retire_rx,
         #[cfg(feature = "clap")]
         clap_embed: crate::clap_gui::EmbedHost::default(),
+        #[cfg(feature = "lv2")]
+        lv2_controls,
         #[cfg(feature = "vst3")]
         vst3_handles,
         #[cfg(feature = "vst3")]

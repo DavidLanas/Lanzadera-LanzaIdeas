@@ -3,14 +3,14 @@
 # Uso (desde la raíz del repo o desde herramientas/):
 #   ./herramientas/build_appimage.sh                # compila y empaqueta
 #   SKIP_BUILD=1 ./herramientas/build_appimage.sh   # reutiliza lo ya compilado
-#   FEATURES=clap,vst3 ./herramientas/build_appimage.sh   # sin JACK
+#   FEATURES=clap,vst3,lv2 ./herramientas/build_appimage.sh   # sin JACK
 # Icono: si existe packaging/lanzadera.png (256x256) se usa; si no, se genera uno provisional.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-FEATURES="${FEATURES:-clap,vst3,jack}"
+FEATURES="${FEATURES:-clap,vst3,lv2,jack}"
 VERSION="${VERSION:-$(git describe --tags --always 2>/dev/null || echo 0.1.0)}"
 BUILD_DIR="$ROOT/build/appimage"
 APPDIR="$BUILD_DIR/AppDir"

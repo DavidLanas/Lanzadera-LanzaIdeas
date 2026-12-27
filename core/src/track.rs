@@ -15,6 +15,19 @@ pub enum TrackKind {
     Master,
 }
 
+/// Nombre corto de un plugin a partir de su ruta: el archivo sin extensión o,
+/// para LV2 (`lv2:<URI>`), el último tramo de la URI.
+pub fn plugin_stem(path: &str) -> &str {
+    if let Some(uri) = path.strip_prefix("lv2:") {
+        let uri = uri.trim_end_matches(['/', '#']);
+        return uri.rsplit(['/', '#', ':']).next().unwrap_or(uri);
+    }
+    std::path::Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path)
+}
+
 /// Rol de un plugin según lo que declara (CLAP `features`, VST3 `sub_categories`).
 /// `Unknown` = no se pudo saber sin cargarlo; el browser lo muestra en todas las listas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

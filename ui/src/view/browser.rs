@@ -22,6 +22,14 @@ fn plugin_fav_key(path: &str, id: &str) -> String {
     format!("plugin:{}|{}", path, id)
 }
 
+fn preset_format(path: Option<&str>) -> &'static str {
+    match path {
+        Some(p) if p.ends_with(".vst3") => "vst3",
+        Some(p) if p.starts_with("lv2:") => "lv2",
+        _ => "clap",
+    }
+}
+
 impl SessionView {
     pub(super) fn browser_files_tab(&mut self, ui: &mut egui::Ui, shared: &Arc<SessionShared>) {
         ui.horizontal(|ui| {
@@ -530,6 +538,13 @@ impl SessionView {
                         (p, String::new(), n)
                     })
                     .collect(),
+                BrowserMode::Lv2 => lanzadera_engine::lv2_scan_kinds()
+                    .into_iter()
+                    .map(|(r, k)| {
+                        kinds.insert((r.0.clone(), r.1.clone()), k);
+                        r
+                    })
+                    .collect(),
             };
             let _ = tx.send((mode, list, kinds));
         });
@@ -601,6 +616,14 @@ impl SessionView {
                     .clicked()
             {
                 self.browser_mode = BrowserMode::Vst3;
+                self.browser_list = None;
+            }
+            if lanzadera_engine::LV2_ENABLED
+                && ui
+                    .selectable_label(self.browser_mode == BrowserMode::Lv2, "LV2")
+                    .clicked()
+            {
+                self.browser_mode = BrowserMode::Lv2;
                 self.browser_list = None;
             }
             ui.checkbox(&mut self.browser_show_all, "Mostrar todos");
@@ -677,11 +700,7 @@ impl SessionView {
                 } else if matches!(target, BrowserTarget::MasterFx) {
                     let mst = &st.master_fx_chain;
                     let sl = mst.last();
-                    let fmt = if sl.map(|s| s.path.ends_with(".vst3")).unwrap_or(false) {
-                        "vst3"
-                    } else {
-                        "clap"
-                    };
+                    let fmt = preset_format(sl.map(|s| s.path.as_str()));
                     (
                         fmt.to_string(),
                         sl.and_then(|s| s.id.clone()).unwrap_or_default(),
@@ -692,16 +711,7 @@ impl SessionView {
                 } else if let Some(tr) = st.tracks.get(t) {
                     match target {
                         BrowserTarget::Instrument => {
-                            let fmt = if tr
-                                .plugin_path
-                                .as_ref()
-                                .map(|p| p.ends_with(".vst3"))
-                                .unwrap_or(false)
-                            {
-                                "vst3"
-                            } else {
-                                "clap"
-                            };
+                            let fmt = preset_format(tr.plugin_path.as_deref());
                             (
                                 fmt.to_string(),
                                 tr.plugin_id.clone().unwrap_or_default(),
@@ -712,11 +722,7 @@ impl SessionView {
                         }
                         BrowserTarget::NoteFx => {
                             let sl = tr.note_fx_chain.last();
-                            let fmt = if sl.map(|s| s.path.ends_with(".vst3")).unwrap_or(false) {
-                                "vst3"
-                            } else {
-                                "clap"
-                            };
+                            let fmt = preset_format(sl.map(|s| s.path.as_str()));
                             (
                                 fmt.to_string(),
                                 sl.and_then(|s| s.id.clone()).unwrap_or_default(),
@@ -727,11 +733,7 @@ impl SessionView {
                         }
                         BrowserTarget::Fx => {
                             let sl = tr.fx_chain.last();
-                            let fmt = if sl.map(|s| s.path.ends_with(".vst3")).unwrap_or(false) {
-                                "vst3"
-                            } else {
-                                "clap"
-                            };
+                            let fmt = preset_format(sl.map(|s| s.path.as_str()));
                             (
                                 fmt.to_string(),
                                 sl.and_then(|s| s.id.clone()).unwrap_or_default(),
@@ -917,6 +919,7 @@ impl SessionView {
                     ui.label(match self.browser_mode {
                         BrowserMode::Clap => "Sin plugins CLAP encontrados.",
                         BrowserMode::Vst3 => "Sin plugins VST3 encontrados.",
+                        BrowserMode::Lv2 => "Sin plugins LV2 encontrados.",
                     });
                     return;
                 }

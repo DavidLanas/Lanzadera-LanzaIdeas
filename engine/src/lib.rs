@@ -20,6 +20,8 @@ pub mod eq;
 pub mod fx_return;
 pub mod groove_compile;
 pub mod loader;
+#[cfg(feature = "lv2")]
+pub mod lv2_host;
 pub mod midi;
 pub mod midi_ctl;
 pub mod midi_file;
@@ -42,6 +44,17 @@ pub mod xwin;
 pub const CLAP_ENABLED: bool = cfg!(feature = "clap");
 /// true si el binario se compiló con hosting VST3 (--features vst3).
 pub const VST3_ENABLED: bool = cfg!(feature = "vst3");
+/// true si el binario se compiló con hosting LV2 (--features lv2).
+pub const LV2_ENABLED: bool = cfg!(feature = "lv2");
+/// Plugins LV2 instalados: (("lv2:<URI>", URI, nombre), rol).
+#[cfg(feature = "lv2")]
+pub fn lv2_scan_kinds() -> Vec<((String, String, String), lanzadera_core::PluginKind)> {
+    lv2_host::scan()
+}
+#[cfg(not(feature = "lv2"))]
+pub fn lv2_scan_kinds() -> Vec<((String, String, String), lanzadera_core::PluginKind)> {
+    Vec::new()
+}
 #[cfg(feature = "vst3")]
 pub mod vst3_slot;
 #[cfg(feature = "vst3")]

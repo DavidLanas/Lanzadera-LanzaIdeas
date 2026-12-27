@@ -848,10 +848,7 @@ impl SessionView {
                     );
                 }
                 if let Some(p) = &cur {
-                    let plugin_name = std::path::Path::new(p)
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(p);
+                    let plugin_name = lanzadera_core::plugin_stem(p);
                     ui.label(
                         egui::RichText::new(trunc(plugin_name, 28))
                             .size(10.0)
@@ -908,6 +905,19 @@ impl SessionView {
                             self.browser_tab = BrowserTab::Instruments;
                             self.browser_target = BrowserTarget::Instrument;
                             self.browser_mode = BrowserMode::Vst3;
+                            self.browser_show_all = false;
+                            self.browser_list = None;
+                        }
+                        if lanzadera_engine::LV2_ENABLED
+                            && ui
+                                .button("🔍 LV2")
+                                .on_hover_text("Elegir instrumento LV2")
+                                .clicked()
+                        {
+                            self.windows.browser_visible = true;
+                            self.browser_tab = BrowserTab::Instruments;
+                            self.browser_target = BrowserTarget::Instrument;
+                            self.browser_mode = BrowserMode::Lv2;
                             self.browser_show_all = false;
                             self.browser_list = None;
                         }
@@ -1011,11 +1021,7 @@ impl SessionView {
                                     });
                             }
                             for (i, slot) in chain.iter().enumerate() {
-                                let stem = std::path::Path::new(&slot.path)
-                                    .file_stem()
-                                    .and_then(|x| x.to_str())
-                                    .unwrap_or(&slot.path)
-                                    .to_string();
+                                let stem = lanzadera_core::plugin_stem(&slot.path).to_string();
                                 let slot_fill = if slot.bypass {
                                     theme().bg
                                 } else {

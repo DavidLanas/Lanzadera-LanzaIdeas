@@ -33,6 +33,7 @@ use self::groove::{groove_head, PAD_PALETTE};
 pub enum BrowserMode {
     Clap,
     Vst3,
+    Lv2,
 }
 /// A qué ranura de la pista va el plugin que se elige en el browser.
 #[derive(Clone, Copy, PartialEq, Debug)]

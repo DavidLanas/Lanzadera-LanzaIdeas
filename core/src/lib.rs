@@ -53,7 +53,7 @@ pub use session::{
     FX_RETURN_DRIVE, FX_RETURN_OFF, FX_RETURN_REVERB,
 };
 pub use spsc::Spsc;
-pub use track::{PluginKind, PluginSlot, Track, TrackKind};
+pub use track::{plugin_stem, PluginKind, PluginSlot, Track, TrackKind};
 
 pub use meter_scale::{
     db_to_gain, db_to_norm, format_db_mark, gain_to_db, is_major_mark, norm_to_db,

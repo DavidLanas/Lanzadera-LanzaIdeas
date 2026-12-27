@@ -102,7 +102,7 @@ impl SessionView {
                     )
                     .show_inside(ui, |ui| {
                         let (title, sub) = match self.prefs_tab {
-                            PrefsTab::Plugins => ("Plugins", "Dónde buscar instrumentos y efectos CLAP / VST3."),
+                            PrefsTab::Plugins => ("Plugins", "Dónde buscar instrumentos y efectos CLAP / VST3 / LV2."),
                             PrefsTab::Midi => ("Controladores MIDI", "Conecta teclados y superficies de control."),
                             PrefsTab::Audio => ("Audio", "Dispositivo de salida y entrada."),
                             PrefsTab::Apariencia => ("Apariencia", "Tema, densidad y aspecto del mixer."),
@@ -172,6 +172,13 @@ impl SessionView {
                 .size(10.0)
                 .color(theme().text_dim),
             );
+            if lanzadera_engine::LV2_ENABLED {
+                ui.label(
+                    egui::RichText::new("LV2: rutas estándar (~/.lv2, /usr/lib/lv2…) o LV2_PATH")
+                        .size(10.0)
+                        .color(theme().text_dim),
+                );
+            }
         }
         for (fmt, title) in [
             (BrowserMode::Clap, "Carpetas CLAP añadidas"),

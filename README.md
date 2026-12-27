@@ -65,6 +65,17 @@ cargo build --release -p lanzadera --features clap,vst3,jack
 # binario: target/release/lanzadera
 ```
 
+### Plugins LV2 (Linux)
+
+```bash
+sudo apt install liblilv-dev lv2-dev
+cargo build --release -p lanzadera --features clap,vst3,lv2,jack
+```
+
+Se buscan en las rutas estándar (`~/.lv2`, `/usr/lib/lv2`, …) o en `LV2_PATH`.
+Soporta instrumentos, Note FX, efectos, parámetros y Worker. Aún no: interfaces
+gráficas propias, extensión State (muestras/presets internos) ni envío de tempo.
+
 ## Compilar en Windows (nativo)
 
 Requisitos:

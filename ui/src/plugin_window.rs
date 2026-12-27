@@ -119,16 +119,16 @@ impl PluginWindows {
 }
 
 fn plugin_name_from_path(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(path)
+    lanzadera_core::plugin_stem(path)
         .trim_end_matches(".clap")
         .trim_end_matches(".vst3")
         .to_string()
 }
 
 fn format_from_path(path: &str) -> String {
+    if path.starts_with("lv2:") {
+        return "lv2".into();
+    }
     let ext = path.rsplit('.').next().unwrap_or("").to_lowercase();
     match ext.as_str() {
         "clap" => "clap".into(),
@@ -383,6 +383,7 @@ fn show_one(
                 let (badge_text, badge_color) = match snap.format.as_str() {
                     "clap" => ("CLAP", Color32::from_rgb(80, 160, 230)),
                     "vst3" => ("VST3", Color32::from_rgb(200, 120, 60)),
+                    "lv2" => ("LV2", Color32::from_rgb(120, 180, 90)),
                     _ => ("PLUGIN", theme().text_dim),
                 };
                 ui.label(RichText::new(badge_text).size(9.0).color(badge_color).background_color(badge_color.gamma_multiply(0.18)));

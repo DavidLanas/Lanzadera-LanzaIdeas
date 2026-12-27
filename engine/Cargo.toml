@@ -14,6 +14,8 @@ hound = "3.5"
 # Hosting CLAP (Fase 3B): solo se compila con --features clap
 clack-host = { version = "0.2", optional = true }
 clack-extensions = { version = "0.2", optional = true, features = ["clack-host", "gui", "params", "timer", "thread-check", "state", "posix-fd", "latency", "audio-ports"]}
+# Hosting LV2 (--features lv2): enlaza con la librería de sistema liblilv
+livi = { version = "0.9", optional = true }
 # Hosting VST3 (Fase 7): solo se compila con --features vst3
 vst3-host = { version = "0.11", optional = true, default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -39,6 +41,8 @@ clap = ["dep:clack-host", "dep:clack-extensions", "clack-extensions/params", "cl
 # vst3 implica clap: el motor reutiliza la cola de eventos, la tabla de
 # parametros y el sistema de GUI que hoy viven bajo la feature clap.
 vst3 = ["dep:vst3-host", "clap"]
+# Hosting de plugins LV2. Implica clap por la misma razón que vst3.
+lv2 = ["dep:livi", "clap"]
 
 # ── Fase 4: motor de drums de Caja ──
 # caja-core = { path = "../../caja/core" }

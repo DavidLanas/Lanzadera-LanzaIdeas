@@ -190,11 +190,7 @@ impl SessionView {
                     lanzadera_engine::clap_gui::MASTER_BUS
                 };
                 for (i, slot) in chain.iter().enumerate() {
-                    let stem = std::path::Path::new(&slot.path)
-                        .file_stem()
-                        .and_then(|x| x.to_str())
-                        .unwrap_or(&slot.path)
-                        .to_string();
+                    let stem = lanzadera_core::plugin_stem(&slot.path).to_string();
                     let slot_fill = if slot.bypass {
                         theme().bg
                     } else {
