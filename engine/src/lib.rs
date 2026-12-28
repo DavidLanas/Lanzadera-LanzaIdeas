@@ -22,6 +22,8 @@ pub mod groove_compile;
 pub mod loader;
 #[cfg(feature = "lv2")]
 pub mod lv2_host;
+#[cfg(feature = "lv2")]
+pub mod lv2_gui;
 pub mod midi;
 pub mod midi_ctl;
 pub mod midi_file;

@@ -1,0 +1,449 @@
+diff --git a/core/src/clip.rs b/core/src/clip.rs
+--- a/core/src/clip.rs
++++ b/core/src/clip.rs
+@@ -75,6 +75,10 @@
+     /// Compás del material original donde empieza el loop (0 = el primero).
+     #[serde(default)]
+     pub loop_start_bar: i32,
++    /// Loop activo: la reproducción recorre solo el rango de la barra de loop.
++    /// false = suena el clip completo (todo el material grabado).
++    #[serde(default = "default_true")]
++    pub loop_enabled: bool,
+     /// Notas y puntos que quedaron antes del inicio del loop. No suenan, pero
+     /// vuelven si el loop se extiende hacia la izquierda.
+     #[serde(default)]
+@@ -249,6 +253,7 @@
+     fn default() -> Self {
+         Clip {
+             loop_start_bar: 0,
++            loop_enabled: true,
+             hidden_notes: Vec::new(),
+             hidden_points: Vec::new(),
+             state: ClipState::Empty,
+diff --git a/core/src/audio_state.rs b/core/src/audio_state.rs
+--- a/core/src/audio_state.rs
++++ b/core/src/audio_state.rs
+@@ -110,6 +110,12 @@
+     /// LEGACY: clip-level probability; kept for snapshot compatibility, not used by engine.
+     pub probability: f32,
+     pub loop_start_sec: f32,
++    /// Loop activo: false = suena el material completo (content_ticks).
++    pub loop_enabled: bool,
++    /// Compás donde empieza la barra de loop (ventana de reproducción MIDI).
++    pub loop_start_bar: i32,
++    /// Longitud total del material MIDI/audio configurado, en ticks.
++    pub content_ticks: u32,
+     pub muted: bool,
+     pub seed: u64,
+     /// Groove Machine per-slot metadata (POD; no schedule in the POD snapshot).
+@@ -137,6 +143,9 @@
+         loop_count: 0,
+         probability: 1.0,
+         loop_start_sec: 0.0,
++        loop_enabled: true,
++        loop_start_bar: 0,
++        content_ticks: TICKS_PER_BAR as u32,
+         muted: false,
+         seed: 0,
+         groove: false,
+@@ -158,8 +167,22 @@
+     pub fn effective_loop_ticks(&self) -> u64 {
+         if self.groove {
+             self.groove_loop_ticks.max(1) as u64
++        } else if !self.loop_enabled {
++            self.content_ticks.max(TICKS_PER_BAR as u32) as u64
+         } else {
+             self.loop_bars.max(1) as u64 * TICKS_PER_BAR
++        }
++    }
++
++    /// Tick absoluto donde empieza la ventana de reproducción. Puede ser
++    /// negativo si la barra se extendió a la izquierda del compás 0: ese
++    /// tramo es pre-roll en silencio (ninguna nota cae ahí).
++    #[inline]
++    pub fn loop_window_start(&self) -> i64 {
++        if self.loop_enabled {
++            self.loop_start_bar as i64 * TICKS_PER_BAR as i64
++        } else {
++            0
+         }
+     }
+ 
+@@ -324,7 +347,24 @@
+                         loop_bars: c.loop_bars.max(1),
+                         loop_count: c.loop_count,
+                         probability: c.probability,
+-                        loop_start_sec: c.loop_start_sec,
++                        loop_start_sec: if c.loop_enabled { c.loop_start_sec } else { 0.0 },
++                        loop_enabled: c.loop_enabled,
++                        loop_start_bar: c.loop_start_bar,
++                        content_ticks: {
++                            let notes_end = c
++                                .midi_notes
++                                .iter()
++                                .map(|n| n.tick_start as u64 + n.tick_dur as u64)
++                                .max()
++                                .unwrap_or(0);
++                            let loop_end = (c.loop_start_bar.max(0) as u64
++                                + c.loop_bars.max(1) as u64)
++                                * TICKS_PER_BAR;
++                            notes_end
++                                .max(loop_end)
++                                .max(TICKS_PER_BAR)
++                                .min(u32::MAX as u64) as u32
++                        },
+                         muted: c.muted,
+                         seed: c.seed,
+                         groove: c.groove_sequence.is_some() && crate::track::is_groove_track(tr),
+@@ -375,7 +415,9 @@
+                             // Groove: la longitud real es la de la secuencia, no
+                             // `loop_bars`. Si difieren, la fase publicada para el
+                             // calendario por ranura envolvía con el loop equivocado.
+-                            loop_ticks: c.effective_loop_ticks().min(u32::MAX as u64) as u32,
++                            loop_ticks: out.clips[ti * MAX_SCENES + si]
++                                .effective_loop_ticks()
++                                .min(u32::MAX as u64) as u32,
+                         });
+                     }
+                 }
+diff --git a/engine/src/clip_engine.rs b/engine/src/clip_engine.rs
+--- a/engine/src/clip_engine.rs
++++ b/engine/src/clip_engine.rs
+@@ -50,6 +50,9 @@
+     pub playhead: u32, // ticks dentro del loop
+     pub loop_ticks: u32,
+     pub loop_start_sec: f32,
++    /// Ventana de loop vigente (espejo de ClipMeta para detectar cambios en vivo).
++    pub loop_start_bar: i32,
++    pub loop_enabled: bool,
+     pub repeat_left: u8, // u8::MAX = infinito
+     pub state: ClipState,
+     pub launch_mode: LaunchMode, // Fase 2: Gate/Repeat lo leen del clip activo
+@@ -713,6 +716,8 @@
+             launch_mode: meta.launch_mode,
+             follow: meta.follow_action,
+             loop_start_sec: meta.loop_start_sec,
++            loop_start_bar: meta.loop_start_bar,
++            loop_enabled: meta.loop_enabled,
+             just_started: true,
+             playback_rate: meta.playback_rate,
+             preserve_pitch: meta.preserve_pitch,
+@@ -805,14 +810,22 @@
+                     );
+                     continue;
+                 }
+-                // Si el usuario cambia los compases en el Inspector, el clip que
+-                // suena lo adopta al instante (antes quedaba con la longitud con
+-                // que arrancó hasta el siguiente stop global).
++                // La barra de loop manda en vivo: al moverla, redimensionarla o
++                // activar/desactivar el loop, el clip que suena adopta la nueva
++                // ventana y vuelve a su inicio (antes conservaba la fase y, con
++                // loop OFF, la longitud con la que arrancó).
+                 if m.exists {
+                     let nl = m.effective_loop_ticks().min(u32::MAX as u64) as u32;
+-                    if nl != a.loop_ticks {
++                    let win_changed = m.loop_enabled != a.loop_enabled
++                        || (m.loop_enabled && m.loop_start_bar != a.loop_start_bar);
++                    if nl != a.loop_ticks || win_changed {
+                         a.loop_ticks = nl;
+-                        a.playhead %= nl;
++                        a.loop_start_bar = m.loop_start_bar;
++                        a.loop_enabled = m.loop_enabled;
++                        a.loop_start_sec = m.loop_start_sec;
++                        a.playhead = 0;
++                        a.just_started = true;
++                        a.pass = a.pass.wrapping_add(1);
+                     }
+                 }
+                 // El tick de arranque no incrementa el playhead: el MidiVoice se crea
+diff --git a/engine/src/midi.rs b/engine/src/midi.rs
+--- a/engine/src/midi.rs
++++ b/engine/src/midi.rs
+@@ -67,6 +67,8 @@
+     rng: u64,
+     steps_len: u8,
+     steps_mask: u8,
++    /// Tick absoluto del inicio de la barra de loop (0 = ventana completa).
++    window_offset: i64,
+ }
+ 
+ impl MidiVoice {
+@@ -107,6 +109,7 @@
+             rng,
+             steps_len: steps_len.clamp(1, 8),
+             steps_mask: if steps_mask == 0 { 0b1 } else { steps_mask },
++            window_offset: 0,
+         }
+     }
+ 
+@@ -134,6 +137,12 @@
+     pub fn set_loop_steps(&mut self, len: u8, mask: u8) {
+         self.steps_len = len.clamp(1, 8);
+         self.steps_mask = if mask == 0 { 0b1 } else { mask };
++    }
++
++    /// Ventana de reproducción: las notas se matchean en coordenadas absolutas
++    /// del clip (playhead + offset), así solo suena lo que cae dentro de la barra.
++    pub fn set_loop_offset(&mut self, offset: i64) {
++        self.window_offset = offset;
+     }
+ 
+     /// Avanza hasta `tick` emitiendo on/off. Normalmente 1 tick por frame.
+@@ -201,8 +210,9 @@
+         // notas sin prestar `self`: así podemos mutar self.held y self.rng
+         // dentro del bucle (evita E0502 y mantiene el camino RT sin reservas).
+         let data = Arc::clone(&self.data);
++        let abs = t as i64 + self.window_offset;
+         for n in data.notes.iter() {
+-            if n.tick_start != t {
++            if n.tick_start as i64 != abs {
+                 continue;
+             }
+             if n.muted {
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -771,6 +771,10 @@
+     wsola: [crate::time_stretch::Wsola; MAX_TRACKS],
+     loop_gate_gain: [f32; MAX_TRACKS],
+     loop_gate_step: f32,
++    /// Firma de la ventana de loop por pista: (escena, inicio absoluto, largo,
++    /// loop activo). Al cambiar, la voz MIDI se reinicia en el inicio de la
++    /// ventana sin dejar notas colgadas.
++    loop_sig: [(u8, i64, u32, bool); MAX_TRACKS],
+     // FX nativos por pista
+     delay_buf_l: Vec<f32>,
+     delay_buf_r: Vec<f32>,
+@@ -1004,6 +1008,7 @@
+             wsola: core::array::from_fn(|_| crate::time_stretch::Wsola::new()),
+             loop_gate_gain: [1.0; MAX_TRACKS],
+             loop_gate_step: 1.0 / (0.003 * (sample_rate as f32).max(1.0)),
++            loop_sig: [(u8::MAX, 0, 0, false); MAX_TRACKS],
+             delay_max: ((sample_rate as usize) * 2).max(96000),
+             delay_buf_l: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
+             delay_buf_r: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
+@@ -2278,6 +2283,13 @@
+                                     let meta = audio.clip_meta(t, scene as usize);
+                                     MidiVoice::new_with_pass(data, lt, ph, meta.seed, pass, meta.steps_len, meta.steps_mask)
+                                 });
++                            let meta = audio.clip_meta(t, scene as usize);
++                            self.loop_sig[t] = (
++                                scene,
++                                meta.loop_window_start(),
++                                meta.effective_loop_ticks().min(u32::MAX as u64) as u32,
++                                meta.loop_enabled,
++                            );
+                         }
+                         ClipState::Empty => {
+                             self.mod_rt.all_off(t);
+@@ -2295,6 +2307,7 @@
+                             }
+                             self.voices[t].audio = None;
+                             self.voices[t].midi = None;
++                            self.loop_sig[t] = (u8::MAX, 0, 0, false);
+                         }
+                         _ => {}
+                     }
+@@ -2332,10 +2345,42 @@
+                 let Some(a) = self.engine.active(t) else {
+                     continue;
+                 };
++                let meta = audio.clip_meta(t, a.scene as usize);
++                // ¿Cambió la ventana de loop (barra movida/redimensionada o loop
++                // on/off)? Reinicio limpio: all-off de lo que suena y voz nueva
++                // anclada al inicio de la ventana. Solo con el transporte en
++                // marcha: parado, el motor aún no reposicionó el playhead.
++                let sig = (
++                    a.scene,
++                    meta.loop_window_start(),
++                    meta.effective_loop_ticks().min(u32::MAX as u64) as u32,
++                    meta.loop_enabled,
++                );
++                if audio.playing && self.loop_sig[t] != sig {
++                    self.loop_sig[t] = sig;
++                    if let Some(mv) = &mut self.voices[t].midi {
++                        self.midi_out.clear();
++                        mv.all_off(&mut self.midi_out);
++                    }
++                    for i in 0..self.midi_out.len {
++                        let m = self.midi_out.msgs[i];
++                        self.note(t, f as u32, m);
++                    }
++                    if let Some(data) = shared.notes.load(t, a.scene as usize) {
++                        self.voices[t].midi = Some(MidiVoice::new_with_pass(
++                            data,
++                            a.loop_ticks,
++                            0,
++                            meta.seed,
++                            a.pass,
++                            meta.steps_len,
++                            meta.steps_mask,
++                        ));
++                    }
++                }
+                 let Some(mv) = &mut self.voices[t].midi else {
+                     continue;
+                 };
+-                let meta = audio.clip_meta(t, a.scene as usize);
+                 if f == 0 {
+                     // Las notas nuevas (overdub, piano roll) suenan en la siguiente pasada sin
+                     // relanzar el clip: la voz cambia de `Arc` si el almacén se actualizó.
+@@ -2344,6 +2389,7 @@
+                     }
+                 }
+                 mv.set_loop_steps(meta.steps_len, meta.steps_mask);
++                mv.set_loop_offset(meta.loop_window_start());
+                 self.midi_out.clear();
+                 mv.advance(a.playhead, a.loop_ticks, &mut self.midi_out);
+                 for i in 0..self.midi_out.len {
+diff --git a/ui/src/piano_roll.rs b/ui/src/piano_roll.rs
+--- a/ui/src/piano_roll.rs
++++ b/ui/src/piano_roll.rs
+@@ -210,6 +210,8 @@
+     pending_loop_bars: Option<u8>,
+     /// Cambio pedido a los bordes del loop: (inicio, fin) en compases.
+     pending_loop_move: Option<(i32, i32)>,
++    /// Petición de activar/desactivar el loop (botón de la fila de loop).
++    pending_loop_toggle: bool,
+     /// Arrastre de la barra de loop: (parte, x donde empezó, compases).
+     loop_drag: Option<(LoopPart, f32, i32)>,
+     /// El editor embebido del Arranger no tiene barra de loop.
+@@ -274,6 +276,7 @@
+             quick_channel: 0,
+             pending_loop_bars: None,
+             pending_loop_move: None,
++            pending_loop_toggle: false,
+             loop_drag: None,
+             embedded: false,
+             pan_rect: None,
+@@ -676,6 +679,7 @@
+                             // «Loop = selección» recorta de verdad: no queda material oculto.
+                             c.loop_bars = lb;
+                             c.loop_start_bar = 0;
++                            c.loop_enabled = true;
+                             c.hidden_notes.clear();
+                             c.hidden_points.clear();
+                         }
+@@ -693,6 +697,14 @@
+             });
+             shared.sync_midi(t, s);
+             self.sel.clear();
++        }
++        if self.pending_loop_toggle {
++            self.pending_loop_toggle = false;
++            shared.edit(|st| {
++                if let Some(Some(c)) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)) {
++                    c.loop_enabled = !c.loop_enabled;
++                }
++            });
+         }
+     }
+ 
+@@ -1378,8 +1390,14 @@
+             self.show_loop_controls(ui, clip);
+         }
+ 
++        // Inicio absoluto de la ventana de reproducción (barra de loop).
++        let loop_win0 = if clip.loop_enabled {
++            clip.loop_start_bar as f32 * TICKS_PER_BAR as f32
++        } else {
++            0.0
++        };
+         if !self.panning && self.follow_head && shared.rt.active_scene(t) == Some(s as u8) {
+-            let head_px = shared.rt.playhead(t) as f32 * self.px_per_tick;
++            let head_px = (loop_win0 + shared.rt.playhead(t) as f32) * self.px_per_tick;
+             self.h_scroll_offset = (head_px - 120.0).max(0.0);
+         }
+ 
+@@ -1444,8 +1462,8 @@
+                                     Sense::click_and_drag(),
+                                 );
+                                 let x0 = rect.left() - x0_notes * self.px_per_tick;
+-                                self.paint_notes(ui, rect, notes, loop_ticks, t, s, shared, x0);
+-                                {
++                                self.paint_notes(ui, rect, notes, loop_ticks, t, s, shared, x0, loop_win0);
++                                if clip.loop_enabled {
+                                     let lp = ui.painter_at(rect);
+                                     let l_start = clip.loop_start_bar as f32 * TICKS_PER_BAR as f32;
+                                     let l_end = l_start + clip.loop_bars.max(1) as f32 * TICKS_PER_BAR as f32;
+@@ -2056,6 +2074,7 @@
+         s: usize,
+         shared: &SessionShared,
+         x0: f32,
++        loop_win0: f32,
+     ) {
+         let p = ui.painter_at(rect);
+         let px = self.px_per_tick;
+@@ -2229,7 +2248,7 @@
+             }
+         }
+         if shared.rt.active_scene(t) == Some(s as u8) {
+-            let x = x0 + shared.rt.playhead(t) as f32 * px;
++            let x = x0 + (loop_win0 + shared.rt.playhead(t) as f32) * px;
+             p.line_segment(
+                 [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                 Stroke::new(2.0, theme().accent_hot),
+@@ -2270,15 +2289,30 @@
+         let start = clip.loop_start_bar + ds;
+         let new_len = (len - ds + de).clamp(1, 255);
+         ui.horizontal(|ui| {
++            if roll_ui::tool_button(
++                ui,
++                &mut self.hint,
++                crate::icons::Icon::SetLoop,
++                clip.loop_enabled,
++                true,
++                "Loop",
++                None,
++                "activado: solo suena el rango de la barra de loop · desactivado: suena el clip completo",
++                None,
++            ) {
++                self.pending_loop_toggle = true;
++            }
++            ui.separator();
+             ui.label(
+                 egui::RichText::new(format!(
+-                    "Loop: compás {} a {} · {} comp",
++                    "Loop: compás {} a {} · {} comp{}",
+                     bar_label(start),
+                     bar_label(start + new_len - 1),
+-                    new_len
++                    new_len,
++                    if clip.loop_enabled { "" } else { " · OFF (clip completo)" }
+                 ))
+                 .size(11.0)
+-                .color(theme().accent_gold),
++                .color(if clip.loop_enabled { theme().accent_gold } else { theme().text_dim }),
+             );
+             for (title, part) in [
+                 ("Inicio", LoopPart::Start),
+@@ -2323,8 +2357,9 @@
+         let p = ui.painter_at(rect);
+         p.rect_filled(rect, Rounding::ZERO, theme().surface_0);
+         let bar = Rect::from_min_max(pos2(x_start + ds as f32 * bar_px, rect.top() + 2.0), pos2(x_end + de as f32 * bar_px, rect.bottom() - 2.0));
+-        p.rect_filled(bar, 2.0, theme().accent.gamma_multiply(0.45));
+-        for x in [bar.left(), bar.right() - 6.0] { let h = Rect::from_min_size(pos2(x, bar.top()), vec2(6.0, bar.height())); p.rect_filled(h, 2.0, theme().accent); }
++        let brace_col = if clip.loop_enabled { theme().accent } else { theme().text_dim };
++        p.rect_filled(bar, 2.0, brace_col.gamma_multiply(0.45));
++        for x in [bar.left(), bar.right() - 6.0] { let h = Rect::from_min_size(pos2(x, bar.top()), vec2(6.0, bar.height())); p.rect_filled(h, 2.0, brace_col); }
+     }
+ 
+     fn paint_ruler(&self, ui: &egui::Ui, rect: Rect, loop_ticks: u32, loop_start_bar: i32) {
+diff --git a/ui/src/view/inspector/clip.rs b/ui/src/view/inspector/clip.rs
+--- a/ui/src/view/inspector/clip.rs
++++ b/ui/src/view/inspector/clip.rs
+@@ -435,6 +435,13 @@
+                         self.row_help(ui, "Clip · Loop: largo del clip en compases (1 a 255). Para mover el inicio usa la barra de loop del Piano Roll.");
+                         changed |= ui
+                             .add(egui::DragValue::new(&mut c.loop_bars).range(1..=255))
++                            .changed();
++                    });
++                    ui.horizontal(|ui| {
++                        ui.label("Loop activo");
++                        self.row_help(ui, "Clip · Loop activo: activado = solo suena el rango de la barra de loop del Piano Roll. Desactivado = suena el clip completo.");
++                        changed |= ui
++                            .checkbox(&mut c.loop_enabled, "Respetar barra de loop")
+                             .changed();
+                     });
+                     ui.horizontal(|ui| {
+

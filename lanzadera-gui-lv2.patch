@@ -1,0 +1,995 @@
+diff --git a/README.md b/README.md
+index 93748f4..5179897 100644
+--- a/README.md
++++ b/README.md
+@@ -73,8 +73,8 @@ cargo build --release -p lanzadera --features clap,vst3,lv2,jack
+ ```
+ 
+ Se buscan en las rutas estándar (`~/.lv2`, `/usr/lib/lv2`, …) o en `LV2_PATH`.
+-Soporta instrumentos, Note FX, efectos, parámetros y Worker. Aún no: interfaces
+-gráficas propias, extensión State (muestras/presets internos) ni envío de tempo.
++Soporta instrumentos, Note FX, efectos, parámetros, Worker e interfaces X11.
++Aún no: interfaces GTK/Qt (se usan los parámetros de Lanzadera), extensión State (muestras/presets internos) ni envío de tempo.
+ 
+ ## Compilar en Windows (nativo)
+ 
+diff --git a/core/src/track.rs b/core/src/track.rs
+index f907a04..9c704f9 100644
+--- a/core/src/track.rs
++++ b/core/src/track.rs
+@@ -20,7 +20,7 @@ pub enum TrackKind {
+ pub fn plugin_stem(path: &str) -> &str {
+     if let Some(uri) = path.strip_prefix("lv2:") {
+         let uri = uri.trim_end_matches(['/', '#']);
+-        return uri.rsplit(['/', '#', ':']).next().unwrap_or(uri);
++        return uri.rsplit(['/', ':']).next().unwrap_or(uri);
+     }
+     std::path::Path::new(path)
+         .file_stem()
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index 222d4b7..04c2a04 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -159,6 +159,9 @@ pub struct AudioHandle {
+     /// (pista, tipo, índice de slot, parámetros) de cada plugin LV2 cargado.
+     #[cfg(feature = "lv2")]
+     lv2_controls: Vec<(usize, u8, usize, Arc<lv2_host::Controls>)>,
++    /// Ventanas de interfaz LV2 abiertas.
++    #[cfg(feature = "lv2")]
++    lv2_uis: Vec<crate::lv2_ui::Lv2Ui>,
+     /// (pista, ranura 0=instrumento 1=Note FX 2=FX, ruta) de cada plugin cargado: sirve para
+     /// saber a qué plugin pertenece el estado que se captura.
+     loaded: Vec<(usize, u8, usize, String)>,
+@@ -366,9 +369,22 @@ impl AudioHandle {
+             );
+         }
+ 
++        #[cfg(feature = "lv2")]
++        self.lv2_uis.retain_mut(|ui| {
++            let alive = ui.update();
++            if !alive {
++                crate::clap_gui::set_open(ui.gui_id, false);
++            }
++            alive
++        });
++
+         // Reflejar cambios de GUI -> parámetros expuestos (ventana params / Device).
+         // Limitado a ~8 Hz: leer todos los parámetros cada frame bloqueaba el hilo principal.
+         let reflect = crate::clap_gui::reflect_due();
++        #[cfg(feature = "lv2")]
++        if reflect {
++            self.reflect_lv2_params(shared);
++        }
+         for (t, inst) in self.instances.iter_mut() {
+             if reflect && crate::clap_gui::state(*t).1 {
+                 let params = crate::clap_host::read_params(inst);
+@@ -475,6 +491,11 @@ impl AudioHandle {
+             format!("Lanzadera · pista {}", t + 1)
+         };
+ 
++        #[cfg(feature = "lv2")]
++        if self.toggle_lv2_ui(t) {
++            return;
++        }
++
+         #[cfg(feature = "vst3")]
+         if let Some((_, plugin)) = self.vst3_handles.iter().find(|(i, _)| *i == t) {
+             match self.vst3_gui.toggle(t, plugin) {
+@@ -567,6 +588,114 @@ impl AudioHandle {
+     }
+ }
+ 
++#[cfg(feature = "lv2")]
++fn lv2_gui_id(track: usize, kind: u8, index: usize) -> usize {
++    match kind {
++        0 => track,
++        1 => crate::clap_gui::nfx_gui_id(track, index),
++        _ => crate::clap_gui::fx_gui_id(track, index),
++    }
++}
++
++#[cfg(feature = "lv2")]
++impl AudioHandle {
++    /// Abre o cierra la interfaz X11 del plugin LV2 del hueco `id`.
++    /// false = en ese hueco no hay un plugin LV2.
++    fn toggle_lv2_ui(&mut self, id: usize) -> bool {
++        let Some(controls) = self
++            .lv2_controls
++            .iter()
++            .find(|(t, k, i, _)| lv2_gui_id(*t, *k, *i) == id)
++            .map(|c| c.3.clone())
++        else {
++            return false;
++        };
++        if let Some(pos) = self.lv2_uis.iter().position(|u| u.gui_id == id) {
++            self.lv2_uis.remove(pos);
++            crate::clap_gui::set_open(id, false);
++            return true;
++        }
++        let title = format!(
++            "Lanzadera · {} · {}",
++            lanzadera_core::plugin_stem(&format!("{}{}", lv2_host::PREFIX, controls.uri)),
++            bus_label(crate::clap_gui::gui_id_track(id))
++        );
++        let opened = match (&controls.ui, lv2_host::loaded_features()) {
++            (Some(info), Some(features)) => crate::lv2_ui::Lv2Ui::open(
++                id,
++                &title,
++                controls.clone(),
++                info,
++                features,
++                self.sample_rate,
++            ),
++            _ => Err("el plugin no tiene interfaz X11".into()),
++        };
++        match opened {
++            Ok(ui) => {
++                self.lv2_uis.push(ui);
++                crate::clap_gui::set_open(id, true);
++            }
++            Err(e) => crate::clap_gui::notify(format!("[gui] LV2: {e}")),
++        }
++        true
++    }
++
++    /// Lo que se mueve en una interfaz LV2 se refleja en la lista de parámetros.
++    fn reflect_lv2_params(&self, shared: &SessionShared) {
++        use lanzadera_core::remote::DeviceRef;
++        for (t, kind, index, controls) in &self.lv2_controls {
++            let id = lv2_gui_id(*t, *kind, *index);
++            if !self.lv2_uis.iter().any(|u| u.gui_id == id) {
++                continue;
++            }
++            let params = controls.ui_params();
++            let device = match shared.state.lock() {
++                Ok(st) => {
++                    let chain = match (*t, *kind) {
++                        (_, 0) => None,
++                        (crate::clap_gui::MASTER_BUS, _) => Some(&st.master_fx_chain),
++                        (crate::clap_gui::GROOVE_BUS, _) => Some(&st.groove_fx_chain),
++                        (t, 1) => st.tracks.get(t).map(|tr| &tr.note_fx_chain),
++                        (t, _) => st.tracks.get(t).map(|tr| &tr.fx_chain),
++                    };
++                    let device = match chain.and_then(|c| c.get(*index)) {
++                        Some(sl) if *kind == 1 => DeviceRef::NoteFx { slot_uid: sl.slot_uid },
++                        Some(sl) => DeviceRef::Fx { slot_uid: sl.slot_uid },
++                        None if *kind == 0 => DeviceRef::Instrument,
++                        None => continue,
++                    };
++                    // Sin cambios no se toca la sesión (evita entradas de historial).
++                    let same = st
++                        .tracks
++                        .get(*t)
++                        .and_then(|tr| tr.remote_controls.container_ref(device))
++                        .is_some_and(|c| c.params == params);
++                    if same {
++                        continue;
++                    }
++                    device
++                }
++                Err(_) => continue,
++            };
++            if device == DeviceRef::Instrument {
++                shared.set_plugin_params(*t, params.clone());
++            }
++            // `set_remote_device_params` conserva los valores previos: aquí mandan
++            // los de la interfaz.
++            shared.edit(|st| {
++                if let Some(c) = st
++                    .tracks
++                    .get_mut(*t)
++                    .and_then(|tr| tr.remote_controls.container_mut(device))
++                {
++                    c.params = params.clone();
++                }
++            });
++        }
++    }
++}
++
+ #[cfg(feature = "clap")]
+ impl AudioHandle {
+     /// No-RT: abre/cierra WAV y drena ring buffer (llamar desde hilo UI).
+@@ -670,6 +799,10 @@ impl Drop for AudioHandle {
+                 crate::clap_gui::set_open(*id, false);
+             }
+         }
++        #[cfg(feature = "lv2")]
++        for ui in self.lv2_uis.drain(..) {
++            crate::clap_gui::set_open(ui.gui_id, false);
++        }
+         // 1) Soltar el stream dropea el Renderer, que devuelve los procesadores.
+         self.stream.take();
+         // 1b) Teardown VST3 en HILO APARTE: cerrar un editor o destruir un
+@@ -3993,6 +4126,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+                 Ok(slot) => {
+                     println!("[lanzadera] LV2 pista {}: {}", t + 1, slot.name);
+                     restore_lv2_state(&slot, state.as_deref());
++                    crate::clap_gui::set_avail(t, slot.controls.ui.is_some());
+                     // Tabla RT y lista de la UI, igual que VST3 (valores 0..1).
+                     let ui_params = slot.controls.ui_params();
+                     let infos: Vec<clap_host::PluginParamInfo> = slot
+@@ -4095,6 +4229,10 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+                         Ok(s) if s.kind == lanzadera_core::PluginKind::NoteFx => {
+                             println!("[lanzadera] Note FX LV2 pista {}: {}", t + 1, s.name);
+                             restore_lv2_state(&s, slot.state.as_deref());
++                            crate::clap_gui::set_avail(
++                                crate::clap_gui::nfx_gui_id(t, _i),
++                                s.controls.ui.is_some(),
++                            );
+                             shared.set_chain_plugin_params(
+                                 t,
+                                 lanzadera_core::remote::DeviceRef::NoteFx {
+@@ -4203,6 +4341,10 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+                                 s.name
+                             );
+                             restore_lv2_state(&s, slot.state.as_deref());
++                            crate::clap_gui::set_avail(
++                                crate::clap_gui::fx_gui_id(t, i),
++                                s.controls.ui.is_some(),
++                            );
+                             shared.set_chain_plugin_params(
+                                 t,
+                                 lanzadera_core::remote::DeviceRef::Fx {
+@@ -4642,6 +4784,8 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
+         clap_embed: crate::clap_gui::EmbedHost::default(),
+         #[cfg(feature = "lv2")]
+         lv2_controls,
++        #[cfg(feature = "lv2")]
++        lv2_uis: Vec::new(),
+         #[cfg(feature = "vst3")]
+         vst3_handles,
+         #[cfg(feature = "vst3")]
+diff --git a/engine/src/lib.rs b/engine/src/lib.rs
+index 6e43449..d47ece1 100644
+--- a/engine/src/lib.rs
++++ b/engine/src/lib.rs
+@@ -22,6 +22,8 @@ pub mod groove_compile;
+ pub mod loader;
+ #[cfg(feature = "lv2")]
+ pub mod lv2_host;
++#[cfg(feature = "lv2")]
++pub mod lv2_ui;
+ pub mod midi;
+ pub mod midi_ctl;
+ pub mod midi_file;
+diff --git a/engine/src/lv2_host.rs b/engine/src/lv2_host.rs
+index 8804a8e..870d37f 100644
+--- a/engine/src/lv2_host.rs
++++ b/engine/src/lv2_host.rs
+@@ -4,19 +4,24 @@
+ //!
+ //! Un plugin LV2 se guarda en la sesión como `lv2:<URI>`, así que el formato de
+ //! proyecto no cambia. Soporta instrumentos, Note FX (MIDI), efectos de audio,
+-//! parámetros (puertos de control), Worker, latencia y guardado de parámetros.
+-//! Pendiente: interfaces gráficas, extensión State (muestras/presets internos)
+-//! y posición de transporte/tempo.
++//! parámetros (puertos de control), Worker, latencia, guardado de parámetros e
++//! interfaces X11 (ver `lv2_ui`). Pendiente: interfaces GTK/Qt, extensión State
++//! (muestras/presets internos) y posición de transporte/tempo.
+ 
+-use std::sync::atomic::{AtomicU32, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+ use std::sync::{Arc, Mutex, OnceLock};
+ 
+ use lanzadera_core::PluginKind;
++use ringbuf::traits::{Consumer, Observer, Producer, Split};
++use ringbuf::{HeapCons, HeapProd, HeapRb};
+ 
+ use crate::plugin_events::{EvKind, PluginEvents, MAX_PLUGIN_EVENTS};
+ 
+ pub const PREFIX: &str = "lv2:";
+ const ATOM_CAPACITY: usize = 32 * 1024;
++/// Mayor mensaje atom entre interfaz y plugin, y tamaño de cada cola.
++const MAX_MESSAGE: usize = 8 * 1024;
++const QUEUE_BYTES: usize = 64 * 1024;
+ const MIDI_EVENT_URI: &str = "http://lv2plug.in/ns/ext/midi#MidiEvent";
+ 
+ pub fn is_lv2(path: &str) -> bool {
+@@ -36,9 +41,15 @@ fn host() -> &'static Mutex<Option<Host>> {
+     HOST.get_or_init(|| Mutex::new(None))
+ }
+ 
++static FEATURES: OnceLock<Arc<livi::Features>> = OnceLock::new();
++
++/// Features ya creadas por la primera carga de un plugin.
++pub(crate) fn loaded_features() -> Option<Arc<livi::Features>> {
++    FEATURES.get().cloned()
++}
++
+ /// Features (mapa URID, bloque y hilo Worker): una sola vez por proceso.
+ fn features(world: &livi::World, max_block: usize) -> Result<Arc<livi::Features>, String> {
+-    static FEATURES: OnceLock<Arc<livi::Features>> = OnceLock::new();
+     if let Some(f) = FEATURES.get() {
+         return Ok(f.clone());
+     }
+@@ -148,8 +159,53 @@ impl Param {
+ /// Valores base de los parámetros, compartidos entre el hilo principal
+ /// (guardar/cargar estado) y el de audio. Sin locks.
+ pub struct Controls {
++    /// URI del plugin.
++    pub uri: String,
++    /// Interfaz X11, si tiene una que este host pueda abrir.
++    pub ui: Option<UiInfo>,
+     pub params: Vec<Param>,
+     values: Vec<AtomicU32>,
++    /// Puertos de control de salida (medidores) y su último valor.
++    outputs: Vec<(u32, AtomicU32)>,
++    ui_open: AtomicBool,
++    /// Extremos de las colas atom que usa el hilo principal.
++    ends: Mutex<(HeapProd<u8>, HeapCons<u8>)>,
++}
++
++/// Dónde está la interfaz X11 de un plugin.
++#[derive(Clone, Debug)]
++pub struct UiInfo {
++    pub uri: String,
++    pub binary: String,
++    pub bundle: String,
++}
++
++/// Mensaje en cola: `[puerto u32][largo u32][atom]`. Sin alloc.
++fn push_message(q: &mut HeapProd<u8>, port: u32, head: &[u8], body: &[u8]) {
++    let len = head.len() + body.len();
++    if len > MAX_MESSAGE || q.vacant_len() < 8 + len {
++        return; // interfaz o audio atrasados: se descarta
++    }
++    q.push_slice(&port.to_ne_bytes());
++    q.push_slice(&(len as u32).to_ne_bytes());
++    q.push_slice(head);
++    q.push_slice(body);
++}
++
++/// Saca un mensaje completo a `buf`; devuelve (puerto, largo).
++fn pop_message(q: &mut HeapCons<u8>, buf: &mut [u8]) -> Option<(u32, usize)> {
++    let mut head = [0u8; 8];
++    if q.peek_slice(&mut head) < 8 {
++        return None;
++    }
++    let port = u32::from_ne_bytes([head[0], head[1], head[2], head[3]]);
++    let len = u32::from_ne_bytes([head[4], head[5], head[6], head[7]]) as usize;
++    if len > buf.len() || q.occupied_len() < 8 + len {
++        return None; // todavía a medio escribir
++    }
++    q.skip(8);
++    q.pop_slice(&mut buf[..len]);
++    Some((port, len))
+ }
+ 
+ impl Controls {
+@@ -161,6 +217,45 @@ impl Controls {
+         self.values[i].store(v.to_bits(), Ordering::Relaxed);
+     }
+ 
++    /// Valor escrito por la interfaz; devuelve el aceptado.
++    pub(crate) fn set_from_ui(&self, port: u32, v: f32) -> Option<f32> {
++        let i = self.params.iter().position(|p| p.id == port)?;
++        let v = v.clamp(self.params[i].min, self.params[i].max);
++        self.set(i, v);
++        Some(v)
++    }
++
++    pub(crate) fn for_each_value(&self, mut f: impl FnMut(u32, f32)) {
++        for (i, p) in self.params.iter().enumerate() {
++            f(p.id, self.get(i));
++        }
++        for (port, v) in &self.outputs {
++            f(*port, f32::from_bits(v.load(Ordering::Relaxed)));
++        }
++    }
++
++    pub(crate) fn send_to_plugin(&self, port: u32, atom: &[u8]) {
++        if let Ok(mut ends) = self.ends.lock() {
++            push_message(&mut ends.0, port, atom, &[]);
++        }
++    }
++
++    pub(crate) fn for_each_from_plugin(&self, mut f: impl FnMut(u32, &[u8])) {
++        let mut buf = [0u8; MAX_MESSAGE];
++        // Tope por frame: un plugin muy hablador no debe congelar la UI.
++        for _ in 0..256 {
++            let msg = self.ends.lock().ok().and_then(|mut e| pop_message(&mut e.1, &mut buf));
++            let Some((port, len)) = msg else { break };
++            f(port, &buf[..len]);
++        }
++    }
++
++    pub(crate) fn set_ui_open(&self, open: bool) {
++        // Restos de una ventana anterior.
++        self.for_each_from_plugin(|_, _| {});
++        self.ui_open.store(open, Ordering::Release);
++    }
++
+     /// (id, nombre, valor 0..1) tal como los espera la UI.
+     pub fn ui_params(&self) -> Vec<(String, String, f32)> {
+         self.params
+@@ -267,6 +362,39 @@ pub struct Lv2Slot {
+     atom_out: Vec<livi::event::LV2AtomSequence>,
+     cv_in: Vec<Vec<f32>>,
+     cv_out: Vec<Vec<f32>>,
++    /// Índice de puerto de cada secuencia atom de entrada y de salida.
++    atom_in_ports: Vec<u32>,
++    atom_out_ports: Vec<u32>,
++    from_ui: HeapCons<u8>,
++    to_ui: HeapProd<u8>,
++    message: Box<[u8; MAX_MESSAGE]>,
++}
++
++/// Primera interfaz X11 cuyos requisitos sabemos cumplir.
++fn find_ui(plugin: &livi::Plugin, world: &livi::World) -> Option<UiInfo> {
++    let lilv = world.raw();
++    let x11 = lilv.new_uri("http://lv2plug.in/ns/extensions/ui#X11UI");
++    let required = lilv.new_uri("http://lv2plug.in/ns/lv2core#requiredFeature");
++    let path = |n: livi::lilv::node::Node| n.path().map(|(_, p)| p);
++    plugin.raw().uis()?.iter().find_map(|ui| {
++        if !ui.is_a(&x11) {
++            return None;
++        }
++        let uri = ui.uri();
++        let _ = lilv.load_resource(&uri);
++        let ok = lilv
++            .find_nodes(Some(&uri), &required, None)
++            .iter()
++            .all(|f| f.as_uri().is_some_and(crate::lv2_ui::feature_supported));
++        if !ok {
++            return None;
++        }
++        Some(UiInfo {
++            uri: uri.as_uri()?.to_string(),
++            binary: path(ui.binary_uri()?)?,
++            bundle: path(ui.bundle_uri()?)?,
++        })
++    })
+ }
+ 
+ fn latency_port(plugin: &livi::Plugin) -> Option<livi::PortIndex> {
+@@ -312,12 +440,28 @@ pub fn load(path: &str, sample_rate: u32, max_block: u32) -> Result<Lv2Slot, Str
+             .map(|_| livi::event::LV2AtomSequence::new(&features, ATOM_CAPACITY))
+             .collect::<Vec<_>>()
+     };
++    let ports = |t: livi::PortType| {
++        plugin
++            .ports_with_type(t)
++            .map(|p| p.index.0 as u32)
++            .collect::<Vec<_>>()
++    };
++    let (ui_to_audio, from_ui) = HeapRb::<u8>::new(QUEUE_BYTES).split();
++    let (to_ui, audio_to_ui) = HeapRb::<u8>::new(QUEUE_BYTES).split();
+     let mut slot = Lv2Slot {
+         name: plugin.name(),
+         kind: kind_of(&plugin),
+         applied: defaults.iter().map(|v| v.to_bits()).collect(),
+         modulated: vec![None; defaults.len()],
+         controls: Arc::new(Controls {
++            uri: uri.to_string(),
++            ui: find_ui(&plugin, world),
++            outputs: ports(livi::PortType::ControlOutput)
++                .into_iter()
++                .map(|p| (p, AtomicU32::new(0)))
++                .collect(),
++            ui_open: AtomicBool::new(false),
++            ends: Mutex::new((ui_to_audio, audio_to_ui)),
+             params,
+             values: defaults.iter().map(|v| AtomicU32::new(v.to_bits())).collect(),
+         }),
+@@ -331,6 +475,11 @@ pub fn load(path: &str, sample_rate: u32, max_block: u32) -> Result<Lv2Slot, Str
+         cv_in: buffers(c.cv_inputs),
+         cv_out: buffers(c.cv_outputs),
+         instance,
++        atom_in_ports: ports(livi::PortType::AtomSequenceInput),
++        atom_out_ports: ports(livi::PortType::AtomSequenceOutput),
++        from_ui,
++        to_ui,
++        message: Box::new([0; MAX_MESSAGE]),
+     };
+     // Un bloque en silencio: el puerto de latencia solo es válido tras `run`.
+     if slot.run(max_block.min(256)) {
+@@ -390,13 +539,56 @@ impl Lv2Slot {
+             cv_outputs: self.cv_out.iter_mut().map(Vec::as_mut_slice),
+         };
+         // SAFETY: todos los buffers son del slot, con capacidad >= `frames`.
+-        unsafe { self.instance.run(frames, ports) }.is_ok()
++        let ok = unsafe { self.instance.run(frames, ports) }.is_ok();
++        if ok && self.controls.ui_open.load(Ordering::Acquire) {
++            self.publish_to_ui();
++        }
++        ok
++    }
++
++    /// Medidores y mensajes atom del plugin hacia su interfaz abierta.
++    fn publish_to_ui(&mut self) {
++        for (port, v) in &self.controls.outputs {
++            if let Some(x) = self.instance.control_output(livi::PortIndex(*port as usize)) {
++                v.store(x.to_bits(), Ordering::Relaxed);
++            }
++        }
++        for (seq, port) in self.atom_out.iter().zip(&self.atom_out_ports) {
++            for ev in seq.iter() {
++                let mut head = [0u8; 8];
++                head[..4].copy_from_slice(&ev.event.body.size.to_ne_bytes());
++                head[4..].copy_from_slice(&ev.event.body.type_.to_ne_bytes());
++                push_message(&mut self.to_ui, *port, &head, ev.data);
++            }
++        }
++    }
++
++    /// Mensajes atom de la interfaz, al inicio del bloque.
++    fn read_from_ui(&mut self) {
++        while let Some((port, len)) = pop_message(&mut self.from_ui, &mut self.message[..]) {
++            let Some(k) = self.atom_in_ports.iter().position(|p| *p == port) else {
++                continue;
++            };
++            if len < 8 {
++                continue;
++            }
++            let m = &self.message;
++            let size = u32::from_ne_bytes([m[0], m[1], m[2], m[3]]) as usize;
++            let type_ = u32::from_ne_bytes([m[4], m[5], m[6], m[7]]);
++            let Some(body) = m.get(8..8 + size.min(len - 8)) else {
++                continue;
++            };
++            if let Ok(ev) = livi::event::LV2AtomEventBuilder::<MAX_MESSAGE>::new(0, type_, body) {
++                let _ = self.atom_in[k].push_event(&ev);
++            }
++        }
+     }
+ 
+     fn write_midi(&mut self, events: Option<&PluginEvents>, frames: usize) {
+         for seq in &mut self.atom_in {
+             seq.clear();
+         }
++        self.read_from_ui();
+         let (Some(q), Some(port)) = (events, self.midi_port) else {
+             return;
+         };
+diff --git a/engine/src/lv2_ui.rs b/engine/src/lv2_ui.rs
+new file mode 100644
+index 0000000..7d38dee
+--- /dev/null
++++ b/engine/src/lv2_ui.rs
+@@ -0,0 +1,410 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++// Copyright (C) 2026 David Lanas
++//! Interfaces gráficas LV2 de tipo X11UI, incrustadas en una ventana propia
++//! (`xwin::XWindow`). Sin suil ni GTK: las interfaces GTK/Qt no se soportan.
++//!
++//! Todo ocurre en el hilo principal. Con el audio se habla solo a través de
++//! `lv2_host::Controls` (atómicos y colas SPSC).
++
++use std::collections::HashMap;
++use std::ffi::{c_char, c_int, c_void, CStr, CString};
++use std::ptr::{null, null_mut};
++use std::sync::{Arc, Mutex};
++
++use crate::lv2_host::{Controls, UiInfo};
++use crate::xwin::XWindow;
++
++const UI_NS: &str = "http://lv2plug.in/ns/extensions/ui#";
++
++/// Características que este host ofrece a una interfaz.
++pub(crate) fn feature_supported(uri: &str) -> bool {
++    matches!(
++        uri.strip_prefix(UI_NS),
++        Some("parent" | "resize" | "idleInterface" | "noUserResize" | "fixedSize")
++    ) || matches!(
++        uri,
++        "http://lv2plug.in/ns/ext/urid#map"
++            | "http://lv2plug.in/ns/ext/urid#unmap"
++            | "http://lv2plug.in/ns/ext/options#options"
++    )
++}
++
++// ── ABI C de LV2 UI ──
++
++#[repr(C)]
++struct Feature {
++    uri: *const c_char,
++    data: *mut c_void,
++}
++
++type WriteFn = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const c_void);
++
++#[repr(C)]
++struct Descriptor {
++    uri: *const c_char,
++    instantiate: unsafe extern "C" fn(
++        *const Descriptor,
++        *const c_char,
++        *const c_char,
++        WriteFn,
++        *mut c_void,
++        *mut *mut c_void,
++        *const *const Feature,
++    ) -> *mut c_void,
++    cleanup: unsafe extern "C" fn(*mut c_void),
++    port_event: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const c_void)>,
++    extension_data: Option<unsafe extern "C" fn(*const c_char) -> *const c_void>,
++}
++
++#[repr(C)]
++struct IdleInterface {
++    idle: unsafe extern "C" fn(*mut c_void) -> c_int,
++}
++
++#[repr(C)]
++struct UridMapF {
++    handle: *mut c_void,
++    map: unsafe extern "C" fn(*mut c_void, *const c_char) -> u32,
++}
++
++#[repr(C)]
++struct UridUnmapF {
++    handle: *mut c_void,
++    unmap: unsafe extern "C" fn(*mut c_void, u32) -> *const c_char,
++}
++
++#[repr(C)]
++struct ResizeF {
++    handle: *mut c_void,
++    ui_resize: unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int,
++}
++
++#[repr(C)]
++struct OptionF {
++    context: c_int,
++    subject: u32,
++    key: u32,
++    size: u32,
++    type_: u32,
++    value: *const c_void,
++}
++
++/// Mapa URID de la interfaz: delega en el del motor (mismos números que ven
++/// los plugins) y recuerda lo mapeado para poder deshacerlo.
++struct Urids {
++    features: Arc<livi::Features>,
++    names: Mutex<HashMap<u32, CString>>,
++}
++
++impl Urids {
++    fn map(&self, uri: &CStr) -> u32 {
++        let id = self.features.urid(uri);
++        if let Ok(mut n) = self.names.lock() {
++            n.entry(id).or_insert_with(|| uri.to_owned());
++        }
++        id
++    }
++}
++
++unsafe extern "C" fn urid_map(handle: *mut c_void, uri: *const c_char) -> u32 {
++    let u = &*(handle as *const Urids);
++    u.map(CStr::from_ptr(uri))
++}
++
++unsafe extern "C" fn urid_unmap(handle: *mut c_void, id: u32) -> *const c_char {
++    let u = &*(handle as *const Urids);
++    // El puntero sigue válido: las entradas nunca se borran ni se reescriben.
++    u.names
++        .lock()
++        .ok()
++        .and_then(|n| n.get(&id).map(|s| s.as_ptr()))
++        .unwrap_or(null())
++}
++
++/// Lo que la interfaz escribe desde sus callbacks.
++struct Shared {
++    controls: Arc<Controls>,
++    event_transfer: u32,
++    /// Último valor conocido por la interfaz, por puerto (evita ecos).
++    seen: Mutex<HashMap<u32, u32>>,
++    size: Mutex<Option<(u32, u32)>>,
++}
++
++unsafe extern "C" fn write_port(
++    controller: *mut c_void,
++    port: u32,
++    size: u32,
++    protocol: u32,
++    buffer: *const c_void,
++) {
++    if controller.is_null() || buffer.is_null() {
++        return;
++    }
++    let s = &*(controller as *const Shared);
++    if protocol == 0 && size == 4 {
++        let v = *(buffer as *const f32);
++        if let Some(v) = s.controls.set_from_ui(port, v) {
++            if let Ok(mut seen) = s.seen.lock() {
++                seen.insert(port, v.to_bits());
++            }
++        }
++    } else if protocol == s.event_transfer && size >= 8 {
++        let bytes = std::slice::from_raw_parts(buffer as *const u8, size as usize);
++        s.controls.send_to_plugin(port, bytes);
++    }
++}
++
++unsafe extern "C" fn resize(handle: *mut c_void, w: c_int, h: c_int) -> c_int {
++    let s = &*(handle as *const Shared);
++    if w > 0 && h > 0 {
++        if let Ok(mut size) = s.size.lock() {
++            *size = Some((w as u32, h as u32));
++        }
++    }
++    0
++}
++
++/// Carga (una vez) el binario de la interfaz. Nunca se descarga: muchas
++/// bibliotecas gráficas dejan hilos o callbacks vivos tras `cleanup`.
++unsafe fn descriptor(binary: &str, ui_uri: &str) -> Result<*const Descriptor, String> {
++    let path = CString::new(binary).map_err(|e| e.to_string())?;
++    let lib = libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
++    if lib.is_null() {
++        let e = libc::dlerror();
++        return Err(if e.is_null() {
++            "dlopen falló".into()
++        } else {
++            CStr::from_ptr(e).to_string_lossy().into_owned()
++        });
++    }
++    let sym = libc::dlsym(lib, c"lv2ui_descriptor".as_ptr());
++    if sym.is_null() {
++        return Err("el binario no exporta lv2ui_descriptor".into());
++    }
++    let entry: unsafe extern "C" fn(u32) -> *const Descriptor = std::mem::transmute(sym);
++    for i in 0..64 {
++        let d = entry(i);
++        if d.is_null() {
++            break;
++        }
++        if CStr::from_ptr((*d).uri).to_bytes() == ui_uri.as_bytes() {
++            return Ok(d);
++        }
++    }
++    Err(format!("el binario no contiene la interfaz {ui_uri}"))
++}
++
++/// Una ventana de interfaz abierta.
++pub struct Lv2Ui {
++    pub gui_id: usize,
++    desc: *const Descriptor,
++    handle: *mut c_void,
++    idle: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
++    shared: Box<Shared>,
++    // Vive mientras la interfaz: guarda punteros a las URIs.
++    _urids: Box<Urids>,
++    window: XWindow,
++    size: (u32, u32),
++}
++
++impl Lv2Ui {
++    pub fn open(
++        gui_id: usize,
++        title: &str,
++        controls: Arc<Controls>,
++        info: &UiInfo,
++        features: Arc<livi::Features>,
++        sample_rate: u32,
++    ) -> Result<Self, String> {
++        let window = XWindow::new(title, 640, 480)?;
++        let urids = Box::new(Urids {
++            features,
++            names: Mutex::new(HashMap::new()),
++        });
++        let atom = |n: &str| {
++            let uri = CString::new(format!("http://lv2plug.in/ns/ext/atom#{n}")).unwrap_or_default();
++            urids.map(&uri)
++        };
++        let shared = Box::new(Shared {
++            controls: controls.clone(),
++            event_transfer: atom("eventTransfer"),
++            seen: Mutex::new(HashMap::new()),
++            size: Mutex::new(None),
++        });
++
++        let uri_ptr = &*urids as *const Urids as *mut c_void;
++        let mut map = UridMapF {
++            handle: uri_ptr,
++            map: urid_map,
++        };
++        let mut unmap = UridUnmapF {
++            handle: uri_ptr,
++            unmap: urid_unmap,
++        };
++        let mut resize_f = ResizeF {
++            handle: &*shared as *const Shared as *mut c_void,
++            ui_resize: resize,
++        };
++        // Las interfaces pueden guardar el puntero a las opciones: viven en el
++        // montón y no se liberan antes de `instantiate`.
++        let values = Box::new([sample_rate as f32, 1.0, 60.0]);
++        let float = atom("Float");
++        let option = |uri: &CStr, i: usize| OptionF {
++            context: 0,
++            subject: 0,
++            key: urids.map(uri),
++            size: 4,
++            type_: float,
++            value: &values[i] as *const f32 as *const c_void,
++        };
++        let mut options = Box::new([
++            option(c"http://lv2plug.in/ns/ext/parameters#sampleRate", 0),
++            option(c"http://lv2plug.in/ns/extensions/ui#scaleFactor", 1),
++            option(c"http://lv2plug.in/ns/extensions/ui#updateRate", 2),
++            OptionF {
++                context: 0,
++                subject: 0,
++                key: 0,
++                size: 0,
++                type_: 0,
++                value: null(),
++            },
++        ]);
++        let feature = |uri: &'static CStr, data: *mut c_void| Feature {
++            uri: uri.as_ptr(),
++            data,
++        };
++        let list = [
++            feature(c"http://lv2plug.in/ns/ext/urid#map", &mut map as *mut _ as *mut c_void),
++            feature(c"http://lv2plug.in/ns/ext/urid#unmap", &mut unmap as *mut _ as *mut c_void),
++            feature(
++                c"http://lv2plug.in/ns/ext/options#options",
++                options.as_mut_ptr() as *mut c_void,
++            ),
++            feature(
++                c"http://lv2plug.in/ns/extensions/ui#parent",
++                window.id() as usize as *mut c_void,
++            ),
++            feature(
++                c"http://lv2plug.in/ns/extensions/ui#resize",
++                &mut resize_f as *mut _ as *mut c_void,
++            ),
++            feature(c"http://lv2plug.in/ns/extensions/ui#idleInterface", null_mut()),
++        ];
++        let mut ptrs: Vec<*const Feature> = list.iter().map(|f| f as *const Feature).collect();
++        ptrs.push(null());
++
++        let plugin_uri = CString::new(controls.uri.as_str()).map_err(|e| e.to_string())?;
++        let bundle = CString::new(info.bundle.as_str()).map_err(|e| e.to_string())?;
++        // SAFETY: binario declarado por el bundle LV2 instalado; todo lo que se
++        // le pasa vive al menos tanto como la interfaz o esta llamada.
++        let (desc, handle) = unsafe {
++            let desc = descriptor(&info.binary, &info.uri)?;
++            let mut widget: *mut c_void = null_mut();
++            let handle = ((*desc).instantiate)(
++                desc,
++                plugin_uri.as_ptr(),
++                bundle.as_ptr(),
++                write_port,
++                &*shared as *const Shared as *mut c_void,
++                &mut widget,
++                ptrs.as_ptr(),
++            );
++            (desc, handle)
++        };
++        // Los structs de features pueden seguir referenciados por la interfaz.
++        Box::leak(Box::new((map, unmap, resize_f)));
++        Box::leak(options);
++        Box::leak(values);
++        if handle.is_null() {
++            return Err("la interfaz no se pudo crear".into());
++        }
++        // SAFETY: `extension_data` devuelve una tabla estática o nulo.
++        let idle = unsafe {
++            (*desc).extension_data.and_then(|f| {
++                let p = f(c"http://lv2plug.in/ns/extensions/ui#idleInterface".as_ptr());
++                (p as *const IdleInterface).as_ref().map(|i| i.idle)
++            })
++        };
++        controls.set_ui_open(true);
++        let mut ui = Lv2Ui {
++            gui_id,
++            desc,
++            handle,
++            idle,
++            shared,
++            _urids: urids,
++            window,
++            size: (0, 0),
++        };
++        // Tamaño: el pedido por `resize`; si no pidió, el de su ventana hija.
++        let asked = ui.shared.size.lock().ok().and_then(|mut s| s.take());
++        if let Some((w, h)) = asked.or_else(|| ui.window.child_size()) {
++            ui.window.resize(w, h);
++            ui.size = (w, h);
++        }
++        Ok(ui)
++    }
++
++    /// Un ciclo de la interfaz. false = el usuario la cerró.
++    pub fn update(&mut self) -> bool {
++        if self.window.poll_close() {
++            return false;
++        }
++        let s = &*self.shared;
++        // SAFETY: `handle` sigue vivo hasta `Drop`; los buffers son locales.
++        unsafe {
++            if let Some(port_event) = (*self.desc).port_event {
++                let mut changed = Vec::new();
++                if let Ok(mut seen) = s.seen.lock() {
++                    s.controls.for_each_value(|port, v| {
++                        if seen.insert(port, v.to_bits()) != Some(v.to_bits()) {
++                            changed.push((port, v));
++                        }
++                    });
++                }
++                // Fuera del lock: la interfaz puede llamar a `write` al recibir.
++                for (port, v) in changed {
++                    port_event(self.handle, port, 4, 0, &v as *const f32 as *const c_void);
++                }
++                s.controls.for_each_from_plugin(|port, bytes| {
++                    // Alineado a 8, como exige un LV2_Atom.
++                    let mut buf = vec![0u64; bytes.len().div_ceil(8)];
++                    std::ptr::copy_nonoverlapping(
++                        bytes.as_ptr(),
++                        buf.as_mut_ptr() as *mut u8,
++                        bytes.len(),
++                    );
++                    port_event(
++                        self.handle,
++                        port,
++                        bytes.len() as u32,
++                        s.event_transfer,
++                        buf.as_ptr() as *const c_void,
++                    );
++                });
++            }
++            if let Some(idle) = self.idle {
++                if idle(self.handle) != 0 {
++                    return false;
++                }
++            }
++        }
++        if let Some((w, h)) = s.size.lock().ok().and_then(|mut x| x.take()) {
++            if (w, h) != self.size {
++                self.window.resize(w, h);
++                self.size = (w, h);
++            }
++        }
++        true
++    }
++}
++
++impl Drop for Lv2Ui {
++    fn drop(&mut self) {
++        self.shared.controls.set_ui_open(false);
++        // SAFETY: se llama una sola vez y antes de destruir la ventana padre
++        // (el campo `window` se suelta después de este cuerpo).
++        unsafe { ((*self.desc).cleanup)(self.handle) };
++    }
++}
+diff --git a/engine/src/xwin.rs b/engine/src/xwin.rs
+index 005a999..0ca16cc 100644
+--- a/engine/src/xwin.rs
++++ b/engine/src/xwin.rs
+@@ -114,6 +114,20 @@ mod imp {
+             xcb::Xid::resource_id(&self.window)
+         }
+ 
++        /// Tamano de la primera ventana hija (la que crea el plugin), si hay.
++        pub fn child_size(&self) -> Option<(u32, u32)> {
++            use xcb::x;
++            let tree = self.conn.send_request(&x::QueryTree {
++                window: self.window,
++            });
++            let child = *self.conn.wait_for_reply(tree).ok()?.children().first()?;
++            let geo = self.conn.send_request(&x::GetGeometry {
++                drawable: x::Drawable::Window(child),
++            });
++            let geo = self.conn.wait_for_reply(geo).ok()?;
++            Some((geo.width() as u32, geo.height() as u32)).filter(|&(w, h)| w > 1 && h > 1)
++        }
++
+         /// Cambia el tamano de la ventana (peticion de resize del plugin).
+         pub fn resize(&self, width: u32, height: u32) {
+             self.conn.send_request(&xcb::x::ConfigureWindow {
+@@ -173,6 +187,9 @@ mod imp {
+             0
+         }
+         pub fn resize(&self, _w: u32, _h: u32) {}
++        pub fn child_size(&self) -> Option<(u32, u32)> {
++            None
++        }
+         pub fn poll_close(&self) -> bool {
+             false
+         }

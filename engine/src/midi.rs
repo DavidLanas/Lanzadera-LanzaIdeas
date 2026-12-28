@@ -67,6 +67,8 @@ pub struct MidiVoice {
     rng: u64,
     steps_len: u8,
     steps_mask: u8,
+    /// Tick absoluto del inicio de la barra de loop (0 = ventana completa).
+    window_offset: i64,
 }
 
 impl MidiVoice {
@@ -107,6 +109,7 @@ impl MidiVoice {
             rng,
             steps_len: steps_len.clamp(1, 8),
             steps_mask: if steps_mask == 0 { 0b1 } else { steps_mask },
+            window_offset: 0,
         }
     }
 
@@ -134,6 +137,12 @@ impl MidiVoice {
     pub fn set_loop_steps(&mut self, len: u8, mask: u8) {
         self.steps_len = len.clamp(1, 8);
         self.steps_mask = if mask == 0 { 0b1 } else { mask };
+    }
+
+    /// Ventana de reproducción: las notas se matchean en coordenadas absolutas
+    /// del clip (playhead + offset), así solo suena lo que cae dentro de la barra.
+    pub fn set_loop_offset(&mut self, offset: i64) {
+        self.window_offset = offset;
     }
 
     /// Avanza hasta `tick` emitiendo on/off. Normalmente 1 tick por frame.
@@ -201,8 +210,9 @@ impl MidiVoice {
         // notas sin prestar `self`: así podemos mutar self.held y self.rng
         // dentro del bucle (evita E0502 y mantiene el camino RT sin reservas).
         let data = Arc::clone(&self.data);
+        let abs = t as i64 + self.window_offset;
         for n in data.notes.iter() {
-            if n.tick_start != t {
+            if n.tick_start as i64 != abs {
                 continue;
             }
             if n.muted {

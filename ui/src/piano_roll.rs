@@ -210,6 +210,8 @@ pub struct PianoRoll {
     pending_loop_bars: Option<u8>,
     /// Cambio pedido a los bordes del loop: (inicio, fin) en compases.
     pending_loop_move: Option<(i32, i32)>,
+    /// Petición de activar/desactivar el loop (botón de la fila de loop).
+    pending_loop_toggle: bool,
     /// Arrastre de la barra de loop: (parte, x donde empezó, compases).
     loop_drag: Option<(LoopPart, f32, i32)>,
     /// El editor embebido del Arranger no tiene barra de loop.
@@ -274,6 +276,7 @@ impl Default for PianoRoll {
             quick_channel: 0,
             pending_loop_bars: None,
             pending_loop_move: None,
+            pending_loop_toggle: false,
             loop_drag: None,
             embedded: false,
             pan_rect: None,
@@ -676,6 +679,7 @@ impl PianoRoll {
                             // «Loop = selección» recorta de verdad: no queda material oculto.
                             c.loop_bars = lb;
                             c.loop_start_bar = 0;
+                            c.loop_enabled = true;
                             c.hidden_notes.clear();
                             c.hidden_points.clear();
                         }
@@ -693,6 +697,14 @@ impl PianoRoll {
             });
             shared.sync_midi(t, s);
             self.sel.clear();
+        }
+        if self.pending_loop_toggle {
+            self.pending_loop_toggle = false;
+            shared.edit(|st| {
+                if let Some(Some(c)) = st.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(s)) {
+                    c.loop_enabled = !c.loop_enabled;
+                }
+            });
         }
     }
 
@@ -1378,8 +1390,14 @@ impl PianoRoll {
             self.show_loop_controls(ui, clip);
         }
 
+        // Inicio absoluto de la ventana de reproducción (barra de loop).
+        let loop_win0 = if clip.loop_enabled {
+            clip.loop_start_bar as f32 * TICKS_PER_BAR as f32
+        } else {
+            0.0
+        };
         if !self.panning && self.follow_head && shared.rt.active_scene(t) == Some(s as u8) {
-            let head_px = shared.rt.playhead(t) as f32 * self.px_per_tick;
+            let head_px = (loop_win0 + shared.rt.playhead(t) as f32) * self.px_per_tick;
             self.h_scroll_offset = (head_px - 120.0).max(0.0);
         }
 
@@ -1444,8 +1462,8 @@ impl PianoRoll {
                                     Sense::click_and_drag(),
                                 );
                                 let x0 = rect.left() - x0_notes * self.px_per_tick;
-                                self.paint_notes(ui, rect, notes, loop_ticks, t, s, shared, x0);
-                                {
+                                self.paint_notes(ui, rect, notes, loop_ticks, t, s, shared, x0, loop_win0);
+                                if clip.loop_enabled {
                                     let lp = ui.painter_at(rect);
                                     let l_start = clip.loop_start_bar as f32 * TICKS_PER_BAR as f32;
                                     let l_end = l_start + clip.loop_bars.max(1) as f32 * TICKS_PER_BAR as f32;
@@ -2056,6 +2074,7 @@ impl PianoRoll {
         s: usize,
         shared: &SessionShared,
         x0: f32,
+        loop_win0: f32,
     ) {
         let p = ui.painter_at(rect);
         let px = self.px_per_tick;
@@ -2229,7 +2248,7 @@ impl PianoRoll {
             }
         }
         if shared.rt.active_scene(t) == Some(s as u8) {
-            let x = x0 + shared.rt.playhead(t) as f32 * px;
+            let x = x0 + (loop_win0 + shared.rt.playhead(t) as f32) * px;
             p.line_segment(
                 [pos2(x, rect.top()), pos2(x, rect.bottom())],
                 Stroke::new(2.0, theme().accent_hot),
@@ -2270,15 +2289,30 @@ impl PianoRoll {
         let start = clip.loop_start_bar + ds;
         let new_len = (len - ds + de).clamp(1, 255);
         ui.horizontal(|ui| {
+            if roll_ui::tool_button(
+                ui,
+                &mut self.hint,
+                crate::icons::Icon::SetLoop,
+                clip.loop_enabled,
+                true,
+                "Loop",
+                None,
+                "activado: solo suena el rango de la barra de loop · desactivado: suena el clip completo",
+                None,
+            ) {
+                self.pending_loop_toggle = true;
+            }
+            ui.separator();
             ui.label(
                 egui::RichText::new(format!(
-                    "Loop: compás {} a {} · {} comp",
+                    "Loop: compás {} a {} · {} comp{}",
                     bar_label(start),
                     bar_label(start + new_len - 1),
-                    new_len
+                    new_len,
+                    if clip.loop_enabled { "" } else { " · OFF (clip completo)" }
                 ))
                 .size(11.0)
-                .color(theme().accent_gold),
+                .color(if clip.loop_enabled { theme().accent_gold } else { theme().text_dim }),
             );
             for (title, part) in [
                 ("Inicio", LoopPart::Start),
@@ -2323,8 +2357,9 @@ impl PianoRoll {
         let p = ui.painter_at(rect);
         p.rect_filled(rect, Rounding::ZERO, theme().surface_0);
         let bar = Rect::from_min_max(pos2(x_start + ds as f32 * bar_px, rect.top() + 2.0), pos2(x_end + de as f32 * bar_px, rect.bottom() - 2.0));
-        p.rect_filled(bar, 2.0, theme().accent.gamma_multiply(0.45));
-        for x in [bar.left(), bar.right() - 6.0] { let h = Rect::from_min_size(pos2(x, bar.top()), vec2(6.0, bar.height())); p.rect_filled(h, 2.0, theme().accent); }
+        let brace_col = if clip.loop_enabled { theme().accent } else { theme().text_dim };
+        p.rect_filled(bar, 2.0, brace_col.gamma_multiply(0.45));
+        for x in [bar.left(), bar.right() - 6.0] { let h = Rect::from_min_size(pos2(x, bar.top()), vec2(6.0, bar.height())); p.rect_filled(h, 2.0, brace_col); }
     }
 
     fn paint_ruler(&self, ui: &egui::Ui, rect: Rect, loop_ticks: u32, loop_start_bar: i32) {

@@ -50,6 +50,9 @@ pub struct ActiveClip {
     pub playhead: u32, // ticks dentro del loop
     pub loop_ticks: u32,
     pub loop_start_sec: f32,
+    /// Ventana de loop vigente (espejo de ClipMeta para detectar cambios en vivo).
+    pub loop_start_bar: i32,
+    pub loop_enabled: bool,
     pub repeat_left: u8, // u8::MAX = infinito
     pub state: ClipState,
     pub launch_mode: LaunchMode, // Fase 2: Gate/Repeat lo leen del clip activo
@@ -713,6 +716,8 @@ impl ClipEngine {
             launch_mode: meta.launch_mode,
             follow: meta.follow_action,
             loop_start_sec: meta.loop_start_sec,
+            loop_start_bar: meta.loop_start_bar,
+            loop_enabled: meta.loop_enabled,
             just_started: true,
             playback_rate: meta.playback_rate,
             preserve_pitch: meta.preserve_pitch,
@@ -805,14 +810,22 @@ impl ClipEngine {
                     );
                     continue;
                 }
-                // Si el usuario cambia los compases en el Inspector, el clip que
-                // suena lo adopta al instante (antes quedaba con la longitud con
-                // que arrancó hasta el siguiente stop global).
+                // La barra de loop manda en vivo: al moverla, redimensionarla o
+                // activar/desactivar el loop, el clip que suena adopta la nueva
+                // ventana y vuelve a su inicio (antes conservaba la fase y, con
+                // loop OFF, la longitud con la que arrancó).
                 if m.exists {
                     let nl = m.effective_loop_ticks().min(u32::MAX as u64) as u32;
-                    if nl != a.loop_ticks {
+                    let win_changed = m.loop_enabled != a.loop_enabled
+                        || (m.loop_enabled && m.loop_start_bar != a.loop_start_bar);
+                    if nl != a.loop_ticks || win_changed {
                         a.loop_ticks = nl;
-                        a.playhead %= nl;
+                        a.loop_start_bar = m.loop_start_bar;
+                        a.loop_enabled = m.loop_enabled;
+                        a.loop_start_sec = m.loop_start_sec;
+                        a.playhead = 0;
+                        a.just_started = true;
+                        a.pass = a.pass.wrapping_add(1);
                     }
                 }
                 // El tick de arranque no incrementa el playhead: el MidiVoice se crea

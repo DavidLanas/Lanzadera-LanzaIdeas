@@ -153,12 +153,29 @@ pub struct Controls {
 }
 
 impl Controls {
-    fn get(&self, i: usize) -> f32 {
+    pub(crate) fn get(&self, i: usize) -> f32 {
         f32::from_bits(self.values[i].load(Ordering::Relaxed))
     }
 
-    fn set(&self, i: usize, v: f32) {
+    pub(crate) fn set(&self, i: usize, v: f32) {
         self.values[i].store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Valor plano actual de un puerto de control por su id (índice de puerto).
+    pub fn get_by_port(&self, port_id: u32) -> f32 {
+        self.params
+            .iter()
+            .position(|p| p.id == port_id)
+            .map(|i| self.get(i))
+            .unwrap_or(0.0)
+    }
+
+    /// Establece valor plano de un puerto de control por su id.
+    pub fn set_by_port(&self, port_id: u32, value: f32) {
+        if let Some(i) = self.params.iter().position(|p| p.id == port_id) {
+            let p = &self.params[i];
+            self.set(i, value.clamp(p.min, p.max));
+        }
     }
 
     /// (id, nombre, valor 0..1) tal como los espera la UI.

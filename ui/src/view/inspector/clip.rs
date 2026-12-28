@@ -438,6 +438,13 @@ impl SessionView {
                             .changed();
                     });
                     ui.horizontal(|ui| {
+                        ui.label("Loop activo");
+                        self.row_help(ui, "Clip · Loop activo: activado = solo suena el rango de la barra de loop del Piano Roll. Desactivado = suena el clip completo.");
+                        changed |= ui
+                            .checkbox(&mut c.loop_enabled, "Respetar barra de loop")
+                            .changed();
+                    });
+                    ui.horizontal(|ui| {
                         ui.label("Repeticiones (0=∞)");
                         self.row_help(ui, "Clip · Repeticiones: vueltas que suena antes de detenerse o aplicar Follow. 0 = sin fin.");
                         changed |= ui

@@ -75,6 +75,10 @@ pub struct Clip {
     /// Compás del material original donde empieza el loop (0 = el primero).
     #[serde(default)]
     pub loop_start_bar: i32,
+    /// Loop activo: la reproducción recorre solo el rango de la barra de loop.
+    /// false = suena el clip completo (todo el material grabado).
+    #[serde(default = "default_true")]
+    pub loop_enabled: bool,
     /// Notas y puntos que quedaron antes del inicio del loop. No suenan, pero
     /// vuelven si el loop se extiende hacia la izquierda.
     #[serde(default)]
@@ -249,6 +253,7 @@ impl Default for Clip {
     fn default() -> Self {
         Clip {
             loop_start_bar: 0,
+            loop_enabled: true,
             hidden_notes: Vec::new(),
             hidden_points: Vec::new(),
             state: ClipState::Empty,

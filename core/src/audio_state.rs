@@ -110,6 +110,12 @@ pub struct ClipMeta {
     /// LEGACY: clip-level probability; kept for snapshot compatibility, not used by engine.
     pub probability: f32,
     pub loop_start_sec: f32,
+    /// Loop activo: false = suena el material completo (content_ticks).
+    pub loop_enabled: bool,
+    /// Compás donde empieza la barra de loop (ventana de reproducción MIDI).
+    pub loop_start_bar: i32,
+    /// Longitud total del material MIDI/audio configurado, en ticks.
+    pub content_ticks: u32,
     pub muted: bool,
     pub seed: u64,
     /// Groove Machine per-slot metadata (POD; no schedule in the POD snapshot).
@@ -137,6 +143,9 @@ impl ClipMeta {
         loop_count: 0,
         probability: 1.0,
         loop_start_sec: 0.0,
+        loop_enabled: true,
+        loop_start_bar: 0,
+        content_ticks: TICKS_PER_BAR as u32,
         muted: false,
         seed: 0,
         groove: false,
@@ -158,8 +167,22 @@ impl ClipMeta {
     pub fn effective_loop_ticks(&self) -> u64 {
         if self.groove {
             self.groove_loop_ticks.max(1) as u64
+        } else if !self.loop_enabled {
+            self.content_ticks.max(TICKS_PER_BAR as u32) as u64
         } else {
             self.loop_bars.max(1) as u64 * TICKS_PER_BAR
+        }
+    }
+
+    /// Tick absoluto donde empieza la ventana de reproducción. Puede ser
+    /// negativo si la barra se extendió a la izquierda del compás 0: ese
+    /// tramo es pre-roll en silencio (ninguna nota cae ahí).
+    #[inline]
+    pub fn loop_window_start(&self) -> i64 {
+        if self.loop_enabled {
+            self.loop_start_bar as i64 * TICKS_PER_BAR as i64
+        } else {
+            0
         }
     }
 
@@ -324,7 +347,24 @@ impl SessionAudio {
                         loop_bars: c.loop_bars.max(1),
                         loop_count: c.loop_count,
                         probability: c.probability,
-                        loop_start_sec: c.loop_start_sec,
+                        loop_start_sec: if c.loop_enabled { c.loop_start_sec } else { 0.0 },
+                        loop_enabled: c.loop_enabled,
+                        loop_start_bar: c.loop_start_bar,
+                        content_ticks: {
+                            let notes_end = c
+                                .midi_notes
+                                .iter()
+                                .map(|n| n.tick_start as u64 + n.tick_dur as u64)
+                                .max()
+                                .unwrap_or(0);
+                            let loop_end = (c.loop_start_bar.max(0) as u64
+                                + c.loop_bars.max(1) as u64)
+                                * TICKS_PER_BAR;
+                            notes_end
+                                .max(loop_end)
+                                .max(TICKS_PER_BAR)
+                                .min(u32::MAX as u64) as u32
+                        },
                         muted: c.muted,
                         seed: c.seed,
                         groove: c.groove_sequence.is_some() && crate::track::is_groove_track(tr),
@@ -375,7 +415,9 @@ impl SessionAudio {
                             // Groove: la longitud real es la de la secuencia, no
                             // `loop_bars`. Si difieren, la fase publicada para el
                             // calendario por ranura envolvía con el loop equivocado.
-                            loop_ticks: c.effective_loop_ticks().min(u32::MAX as u64) as u32,
+                            loop_ticks: out.clips[ti * MAX_SCENES + si]
+                                .effective_loop_ticks()
+                                .min(u32::MAX as u64) as u32,
                         });
                     }
                 }

@@ -159,6 +159,8 @@ pub struct AudioHandle {
     /// (pista, tipo, índice de slot, parámetros) de cada plugin LV2 cargado.
     #[cfg(feature = "lv2")]
     lv2_controls: Vec<(usize, u8, usize, Arc<lv2_host::Controls>)>,
+    #[cfg(feature = "lv2")]
+    lv2_gui_host: crate::lv2_gui::Lv2GuiHost,
     /// (pista, ranura 0=instrumento 1=Note FX 2=FX, ruta) de cada plugin cargado: sirve para
     /// saber a qué plugin pertenece el estado que se captura.
     loaded: Vec<(usize, u8, usize, String)>,
@@ -366,6 +368,10 @@ impl AudioHandle {
             );
         }
 
+        // GUI LV2 (X11UI): idle + cierre por la X.
+        #[cfg(feature = "lv2")]
+        self.lv2_gui_host.poll();
+
         // Reflejar cambios de GUI -> parámetros expuestos (ventana params / Device).
         // Limitado a ~8 Hz: leer todos los parámetros cada frame bloqueaba el hilo principal.
         let reflect = crate::clap_gui::reflect_due();
@@ -453,6 +459,37 @@ impl AudioHandle {
                                 shared.set_chain_plugin_params(t, device, v);
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Reflejar params de plugins LV2 con GUI abierta (UI nativa -> ventana genérica).
+        #[cfg(feature = "lv2")]
+        if reflect {
+            for (t, kind, slot_index, controls) in &self.lv2_controls {
+                let gui_id = match *kind {
+                    0 => *t,
+                    1 => crate::clap_gui::nfx_gui_id(*t, *slot_index),
+                    _ => crate::clap_gui::fx_gui_id(*t, *slot_index),
+                };
+                if !self.lv2_gui_host.is_open(gui_id) { continue; }
+                let v = controls.ui_params();
+                if v.is_empty() { continue; }
+                if *kind == 0 {
+                    shared.set_plugin_params(*t, v);
+                } else {
+                    let device = shared.state.lock().ok().and_then(|st| {
+                        st.tracks.get(*t).and_then(|tr| {
+                            let chain = if *kind == 1 { &tr.note_fx_chain } else { &tr.fx_chain };
+                            chain.get(*slot_index).map(|sl| {
+                                if *kind == 1 { lanzadera_core::remote::DeviceRef::NoteFx { slot_uid: sl.slot_uid } }
+                                else { lanzadera_core::remote::DeviceRef::Fx { slot_uid: sl.slot_uid } }
+                            })
+                        })
+                    });
+                    if let Some(device) = device {
+                        shared.set_chain_plugin_params(*t, device, v);
                     }
                 }
             }
@@ -557,6 +594,14 @@ impl AudioHandle {
                 Err(e) => {
                     crate::clap_gui::notify(format!("[gui] {} {}: {}", kind, bus_label(pista), e))
                 }
+            }
+            return;
+        }
+        #[cfg(feature = "lv2")]
+        if crate::lv2_gui::is_lv2_gui(t) {
+            match self.lv2_gui_host.toggle(t, &title) {
+                Ok(()) => {}
+                Err(e) => crate::clap_gui::notify(format!("[gui] LV2 {}: {}", bus_label(crate::clap_gui::gui_id_track(t)), e)),
             }
             return;
         }
@@ -771,6 +816,10 @@ pub(crate) struct Renderer {
     wsola: [crate::time_stretch::Wsola; MAX_TRACKS],
     loop_gate_gain: [f32; MAX_TRACKS],
     loop_gate_step: f32,
+    /// Firma de la ventana de loop por pista: (escena, inicio absoluto, largo,
+    /// loop activo). Al cambiar, la voz MIDI se reinicia en el inicio de la
+    /// ventana sin dejar notas colgadas.
+    loop_sig: [(u8, i64, u32, bool); MAX_TRACKS],
     // FX nativos por pista
     delay_buf_l: Vec<f32>,
     delay_buf_r: Vec<f32>,
@@ -1004,6 +1053,7 @@ impl Renderer {
             wsola: core::array::from_fn(|_| crate::time_stretch::Wsola::new()),
             loop_gate_gain: [1.0; MAX_TRACKS],
             loop_gate_step: 1.0 / (0.003 * (sample_rate as f32).max(1.0)),
+            loop_sig: [(u8::MAX, 0, 0, false); MAX_TRACKS],
             delay_max: ((sample_rate as usize) * 2).max(96000),
             delay_buf_l: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
             delay_buf_r: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
@@ -2278,6 +2328,13 @@ impl Renderer {
                                     let meta = audio.clip_meta(t, scene as usize);
                                     MidiVoice::new_with_pass(data, lt, ph, meta.seed, pass, meta.steps_len, meta.steps_mask)
                                 });
+                            let meta = audio.clip_meta(t, scene as usize);
+                            self.loop_sig[t] = (
+                                scene,
+                                meta.loop_window_start(),
+                                meta.effective_loop_ticks().min(u32::MAX as u64) as u32,
+                                meta.loop_enabled,
+                            );
                         }
                         ClipState::Empty => {
                             self.mod_rt.all_off(t);
@@ -2295,6 +2352,7 @@ impl Renderer {
                             }
                             self.voices[t].audio = None;
                             self.voices[t].midi = None;
+                            self.loop_sig[t] = (u8::MAX, 0, 0, false);
                         }
                         _ => {}
                     }
@@ -2332,10 +2390,42 @@ impl Renderer {
                 let Some(a) = self.engine.active(t) else {
                     continue;
                 };
+                let meta = audio.clip_meta(t, a.scene as usize);
+                // ¿Cambió la ventana de loop (barra movida/redimensionada o loop
+                // on/off)? Reinicio limpio: all-off de lo que suena y voz nueva
+                // anclada al inicio de la ventana. Solo con el transporte en
+                // marcha: parado, el motor aún no reposicionó el playhead.
+                let sig = (
+                    a.scene,
+                    meta.loop_window_start(),
+                    meta.effective_loop_ticks().min(u32::MAX as u64) as u32,
+                    meta.loop_enabled,
+                );
+                if audio.playing && self.loop_sig[t] != sig {
+                    self.loop_sig[t] = sig;
+                    if let Some(mv) = &mut self.voices[t].midi {
+                        self.midi_out.clear();
+                        mv.all_off(&mut self.midi_out);
+                    }
+                    for i in 0..self.midi_out.len {
+                        let m = self.midi_out.msgs[i];
+                        self.note(t, f as u32, m);
+                    }
+                    if let Some(data) = shared.notes.load(t, a.scene as usize) {
+                        self.voices[t].midi = Some(MidiVoice::new_with_pass(
+                            data,
+                            a.loop_ticks,
+                            0,
+                            meta.seed,
+                            a.pass,
+                            meta.steps_len,
+                            meta.steps_mask,
+                        ));
+                    }
+                }
                 let Some(mv) = &mut self.voices[t].midi else {
                     continue;
                 };
-                let meta = audio.clip_meta(t, a.scene as usize);
                 if f == 0 {
                     // Las notas nuevas (overdub, piano roll) suenan en la siguiente pasada sin
                     // relanzar el clip: la voz cambia de `Arc` si el almacén se actualizó.
@@ -2344,6 +2434,7 @@ impl Renderer {
                     }
                 }
                 mv.set_loop_steps(meta.steps_len, meta.steps_mask);
+                mv.set_loop_offset(meta.loop_window_start());
                 self.midi_out.clear();
                 mv.advance(a.playhead, a.loop_ticks, &mut self.midi_out);
                 for i in 0..self.midi_out.len {
@@ -4014,6 +4105,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                         .store(slot.latency, std::sync::atomic::Ordering::Relaxed);
                     loaded.push((t, 0, 0, path.clone()));
                     lv2_controls.push((t, 0, 0, slot.controls.clone()));
+                    crate::lv2_gui::register(t, &path, slot.controls.clone());
                     lv2_plugins[t] = Some(slot);
                 }
                 Err(e) => {
@@ -4102,8 +4194,10 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                                 },
                                 s.controls.ui_params(),
                             );
+                            let gui_id = crate::clap_gui::nfx_gui_id(t, _i);
                             loaded.push((t, 1, _i, slot.path.clone()));
                             lv2_controls.push((t, 1, _i, s.controls.clone()));
+                            crate::lv2_gui::register(gui_id, &slot.path, s.controls.clone());
                             lv2_note_fx[t].push((slot.slot_uid, s));
                         }
                         Ok(s) => crate::clap_gui::notify(format!(
@@ -4218,6 +4312,7 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                             }
                             loaded.push((t, 2, i, slot.path.clone()));
                             lv2_controls.push((t, 2, i, s.controls.clone()));
+                            crate::lv2_gui::register(gui_id, &slot.path, s.controls.clone());
                             fx_chains[t].push(FxInst::Lv2 {
                                 slot: s,
                                 uid: slot.slot_uid,
@@ -4627,6 +4722,9 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
             .ok();
     }
 
+    #[cfg(feature = "lv2")]
+    let lv2_gui_host = crate::lv2_gui::Lv2GuiHost::default();
+
     Ok(AudioHandle {
         stream: Some(stream),
         sample_rate,
@@ -4642,6 +4740,8 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
         clap_embed: crate::clap_gui::EmbedHost::default(),
         #[cfg(feature = "lv2")]
         lv2_controls,
+        #[cfg(feature = "lv2")]
+        lv2_gui_host,
         #[cfg(feature = "vst3")]
         vst3_handles,
         #[cfg(feature = "vst3")]
