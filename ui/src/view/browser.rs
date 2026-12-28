@@ -868,6 +868,35 @@ impl SessionView {
 
         ui.separator();
 
+        // Instrumento nativo integrado (sin plugin externo).
+        if matches!(target, BrowserTarget::Instrument) {
+            let is_rhodes = {
+                let st = shared.state.lock().unwrap();
+                st.tracks
+                    .get(t)
+                    .map(|tr| lanzadera_core::is_native_sampler_path(tr.plugin_path.as_deref()))
+                    .unwrap_or(false)
+            };
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Nativos")
+                        .size(10.0)
+                        .color(theme().text_dim),
+                );
+            });
+            let resp = ui
+                .selectable_label(is_rhodes, "🎹  Rhodes Sampler (nativo)")
+                .on_hover_text("Sampler de piano integrado. Carga una carpeta de muestras y toca sin plugins externos.");
+            if resp.clicked() {
+                chosen = Some((
+                    lanzadera_core::NATIVE_SAMPLER_PATH.to_string(),
+                    "Rhodes Sampler".to_string(),
+                ));
+            }
+            ui.add_space(4.0);
+            ui.separator();
+        }
+
         // Plugins favoritos (persistentes, accessibles desde cualquier pestaña del browser).
         {
             let favs: Vec<String> = lanzadera_core::config::get()

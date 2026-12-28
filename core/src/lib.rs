@@ -20,6 +20,8 @@ pub mod meter_scale;
 pub mod mixer_layout;
 pub mod modulation;
 pub mod remote;
+pub mod echo_delay;
+pub mod sampler;
 pub mod scene;
 pub mod schedule;
 pub mod session;
@@ -46,6 +48,11 @@ pub use remote::{
     DeviceRef, DeviceRemoteControls, MacroMapping, MacroSlot, MidiLearnBinding, ParamTarget,
     RemoteCmd, RemoteControlPage, RemoteParamUpdate,
 };
+pub use sampler::{
+    is_native_sampler_path, DelaySync, LayerMode, RhodesSamplerState, SamplerAudio,
+    NATIVE_SAMPLER_PATH,
+};
+pub use echo_delay::{EchoDelayAudio, EchoDelayState};
 pub use scene::Scene;
 pub use schedule::TripleBuffer;
 pub use session::{

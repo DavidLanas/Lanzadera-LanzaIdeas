@@ -855,13 +855,61 @@ impl SessionView {
                     );
                 }
                 if let Some(p) = &cur {
-                    let plugin_name = lanzadera_core::plugin_stem(p);
+                    let is_native = lanzadera_core::is_native_sampler_path(Some(p));
+                    let plugin_name = if is_native {
+                        "Rhodes Sampler (nativo)"
+                    } else {
+                        lanzadera_core::plugin_stem(p)
+                    };
                     ui.label(
                         egui::RichText::new(trunc(plugin_name, 28))
                             .size(10.0)
                             .color(theme().accent),
                     )
-                    .on_hover_text(p);
+                    .on_hover_text(if is_native {
+                        "Sampler de piano integrado en Lanzadera".to_string()
+                    } else {
+                        p.clone()
+                    });
+                    if is_native {
+                        let (folder, stats, prog) = {
+                            let st = shared.state.lock().unwrap();
+                            let folder = st
+                                .tracks
+                                .get(t)
+                                .map(|tr| tr.sampler.folder.clone())
+                                .unwrap_or_default();
+                            (folder, shared.sampler.stats(t), shared.sampler.progress(t))
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("📂 Carpeta...").clicked() {
+                                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                                    shared.set_sampler_folder(t, path.to_string_lossy().into_owned());
+                                }
+                            }
+                            if ui.button("📦 .multisample/.zip").clicked() {
+                                if let Some(path) = rfd::FileDialog::new().add_filter("Multisample / ZIP", &["multisample", "zip"]).pick_file() {
+                                    shared.set_sampler_folder(t, path.to_string_lossy().into_owned());
+                                }
+                            }
+                            if ui.button("Recargar").clicked() {
+                                shared.reload_sampler(t);
+                            }
+                            if ui.button("🎹 Interfaz").clicked() {
+                                self.plugin_windows.open(crate::plugin_window::PluginWindowTarget::Instrument { track: t });
+                            }
+                        });
+                        let status = if prog.loading {
+                            format!("Cargando muestras… {}/{}", prog.done, prog.total)
+                        } else if let Some(sts) = stats {
+                            format!("{} notas · {} muestras · {:.1} MB", sts.notes, sts.samples, sts.megabytes)
+                        } else if folder.trim().is_empty() {
+                            "Elige una carpeta de muestras (WAV/FLAC/AIFF/MP3).".to_string()
+                        } else {
+                            "Sin muestras cargadas para esta carpeta.".to_string()
+                        };
+                        ui.label(egui::RichText::new(status).size(10.0).color(theme().text_dim));
+                    }
                 } else if !audio_locked {
                     ui.label(
                         egui::RichText::new(
@@ -873,18 +921,28 @@ impl SessionView {
                 }
                 {
                     ui.horizontal_wrapped(|ui| {
+                        let is_native = cur
+                            .as_deref()
+                            .map(|p| lanzadera_core::is_native_sampler_path(Some(p)))
+                            .unwrap_or(false);
                         let (has_gui, gui_open) = lanzadera_engine::clap_gui::state(t);
                         let label = if gui_open {
                             "🖥 Cerrar interfaz"
                         } else {
                             "🖥 Interfaz"
                         };
-                        if ui.add_enabled(has_gui, egui::Button::new(label)).clicked() {
-                            lanzadera_engine::clap_gui::request_toggle(t);
+                        if !is_native {
+                            if ui.add_enabled(has_gui, egui::Button::new(label)).clicked() {
+                                lanzadera_engine::clap_gui::request_toggle(t);
+                            }
                         }
                         if ui
-                            .add_enabled(cur.is_some(), egui::Button::new("⚙ Parámetros"))
-                            .on_hover_text("Ver y editar parámetros del plugin y guardar presets de parámetros")
+                            .add_enabled(cur.is_some(), egui::Button::new(if is_native { "🎹 Interfaz / Parámetros" } else { "⚙ Parámetros" }))
+                            .on_hover_text(if is_native {
+                                "Abrir la interfaz nativa del sampler Rhodes"
+                            } else {
+                                "Ver y editar parámetros del plugin y guardar presets de parámetros"
+                            })
                             .clicked()
                         {
                             self.plugin_windows.open(crate::plugin_window::PluginWindowTarget::Instrument { track: t });
@@ -1311,7 +1369,7 @@ impl SessionView {
                 ));
             }
 
-            // FX nativos por pista (Delay / Reverb) - estilo analógico
+            // FX nativos por pista (Echo Delay / Reverb) - estilo analógico
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("FX nativos · pista").size(12.0).color(theme().text_bright));
@@ -1321,24 +1379,35 @@ impl SessionView {
                     }
                 });
             });
-            let (mut d_on, mut d_mix, mut d_time, mut d_fb, mut r_on, mut r_mix, mut r_size, mut r_damp) = {
+            let (mut d_on, mut d_mix, mut d_time, mut d_fb, mut d_sync, mut d_pingpong, mut d_width, mut d_sync_mode, mut r_on, mut r_mix, mut r_size, mut r_damp) = {
                 let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 let tr = &st.tracks[t.min(st.tracks.len()-1)];
-                (tr.delay_on, tr.delay_mix, tr.delay_time_ms, tr.delay_feedback, tr.reverb_on, tr.reverb_mix, tr.reverb_size, tr.reverb_damp)
+                let ed = &tr.echo_delay;
+                (ed.on, ed.dry_wet, ed.delay_l_ms, ed.feedback_pct / 100.0, ed.sync, matches!(ed.channel_mode, lanzadera_core::echo_delay::EchoChannelMode::PingPong), ed.stereo_width, ed.sync_mode,
+                 tr.reverb_on, tr.reverb_mix, tr.reverb_size, tr.reverb_damp)
             };
             let mut fx_changed = false;
+            let mut echo_changed = false;
             egui::Frame::none().fill(theme().panel_raised).rounding(egui::Rounding::same(6.0)).inner_margin(egui::Margin::symmetric(8.0,6.0)).stroke(egui::Stroke::new(1.0, theme().strip_border)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("DELAY").strong().size(10.0).color(theme().accent_gold));
-                    fx_changed |= ui.checkbox(&mut d_on, "On").changed();
-                    if ui.small_button("↗").on_hover_text("Ventana externa Delay").clicked() {
+                    ui.label(egui::RichText::new("ECHO DELAY").strong().size(10.0).color(theme().accent_gold));
+                    echo_changed |= ui.checkbox(&mut d_on, "On").changed();
+                    echo_changed |= ui.checkbox(&mut d_sync, "Sync").changed();
+                    echo_changed |= ui.checkbox(&mut d_pingpong, "PingPong").changed();
+                    egui::ComboBox::from_id_source(("echo_sync_mode_insp", t)).selected_text(match d_sync_mode { lanzadera_core::echo_delay::EchoSyncMode::Notes=>"Notes", lanzadera_core::echo_delay::EchoSyncMode::Triplet=>"Triplet", lanzadera_core::echo_delay::EchoSyncMode::Dotted=>"Dotted", lanzadera_core::echo_delay::EchoSyncMode::Sixteenth=>"16th" }).show_ui(ui, |ui| {
+                        for (name,val) in [("Notes",lanzadera_core::echo_delay::EchoSyncMode::Notes),("Triplet",lanzadera_core::echo_delay::EchoSyncMode::Triplet),("Dotted",lanzadera_core::echo_delay::EchoSyncMode::Dotted),("16th",lanzadera_core::echo_delay::EchoSyncMode::Sixteenth)] {
+                            if ui.selectable_label(d_sync_mode==val, name).clicked() { d_sync_mode = val; echo_changed = true; }
+                        }
+                    });
+                    if ui.small_button("↗").on_hover_text("Ventana completa de Echo Delay").clicked() {
                         ui.ctx().memory_mut(|m| { let k=egui::Id::new(("fxwin_delay", t)); let v=m.data.get_temp::<bool>(k).unwrap_or(false); m.data.insert_temp(k,!v); });
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    fx_changed |= widgets::knob(ui, &mut d_mix, 0.0, 1.0, 0.25, "Mix");
-                    fx_changed |= widgets::knob(ui, &mut d_time, 10.0, 2000.0, 380.0, "Time ms");
-                    fx_changed |= widgets::knob(ui, &mut d_fb, 0.0, 0.95, 0.35, "Fbk");
+                    echo_changed |= widgets::knob(ui, &mut d_mix, 0.0, 1.0, 0.25, "Mix");
+                    echo_changed |= widgets::knob(ui, &mut d_time, 1.0, 2000.0, 380.0, "Time ms");
+                    echo_changed |= widgets::knob(ui, &mut d_fb, 0.0, 1.5, 0.35, "Fbk");
+                    echo_changed |= widgets::knob(ui, &mut d_width, 0.0, 2.0, 1.0, "Width");
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -1354,14 +1423,31 @@ impl SessionView {
                     fx_changed |= widgets::knob(ui, &mut r_damp, 0.0, 1.0, 0.35, "Damp");
                 });
             });
-            if fx_changed {
+            if echo_changed || fx_changed {
                 shared.edit(|st| {
                     if let Some(tr) = st.tracks.get_mut(t) {
-                        tr.delay_on = d_on; tr.delay_mix = d_mix.clamp(0.0,1.0); tr.delay_time_ms = d_time.clamp(10.0,2000.0); tr.delay_feedback = d_fb.clamp(0.0,0.95);
-                        tr.reverb_on = r_on; tr.reverb_mix = r_mix.clamp(0.0,1.0); tr.reverb_size = r_size.clamp(0.0,1.0); tr.reverb_damp = r_damp.clamp(0.0,1.0);
+                        if echo_changed {
+                            let ed = &mut tr.echo_delay;
+                            ed.on = d_on;
+                            ed.dry_wet = d_mix.clamp(0.0,1.0);
+                            ed.delay_l_ms = d_time.clamp(1.0,2000.0);
+                            if ed.stereo_link { ed.delay_r_ms = ed.delay_l_ms; }
+                            ed.feedback_pct = (d_fb.clamp(0.0,1.5) * 100.0).clamp(0.0,150.0);
+                            ed.sync = d_sync;
+                            ed.sync_mode = d_sync_mode;
+                            ed.channel_mode = if d_pingpong { lanzadera_core::echo_delay::EchoChannelMode::PingPong } else { lanzadera_core::echo_delay::EchoChannelMode::Stereo };
+                            ed.stereo_width = d_width.clamp(0.0,2.0);
+                            // mantener campos legacy sincronizados
+                            tr.delay_on = ed.on; tr.delay_mix = ed.dry_wet; tr.delay_time_ms = ed.delay_l_ms; tr.delay_feedback = (ed.feedback_pct/100.0).clamp(0.0,0.95);
+                        }
+                        if fx_changed {
+                            tr.reverb_on = r_on; tr.reverb_mix = r_mix.clamp(0.0,1.0); tr.reverb_size = r_size.clamp(0.0,1.0); tr.reverb_damp = r_damp.clamp(0.0,1.0);
+                        }
                     }
                 });
             }
+
+            crate::echo_delay_editor::show(ui.ctx(), shared, t);
 
             // Entrada de audio para grabar loops analógicos
             ui.separator();

@@ -181,6 +181,8 @@ pub struct SessionShared {
     /// Almacén de muestras de Groove Machine. Compartido con el loader y la
     /// UI: `cur_idx` dice qué muestra sonó y `pin_idx` cuál está fijada.
     pub caja_store: Arc<CajaStore>,
+    /// Sampler nativo Rhodes: mapas por pista, progreso y última carpeta.
+    pub sampler: Arc<crate::native_sampler::SamplerHub>,
     /// Groove Machine visible → MK3 cambia de comportamiento
     pub groove_machine_visible: AtomicBool,
     /// Canales del dispositivo de entrada abierto (0 = sin entrada). Lo publica el audio.
@@ -391,6 +393,7 @@ impl SessionShared {
         let groove_model = Arc::new(GrooveModel::new(groove_sched.clone()));
         // Patrón inicial del Groove: lo usa «Archivo → Nuevo» para volver a empezar limpio.
         let _ = GROOVE_DEFAULT_JSON.set(groove_model.to_json());
+        let sampler = crate::native_sampler::SamplerHub::new();
         Arc::new(SessionShared {
             state: Mutex::new(state),
             audio,
@@ -433,6 +436,7 @@ impl SessionShared {
             restore_removed_track: std::sync::atomic::AtomicUsize::new(usize::MAX),
             caja_sched: groove_sched.clone(),
             caja_store: Arc::new(CajaStore::new()),
+            sampler,
             groove: groove_model,
             kit: groove_kit,
             groove_machine_visible: AtomicBool::new(false),
@@ -578,6 +582,8 @@ impl SessionShared {
             snapshot.groove_loop_ticks = 0;
         }
         self.audio.publish(|a| *a = snapshot);
+        // Sincroniza mapas del sampler nativo (solo pide carga si cambió carpeta/pista).
+        self.sampler.sync_tracks(&s);
         let rev = self.transport_ticks.load(Ordering::Relaxed).wrapping_add(1);
         self.arrangement_rt.store(Some(Arc::new(
             crate::arrange_engine::ArrangementRt::from_state(&s, rev),
@@ -1587,7 +1593,33 @@ impl SessionShared {
     }
 
     pub fn set_plugin(&self, t: usize, path: Option<String>, id: Option<String>) {
+        let native_new = lanzadera_core::is_native_sampler_path(path.as_deref());
+        let prev_path = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tracks
+            .get(t)
+            .and_then(|tr| tr.plugin_path.clone());
+        let native_prev = lanzadera_core::is_native_sampler_path(prev_path.as_deref());
         let had_path = path.is_some();
+        let fallback_folder = if native_new {
+            let empty = self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .tracks
+                .get(t)
+                .map(|tr| tr.sampler.folder.trim().is_empty())
+                .unwrap_or(true);
+            if empty {
+                crate::native_sampler::read_last_folder()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         self.edit(|st| {
             if let Some(tr) = st.tracks.get_mut(t) {
                 tr.plugin_path = path.clone();
@@ -1595,13 +1627,53 @@ impl SessionShared {
                 if !had_path {
                     tr.plugin_params.clear();
                 }
+                if let Some(folder) = &fallback_folder {
+                    if tr.sampler.folder.trim().is_empty() {
+                        tr.sampler.folder = folder.clone();
+                    }
+                }
             }
         });
-        if !had_path {
+        if !had_path && !native_prev {
             #[cfg(feature = "clap")]
             crate::clap_params::clear_track_params(t);
         }
-        self.audio_restart.store(true, Ordering::Relaxed);
+        // El sampler nativo no requiere reiniciar el stream: el renderer lee su
+        // snapshot y su mapa por bloque. Solo un plugin externo (antes o ahora)
+        // obliga a recargar el host.
+        let foreign_prev = prev_path
+            .as_deref()
+            .map(|p| !lanzadera_core::is_native_sampler_path(Some(p)))
+            .unwrap_or(false);
+        let foreign_new = path
+            .as_deref()
+            .map(|p| !lanzadera_core::is_native_sampler_path(Some(p)))
+            .unwrap_or(false);
+        if foreign_prev || foreign_new {
+            self.audio_restart.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Cambia la carpeta de muestras del sampler nativo de una pista.
+    pub fn set_sampler_folder(&self, t: usize, folder: String) {
+        self.edit(|st| {
+            if let Some(tr) = st.tracks.get_mut(t) {
+                tr.sampler.folder = folder;
+            }
+        });
+    }
+
+    /// Recarga desde disco la carpeta actual del sampler de una pista.
+    pub fn reload_sampler(&self, t: usize) {
+        let folder = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tracks
+            .get(t)
+            .map(|tr| tr.sampler.folder.clone())
+            .unwrap_or_default();
+        self.sampler.reload_track(t, &folder);
     }
 
     // ── Presets de Groove Machine ─────────────────────────────────────

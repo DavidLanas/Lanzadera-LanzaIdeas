@@ -9,6 +9,7 @@ use crate::clip_engine::ClipEvent;
 use crate::shared::SessionShared;
 use crate::synth::Synth;
 use lanzadera_core::{TrackKind, PPQ};
+use std::sync::Arc;
 
 pub const OFFLINE_SAMPLE_RATE: u32 = 48_000;
 
@@ -45,12 +46,26 @@ pub fn render_arranger_wav_range(
     let mut synth = Synth::new(sample_rate as f32);
     let mut arrange = ArrangeEngine::new();
     let mut events: Vec<ClipEvent> = Vec::with_capacity(256);
-    let mut bufs: Vec<[Vec<f32>; 2]> = (0..n.max(1))
-        .map(|_| [vec![0.0; 1], vec![0.0; 1]])
-        .collect();
-    for b in &mut bufs {
-        b[0].resize(1, 0.0);
-        b[1].resize(1, 0.0);
+    // Sampler nativo offline (por pista).
+    let mut sampler_rts: Vec<Option<crate::native_sampler::NativeSamplerTrack>> =
+        (0..n).map(|_| None).collect();
+    let mut sampler_maps: Vec<Option<Arc<crate::native_sampler::SampleMap>>> =
+        (0..n).map(|_| None).collect();
+    let mut sampler_params: Vec<lanzadera_core::sampler::SamplerAudio> =
+        (0..n).map(|_| lanzadera_core::sampler::SamplerAudio::OFF).collect();
+    let mut sampler_evs: Vec<crate::plugin_events::PluginEvents> =
+        (0..n).map(|_| crate::plugin_events::PluginEvents::new()).collect();
+    {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        for t in 0..n {
+            let Some(tr) = st.tracks.get(t) else { continue; };
+            let active = lanzadera_core::is_native_sampler_path(tr.plugin_path.as_deref());
+            sampler_params[t] = lanzadera_core::sampler::SamplerAudio::from_state(&tr.sampler, active);
+            if active {
+                sampler_rts[t] = Some(crate::native_sampler::NativeSamplerTrack::new(sample_rate));
+                sampler_maps[t] = shared.sampler.map_for_offline(t, sample_rate, &tr.sampler.folder);
+            }
+        }
     }
     let mut out = vec![0.0f32; frames.saturating_mul(2)];
     let mut track_out_l = vec![0.0f32; n.max(1)];
@@ -63,6 +78,9 @@ pub fn render_arranger_wav_range(
         events.clear();
         arrange.process_block(&audio, &rt_arc, block_start_tick, 1, spt, &mut events);
         let audio = apply_arranger_automation(audio, &rt_arc, block_start_tick);
+        for t in 0..n {
+            sampler_evs[t].clear();
+        }
         for ev in events.drain(..) {
             match ev {
                 ClipEvent::NoteOn {
@@ -70,7 +88,7 @@ pub fn render_arranger_wav_range(
                     note,
                     vel,
                     channel,
-                    offset: _,
+                    offset,
                     gain,
                     pan,
                     pitch_cents,
@@ -79,31 +97,42 @@ pub fn render_arranger_wav_range(
                 } => {
                     let t = track as usize;
                     if t < n {
-                        synth.note_on_ex(
-                            track,
-                            note,
-                            vel,
-                            channel,
-                            gain,
-                            pan,
-                            pitch_cents,
-                            timbre,
-                            pressure,
-                        );
+                        if sampler_params[t].active {
+                            sampler_evs[t].note_on(offset, note, vel, channel);
+                        } else {
+                            synth.note_on_ex(
+                                track,
+                                note,
+                                vel,
+                                channel,
+                                gain,
+                                pan,
+                                pitch_cents,
+                                timbre,
+                                pressure,
+                            );
+                        }
                     }
                 }
                 ClipEvent::NoteOff {
                     track,
                     note,
-                    channel: _,
-                    offset: _,
-                    release_vel: _,
-                } => synth.note_off(track, note),
+                    channel,
+                    offset,
+                    release_vel,
+                } => {
+                    let t = track as usize;
+                    if t < n {
+                        if sampler_params[t].active {
+                            sampler_evs[t].note_off(offset, note, release_vel, channel);
+                        } else {
+                            synth.note_off(track, note);
+                        }
+                    }
+                }
                 ClipEvent::StateChange { .. } => {}
             }
         }
-        // `n` used below
-        let _ = n;
         // `audio` applied; recompute simple stereo.
         synth.advance();
         for b in &mut track_out_l {
@@ -113,7 +142,28 @@ pub fn render_arranger_wav_range(
             *b = 0.0;
         }
         for t in 0..n {
-            let (l, r) = synth.track_sum(t);
+            let (mut l, mut r) = if sampler_params[t].active {
+                (0.0f32, 0.0f32)
+            } else {
+                synth.track_sum(t)
+            };
+            if sampler_params[t].active {
+                if let Some(rt) = sampler_rts[t].as_mut() {
+                    let mut ll = [0.0f32; 1];
+                    let mut rr = [0.0f32; 1];
+                    rt.process_block(
+                        sampler_maps[t].as_deref(),
+                        sampler_evs[t].as_slice(),
+                        &sampler_params[t],
+                        audio.tempo as f32,
+                        1,
+                        &mut ll,
+                        &mut rr,
+                    );
+                    l = ll[0];
+                    r = rr[0];
+                }
+            }
             if let Some(only) = track_only {
                 if t != only {
                     continue;
@@ -212,7 +262,6 @@ pub fn render_arranger_wav_range(
         let master = audio.master_volume.clamp(0.0, 1.0);
         out[i * 2] = (ml * master).clamp(-1.0, 1.0);
         out[i * 2 + 1] = (mr * master).clamp(-1.0, 1.0);
-        let _ = &bufs;
     }
 
     let spec = hound::WavSpec {

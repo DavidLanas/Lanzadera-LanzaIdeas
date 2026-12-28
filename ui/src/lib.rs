@@ -16,6 +16,8 @@ pub use piano_roll::PianoRoll;
 pub use view::SessionView;
 /// Ventanas flotantes de parámetros de plugin (Fase 3H).
 pub mod plugin_window;
+pub mod echo_delay_editor;
+pub mod native_sampler_editor;
 
 // ── Patches Lanzadera ──
 pub mod patches;

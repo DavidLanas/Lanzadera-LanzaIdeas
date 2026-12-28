@@ -16,6 +16,7 @@ pub mod clap_params;
 #[cfg(feature = "clap")]
 pub mod clap_services;
 pub mod clip_engine;
+pub mod echo_delay;
 pub mod eq;
 pub mod fx_return;
 pub mod groove_compile;
@@ -28,6 +29,7 @@ pub mod midi;
 pub mod midi_ctl;
 pub mod midi_file;
 pub mod modulation_rt;
+pub mod native_sampler;
 pub mod offline;
 pub mod param_queue;
 pub mod plugin_events;

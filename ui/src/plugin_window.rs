@@ -235,6 +235,19 @@ fn show_one(
     w: &mut PluginParamWindow,
     shared: &SessionShared,
 ) -> Option<usize> {
+    // Sampler nativo: editor dedicado.
+    if let PluginWindowTarget::Instrument { track } = w.target {
+        let is_native = shared
+            .state
+            .lock()
+            .ok()
+            .and_then(|st| st.tracks.get(track).map(|tr| lanzadera_core::is_native_sampler_path(tr.plugin_path.as_deref())))
+            .unwrap_or(false);
+        if is_native {
+            crate::native_sampler_editor::show_native_sampler_window(ctx, shared, track, &mut w.open);
+            return None;
+        }
+    }
     let Some(snap) = snapshot_for(shared, w.target) else {
         w.open = false;
         return None;

@@ -129,6 +129,10 @@ pub struct Track {
     /// Se actualizan al cargar el plugin y al cambiar valores desde el KeyLab.
     #[serde(default)]
     pub plugin_params: Vec<(String, String, f32)>,
+    /// Estado del sampler nativo Rhodes (carpeta + parámetros). Solo se usa
+    /// cuando `plugin_path == Some(NATIVE_SAMPLER_PATH)`.
+    #[serde(default)]
+    pub sampler: crate::sampler::RhodesSamplerState,
     /// Note FX de la pista (plugin que transforma notas antes del instrumento).
     /// Paso 1: se elige y se guarda en el proyecto; el procesado llega en el paso 2.
     #[serde(default)]
@@ -175,6 +179,10 @@ pub struct Track {
     pub delay_time_ms: f32,
     #[serde(default = "def_delay_feedback")]
     pub delay_feedback: f32,
+
+    /// Delay nativo Echo (completo). Fuente de verdad para el nuevo delay.
+    #[serde(default)]
+    pub echo_delay: crate::echo_delay::EchoDelayState,
     #[serde(default)]
     pub reverb_on: bool,
     #[serde(default = "def_reverb_mix")]
@@ -259,6 +267,7 @@ impl Default for Track {
             plugin_path: None,
             plugin_id: None,
             plugin_params: Vec::new(),
+            sampler: crate::sampler::RhodesSamplerState::default(),
             note_fx_path: None,
             note_fx_id: None,
             fx_path: None,
@@ -276,6 +285,7 @@ impl Default for Track {
             delay_mix: 0.25,
             delay_time_ms: 380.0,
             delay_feedback: 0.35,
+            echo_delay: crate::echo_delay::EchoDelayState::default(),
             reverb_on: false,
             reverb_mix: 0.20,
             reverb_size: 0.70,

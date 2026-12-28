@@ -825,6 +825,9 @@ pub(crate) struct Renderer {
     delay_buf_r: Vec<f32>,
     delay_pos: [usize; MAX_TRACKS],
     delay_max: usize,
+    // Delay nativo Echo (port del plugin echo_clap)
+    echo_params: Box<[crate::echo_delay::Params; MAX_TRACKS]>,
+    echo_procs: Box<[crate::echo_delay::processor::Processor; MAX_TRACKS]>,
     rv_buf: Vec<f32>,
     rv_pos: [usize; MAX_TRACKS * 4],
     was_playing: bool,
@@ -889,8 +892,12 @@ pub(crate) struct Renderer {
     ev: [EventBuffer; MAX_TRACKS],
     /// Cola neutral donde escriben los sitios de eventos. Solo flush_clap()
     /// la traduce al formato del plugin, justo antes de process().
-    #[cfg(feature = "clap")]
+    /// También la consume el sampler nativo (después de los Note FX).
     pev: Box<[crate::plugin_events::PluginEvents; MAX_TRACKS]>,
+    /// Motor de sampler nativo por pista (voces + FX).
+    sampler_tracks: Box<[crate::native_sampler::NativeSamplerTrack; MAX_TRACKS]>,
+    /// Pista con sampler nativo activo en el bloque actual (snapshot POD).
+    sampler_active_rt: [bool; MAX_TRACKS],
     #[cfg(feature = "clap")]
     pbuf: Box<[[f32; MAX_BLOCK]; 2]>,
     #[cfg(feature = "clap")]
@@ -1058,6 +1065,8 @@ impl Renderer {
             delay_buf_l: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
             delay_buf_r: vec![0.0f32; MAX_TRACKS * ((sample_rate as usize) * 2).max(96000)],
             delay_pos: [0usize; MAX_TRACKS],
+            echo_params: Box::new(std::array::from_fn(|_| crate::echo_delay::Params::new())),
+            echo_procs: Box::new(std::array::from_fn(|_| crate::echo_delay::processor::Processor::new(sample_rate as f32))),
             rv_buf: vec![0.0f32; MAX_TRACKS * 4 * 4096],
             rv_pos: [0usize; MAX_TRACKS * 4],
             was_playing: false,
@@ -1101,8 +1110,11 @@ impl Renderer {
             fx_ports: AudioPorts::with_capacity(2, 1),
             #[cfg(feature = "clap")]
             ev: std::array::from_fn(|_| EventBuffer::with_capacity(MAX_EVENTS)),
-            #[cfg(feature = "clap")]
             pev: Box::new(std::array::from_fn(|_| crate::plugin_events::PluginEvents::new())),
+            sampler_tracks: Box::new(std::array::from_fn(|_| {
+                crate::native_sampler::NativeSamplerTrack::new(sample_rate)
+            })),
+            sampler_active_rt: [false; MAX_TRACKS],
             #[cfg(feature = "clap")]
             pbuf: Box::new([[0.0; MAX_BLOCK]; 2]),
             #[cfg(feature = "clap")]
@@ -1145,6 +1157,10 @@ impl Renderer {
 
     /// Constructor para benchmark offline (Fase 0): sin entrada, sin plugins, sin FX chains.
     pub fn new_for_bench(shared: std::sync::Arc<SessionShared>, sample_rate: u32) -> Self {
+        {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            shared.sampler.set_sample_rate(sample_rate, &st);
+        }
         let caja_store = shared.caja_store.clone();
         let caja_kit = default_kit_state().pads;
         let caja_host: [(u32, u8, u8); NUM_PADS] = std::array::from_fn(|i| (PadLive::default_for(i).seed, 0, ALL_LOCK));
@@ -1387,6 +1403,18 @@ impl Renderer {
         false
     }
 
+    /// `true` si la pista tiene sampler nativo activo en este bloque.
+    #[inline]
+    fn has_sampler(&self, t: usize) -> bool {
+        self.sampler_active_rt.get(t).copied().unwrap_or(false)
+    }
+
+    /// `true` si la pista tiene cualquier instrumento (plugin externo o sampler nativo).
+    #[inline]
+    fn has_instrument(&self, t: usize) -> bool {
+        self.has_plugin(t) || self.has_sampler(t)
+    }
+
     fn push_note_expr(
         &mut self,
         t: usize,
@@ -1461,11 +1489,10 @@ impl Renderer {
             MidiMsg::On { note, vel, .. } => self.mod_rt.note_on(t, note, vel),
             MidiMsg::Off { note, .. } => self.mod_rt.note_off(t, note),
         }
-        // CLAP *o* VST3: ambos leen la misma cola neutral `pev[t]`.
+        // CLAP/VST3/LV2 y el sampler nativo leen la misma cola neutral `pev[t]`.
         // (Antes solo se miraba `plugins[t]` (CLAP): las notas de una pista
         // VST3 caian al sinte interno y el plugin VST3 nunca sonaba.)
-        #[cfg(feature = "clap")]
-        if self.has_plugin(t) {
+        if self.has_instrument(t) {
             // Cola neutral: aqui ya no hay tipos de clack. El tope de eventos
             // lo aplica PluginEvents internamente.
             match msg {
@@ -1781,9 +1808,13 @@ impl Renderer {
             buf[0][..frames].fill(0.0);
             buf[1][..frames].fill(0.0);
         }
-        #[cfg(feature = "clap")]
         for t in 0..n {
             self.pev[t].clear();
+        }
+        // Snapshot POD del sampler nativo: activo/inactivo por pista.
+        self.sampler_active_rt = [false; MAX_TRACKS];
+        for t in 0..n {
+            self.sampler_active_rt[t] = audio.tracks[t].sampler.active;
         }
 
         // ── Cambios de parámetros por ID nativo (remote controls / Fase M) ──
@@ -1877,7 +1908,7 @@ impl Renderer {
         if self.was_playing && !audio.playing {
             for t in 0..n {
                 self.mod_rt.all_off(t);
-                if self.has_plugin(t) {
+                if self.has_instrument(t) {
                     if let Some(mv) = &mut self.voices[t].midi {
                         self.midi_out.clear();
                         mv.all_off(&mut self.midi_out);
@@ -1885,6 +1916,9 @@ impl Renderer {
                             let m = self.midi_out.msgs[i];
                             self.note(t, 0, m);
                         }
+                    }
+                    if self.has_sampler(t) {
+                        self.pev[t].midi3(0, 0xB0, 123, 0);
                     }
                 } else {
                     self.synth.all_off(t as u8);
@@ -1907,6 +1941,9 @@ impl Renderer {
                 self.caja_scheduler.reset();
                 for t in 0..n {
                     self.synth.all_off(t as u8);
+                    if self.has_sampler(t) {
+                        self.pev[t].midi3(0, 0xB0, 123, 0);
+                    }
                     self.mod_rt.all_off(t);
                     self.sustain_down[t] = false;
                     self.sustained[t] = [false; 128];
@@ -2219,8 +2256,7 @@ impl Renderer {
                     self.synth.all_off(kt as u8);
                     self.sustain_down[kt] = false;
                     self.sustained[kt] = [false; 128];
-                    #[cfg(feature = "clap")]
-                    if self.has_plugin(kt) {
+                    if self.has_instrument(kt) {
                         self.pev[kt].midi3(0, 0xB0, 123, 0);
                     }
                 }
@@ -2338,7 +2374,7 @@ impl Renderer {
                         }
                         ClipState::Empty => {
                             self.mod_rt.all_off(t);
-                            if self.has_plugin(t) {
+                            if self.has_instrument(t) {
                                 if let Some(mv) = &mut self.voices[t].midi {
                                     self.midi_out.clear();
                                     mv.all_off(&mut self.midi_out);
@@ -2346,6 +2382,9 @@ impl Renderer {
                                         let m = self.midi_out.msgs[i];
                                         self.note(t, f as u32, m);
                                     }
+                                }
+                                if self.has_sampler(t) {
+                                    self.pev[t].midi3(f as u32, 0xB0, 123, 0);
                                 }
                             } else {
                                 self.synth.all_off(t as u8);
@@ -2496,10 +2535,10 @@ impl Renderer {
                             if t >= n {
                                 continue;
                             } // sin pista armada: silencio
-                              // Sinte interno con el pedal pisado: el note-off queda
-                              // retenido hasta soltarlo. Los plugins reciben el CC 64 y
-                              // aplican su propio sustain, así que ahí el off va directo.
-                            if self.sustain_down[t] && !self.has_plugin(t) {
+                              // Sinte interno sin instrumento: el note-off queda retenido
+                              // por pedal. Instrumentos (plugin externo o sampler nativo)
+                              // reciben el off y gestionan sustain por CC64.
+                            if self.sustain_down[t] && !self.has_instrument(t) {
                                 self.sustained[t][(note & 0x7F) as usize] = true;
                             } else {
                                 self.note(
@@ -2543,8 +2582,10 @@ impl Renderer {
                             if self.has_plugin(t) {
                                 #[cfg(feature = "clap")]
                                 self.pev[t].midi3(f as u32, 0xB0, 64, value);
+                            } else if self.has_sampler(t) {
+                                self.pev[t].midi3(f as u32, 0xB0, 64, value);
                             } else if was_down && !down {
-                                // Pedal suelto: liberar todas las notas retenidas.
+                                // Pedal suelto: liberar todas las notas retenidas (sinte interno).
                                 for nn in 0..128usize {
                                     if self.sustained[t][nn] {
                                         self.sustained[t][nn] = false;
@@ -2579,7 +2620,7 @@ impl Renderer {
                                     (value & 0x7F) as u8,
                                     ((value >> 7) & 0x7F) as u8,
                                 );
-                            } else {
+                            } else if !self.has_sampler(t) {
                                 self.synth.pitch_bend(t as u8, value);
                             }
                         }
@@ -2591,7 +2632,7 @@ impl Renderer {
                             if self.has_plugin(t) {
                                 #[cfg(feature = "clap")]
                                 self.pev[t].midi3(f as u32, 0xB0, 1, value);
-                            } else {
+                            } else if !self.has_sampler(t) {
                                 self.synth.mod_wheel(t as u8, value);
                             }
                         }
@@ -2799,24 +2840,8 @@ impl Renderer {
                     r *= ng;
                 }
 
-                // FX nativos por pista (Delay / Reverb simples, RT-safe)
+                // Delay nativo Echo se aplica por bloque (post-pass) para preservar calidad.
                 let trk = &audio.tracks[t];
-                if trk.delay_on && trk.delay_mix > 0.0001 {
-                    let d = ((trk.delay_time_ms / 1000.0) * self.sample_rate as f32) as usize;
-                    let d = d.clamp(1, self.delay_max.saturating_sub(1));
-                    let base = t * self.delay_max;
-                    let pos = self.delay_pos[t] % self.delay_max;
-                    let rp = (pos + self.delay_max - d) % self.delay_max;
-                    let dl = self.delay_buf_l[base + rp];
-                    let dr = self.delay_buf_r[base + rp];
-                    let fb = trk.delay_feedback.clamp(0.0, 0.95);
-                    self.delay_buf_l[base + pos] = l + dl * fb;
-                    self.delay_buf_r[base + pos] = r + dr * fb;
-                    self.delay_pos[t] = (pos + 1) % self.delay_max;
-                    let mix = trk.delay_mix.clamp(0.0, 1.0);
-                    l = l * (1.0 - mix) + dl * mix;
-                    r = r * (1.0 - mix) + dr * mix;
-                }
                 if trk.reverb_on && trk.reverb_mix > 0.0001 {
                     // Reverb simple: 4 combs por pista (estéreo cruzado), RT-safe/preallocado
                     const COMB_L: [usize; 4] = [1557, 1617, 1491, 1422];
@@ -2851,6 +2876,57 @@ impl Renderer {
             }
         }
 
+        // ── Delay nativo Echo (por pista, bloque completo) ──
+        for t in 0..n {
+            let ed = &audio.tracks[t].echo_delay;
+            if !ed.on {
+                continue;
+            }
+            let p = &self.echo_params[t];
+            p.set(crate::echo_delay::params::P_INPUT_GAIN, ed.input_gain_db);
+            p.set(crate::echo_delay::params::P_CLIP_D, if ed.clip { 1.0 } else { 0.0 });
+            p.set(crate::echo_delay::params::P_CHANNEL_MODE, ed.channel_mode as f32);
+            p.set(crate::echo_delay::params::P_SYNC, if ed.sync { 1.0 } else { 0.0 });
+            p.set(crate::echo_delay::params::P_SYNC_MODE, ed.sync_mode as f32);
+            p.set(crate::echo_delay::params::P_DELAY_L, ed.delay_l_ms);
+            p.set(crate::echo_delay::params::P_DELAY_R, ed.delay_r_ms);
+            p.set(crate::echo_delay::params::P_OFFSET_L, ed.offset_l_pct);
+            p.set(crate::echo_delay::params::P_OFFSET_R, ed.offset_r_pct);
+            p.set(crate::echo_delay::params::P_STEREO_LINK, if ed.stereo_link { 1.0 } else { 0.0 });
+            p.set(crate::echo_delay::params::P_FEEDBACK, ed.feedback_pct);
+            p.set(crate::echo_delay::params::P_FEEDBACK_INVERT, if ed.feedback_invert { 1.0 } else { 0.0 });
+            p.set(crate::echo_delay::params::P_HP_FREQ, ed.hp_freq);
+            p.set(crate::echo_delay::params::P_HP_RES, ed.hp_res);
+            p.set(crate::echo_delay::params::P_LP_FREQ, ed.lp_freq);
+            p.set(crate::echo_delay::params::P_LP_RES, ed.lp_res);
+            p.set(crate::echo_delay::params::P_LFO_WAVE, ed.lfo_wave as f32);
+            p.set(crate::echo_delay::params::P_LFO_SYNC, if ed.lfo_sync { 1.0 } else { 0.0 });
+            p.set(crate::echo_delay::params::P_LFO_FREQ, ed.lfo_freq_hz);
+            p.set(crate::echo_delay::params::P_LFO_PHASE, ed.lfo_phase_deg);
+            p.set(crate::echo_delay::params::P_MOD_DELAY, ed.mod_delay);
+            p.set(crate::echo_delay::params::P_MOD_DELAY_X4, if ed.mod_delay_x4 { 1.0 } else { 0.0 });
+            p.set(crate::echo_delay::params::P_MOD_FILTER, ed.mod_filter);
+            p.set(crate::echo_delay::params::P_ENV_MIX, ed.env_mix);
+            p.set(crate::echo_delay::params::P_NOISE, ed.noise);
+            p.set(crate::echo_delay::params::P_NOISE_MORPH, ed.noise_morph);
+            p.set(crate::echo_delay::params::P_WOBBLE, ed.wobble);
+            p.set(crate::echo_delay::params::P_WOBBLE_MORPH, ed.wobble_morph);
+            p.set(crate::echo_delay::params::P_GATE_ON, if ed.gate_on { 1.0 } else { 0.0 });
+            p.set(crate::echo_delay::params::P_GATE_THRESH, ed.gate_thresh_db);
+            p.set(crate::echo_delay::params::P_GATE_RELEASE, ed.gate_release_s);
+            p.set(crate::echo_delay::params::P_DUCK_ON, if ed.duck_on { 1.0 } else { 0.0 });
+            p.set(crate::echo_delay::params::P_DUCK_THRESH, ed.duck_thresh_db);
+            p.set(crate::echo_delay::params::P_DUCK_RELEASE, ed.duck_release_s);
+            p.set(crate::echo_delay::params::P_REVERB_AMOUNT, ed.reverb_amount);
+            p.set(crate::echo_delay::params::P_REVERB_DECAY, ed.reverb_decay);
+            p.set(crate::echo_delay::params::P_REVERB_LOCATION, ed.reverb_location as f32);
+            p.set(crate::echo_delay::params::P_STEREO_WIDTH, ed.stereo_width);
+            p.set(crate::echo_delay::params::P_DRY_WET, ed.dry_wet);
+            p.set(crate::echo_delay::params::P_OUTPUT_GAIN, ed.output_gain_db);
+            let [lbuf, rbuf] = &mut self.bufs[t];
+            self.echo_procs[t].process(p, &mut lbuf[..frames], &mut rbuf[..frames], audio.tempo as f32);
+        }
+
         // ── Note FX CLAP: transforman las notas de la pista ANTES del instrumento ──
         // Entran las notas/MIDI crudo de pev[t]; los Param se conservan intactos. La
         // salida del plugin reemplaza las notas en pev[t] (ordenada por frame), así
@@ -2858,7 +2934,7 @@ impl Renderer {
         // mismo bloque: latencia añadida = 0. Buffers fijos, sin alloc ni locks.
         #[cfg(feature = "clap")]
         for t in 0..n {
-            if self.note_fx[t].is_empty() || !self.has_plugin(t) {
+            if self.note_fx[t].is_empty() || !self.has_instrument(t) {
                 continue;
             }
             for ci in 0..self.note_fx[t].len() {
@@ -2920,13 +2996,35 @@ impl Renderer {
         // ── Note FX LV2 ──
         #[cfg(feature = "lv2")]
         for t in 0..n {
-            if self.lv2_note_fx[t].is_empty() || !self.has_plugin(t) {
+            if self.lv2_note_fx[t].is_empty() || !self.has_instrument(t) {
                 continue;
             }
             for (_, slot) in &mut self.lv2_note_fx[t] {
                 slot.process_midi(&mut self.pev[t], frames);
             }
         }
+
+        // ── Sampler nativo (Rhodes): voces + FX, consumiendo pev[t] tras Note FX ──
+        for t in 0..n {
+            let map = if self.sampler_active_rt[t] {
+                shared.sampler.map_arc(t)
+            } else {
+                None
+            };
+            let evs = self.pev[t].as_slice();
+            let st = &mut self.sampler_tracks[t];
+            let [l_buf, r_buf] = &mut self.bufs[t];
+            st.process_block(
+                map.as_deref(),
+                evs,
+                &audio.tracks[t].sampler,
+                audio.tempo as f32,
+                frames,
+                &mut l_buf[..frames],
+                &mut r_buf[..frames],
+            );
+        }
+        crate::native_sampler::publish_active_masks(&shared.sampler, &*self.sampler_tracks);
 
         // ── Instrumentos LV2: su salida se suma a la pista ──
         #[cfg(feature = "lv2")]
@@ -3904,6 +4002,11 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
     shared
         .diag_sample_rate
         .store(sample_rate, std::sync::atomic::Ordering::Relaxed);
+    // Sampler nativo: fijar la tasa real del stream y pedir los mapas de pistas activas.
+    {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        shared.sampler.set_sample_rate(sample_rate, &st);
+    }
 
     #[allow(unused_mut)] // sin las features clap/vst3 no se añade nada
     let mut loaded: Vec<(usize, u8, usize, String)> = Vec::new();
@@ -3933,6 +4036,9 @@ fn build_for_host(host: cpal::Host, shared: Arc<SessionShared>) -> Result<AudioH
                 .collect()
         };
         for (t, path, id, state) in plugs {
+            if lanzadera_core::is_native_sampler_path(Some(&path)) {
+                continue;
+            } // sampler nativo: no es un plugin externo
             if path.ends_with(".vst3") || path.starts_with("lv2:") {
                 continue;
             } // los cargan los bloques VST3 / LV2

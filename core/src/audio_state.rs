@@ -55,6 +55,10 @@ pub struct TrackAudio {
     pub reverb_mix: f32,
     pub reverb_size: f32,
     pub reverb_damp: f32,
+    /// Delay nativo Echo (POD).
+    pub echo_delay: crate::echo_delay::EchoDelayAudio,
+    /// Snapshot POD del sampler nativo Rhodes de la pista.
+    pub sampler: crate::sampler::SamplerAudio,
 }
 
 impl TrackAudio {
@@ -89,6 +93,8 @@ impl TrackAudio {
         reverb_mix: 0.20,
         reverb_size: 0.70,
         reverb_damp: 0.35,
+        echo_delay: crate::echo_delay::EchoDelayAudio::OFF,
+        sampler: crate::sampler::SamplerAudio::OFF,
     };
 }
 impl Default for TrackAudio {
@@ -456,6 +462,21 @@ impl SessionAudio {
                 reverb_mix: tr.reverb_mix,
                 reverb_size: tr.reverb_size,
                 reverb_damp: tr.reverb_damp,
+                echo_delay: {
+                    let mut e = tr.echo_delay.clone();
+                    // Migración: proyectos antiguos sin echo_delay usan los campos simples.
+                    let def = crate::echo_delay::EchoDelayState::default();
+                    if e == def && (tr.delay_on || (tr.delay_mix - 0.25).abs() > 0.001 || (tr.delay_time_ms - 380.0).abs() > 0.01 || (tr.delay_feedback - 0.35).abs() > 0.01) {
+                        e = crate::echo_delay::EchoDelayState::from_legacy(tr.delay_on, tr.delay_mix, tr.delay_time_ms, tr.delay_feedback);
+                    }
+                    // Mantener sincronía simple por si la UI vieja toca campos legacy.
+                    if tr.delay_on && !e.on { e.on = true; }
+                    crate::echo_delay::EchoDelayAudio::from_state(&e)
+                },
+                sampler: crate::sampler::SamplerAudio::from_state(
+                    &tr.sampler,
+                    crate::sampler::is_native_sampler_path(tr.plugin_path.as_deref()),
+                ),
             };
             out.any_solo |= tr.solo;
         }

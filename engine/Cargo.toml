@@ -8,9 +8,12 @@ caja-core = { path = "../vendor/caja-core" }
 lanzadera-core = { path = "../core" }
 arc-swap  = "1"
 cpal      = "0.15"
-symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac", "ogg", "vorbis"] }
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac", "ogg", "vorbis", "aiff", "mp3"] }
 ringbuf = "0.4"
 hound = "3.5"
+# Sampler nativo Rhodes: parseo de nombres, resampleo de alta calidad y regex.
+regex = "1"
+rubato = "0.15"
 # Hosting CLAP (Fase 3B): solo se compila con --features clap
 clack-host = { version = "0.2", optional = true }
 clack-extensions = { version = "0.2", optional = true, features = ["clack-host", "gui", "params", "timer", "thread-check", "state", "posix-fd", "latency", "audio-ports"]}
