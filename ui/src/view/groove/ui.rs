@@ -1,6 +1,17 @@
 use super::super::*;
 
 impl SessionView {
+    /// Selecciona un pad del Groove Machine desde la UI y lo publica en
+    /// `shared.groove_sel_pad` para que el foco sobreviva al siguiente frame
+    /// (el encoder del MK3 usa esa misma fuente) y el Inspector lo refleje.
+    fn groove_select_pad(&mut self, shared: &SessionShared, pad: usize) {
+        let pad = pad.min(24);
+        self.groove_sel_pad = pad;
+        shared
+            .groove_sel_pad
+            .store(pad as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(in crate::view) fn groove_master_strip(
         &mut self,
         ui: &mut egui::Ui,
@@ -917,10 +928,7 @@ impl SessionView {
                                 if pattern_mode {
                                     shared.select_groove_pattern(slot);
                                 } else {
-                                    self.groove_sel_pad = i;
-                                    shared
-                                        .groove_sel_pad
-                                        .store(i as u8, std::sync::atomic::Ordering::Relaxed);
+                                    self.groove_select_pad(shared, i);
                                 }
                             }
                             if resp.double_clicked() && !pattern_mode {
@@ -1554,7 +1562,7 @@ impl SessionView {
                                         .sense(egui::Sense::click()),
                                     );
                                     if head.clicked() {
-                                        self.groove_sel_pad = i;
+                                        self.groove_select_pad(shared, i);
                                         self.inspector_focus = InspectorFocus::GrooveMixer;
                                         self.inspector_bus = None;
                                     }
@@ -1562,7 +1570,7 @@ impl SessionView {
                                     // Pan knob
                                     let mut pan = cfg[i].pan_norm();
                                     if widgets::knob(ui, &mut pan, -1.0, 1.0, 0.0, "Pan") {
-                                        self.groove_sel_pad = i;
+                                        self.groove_select_pad(shared, i);
                                         kit.set_pan(
                                             i,
                                             (pan.clamp(-1.0, 1.0) * 1000.0).round() as i16,
@@ -1574,7 +1582,7 @@ impl SessionView {
                                     let mut gain_norm = (gain / 2.0).clamp(0.0, 1.0);
                                     if widgets::fader(ui, &mut gain_norm, 90.0, 0.0) {
                                         gain = gain_norm * 2.0;
-                                        self.groove_sel_pad = i;
+                                        self.groove_select_pad(shared, i);
                                         kit.set_gain(
                                             i,
                                             (gain.clamp(0.0, 2.0) * 1000.0).round() as u16,
@@ -1606,7 +1614,7 @@ impl SessionView {
                                             .clicked()
                                         {
                                             mute = !mute;
-                                            self.groove_sel_pad = i;
+                                            self.groove_select_pad(shared, i);
                                             kit.set_mute(i, mute);
                                         }
                                         let mut solo = cfg[i].solo;
@@ -1625,7 +1633,7 @@ impl SessionView {
                                             .clicked()
                                         {
                                             solo = !solo;
-                                            self.groove_sel_pad = i;
+                                            self.groove_select_pad(shared, i);
                                             kit.set_solo(i, solo);
                                         }
                                     });
@@ -2140,9 +2148,11 @@ impl SessionView {
                 let nresp = ui.interact(names, ui.id().with("gm_names"), Sense::click());
                 if nresp.clicked() {
                     if let Some(pos) = nresp.interact_pointer_pos() {
-                        let r = ((pos.y - y0) / rh) as usize;
-                        if let Some(&pad) = rows.get(r) {
-                            self.groove_sel_pad = pad;
+                        if pos.y >= y0 {
+                            let r = ((pos.y - y0) / rh) as usize;
+                            if let Some(&pad) = rows.get(r) {
+                                self.groove_select_pad(shared, pad);
+                            }
                         }
                     }
                 }
@@ -2153,7 +2163,8 @@ impl SessionView {
                         let stp = st % pat_steps;
                         let cell = pattern.cell[pc][stp];
                         self.groove_drag = Some((pc, stp, i32::from(cell.vel), cell.on()));
-                        self.groove_sel_pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
+                        let pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
+                        self.groove_select_pad(shared, pad);
                     }
                 }
                 if resp.dragged_by(egui::PointerButton::Primary) {
@@ -2177,7 +2188,8 @@ impl SessionView {
                 if resp.clicked_by(egui::PointerButton::Primary) {
                     if let Some((pc, st)) = resp.interact_pointer_pos().and_then(cell_at) {
                         shared.groove.toggle_cell(pc, st % pat_steps);
-                        self.groove_sel_pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
+                        let pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
+                        self.groove_select_pad(shared, pad);
                     }
                 }
                 if resp.secondary_clicked() {
@@ -2200,7 +2212,8 @@ impl SessionView {
                             // sin clip vinculado: edición directa sobre el patrón (repetición = mismo patrón)
                             ui.ctx().data_mut(|d| d.insert_temp(mid_id, (u64::MAX, pc, stp, i32::from(cell.vel), cell.on(), false)));
                         }
-                        self.groove_sel_pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
+                        let pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
+                        self.groove_select_pad(shared, pad);
                     }
                 }
                 if resp.dragged_by(egui::PointerButton::Middle) {
