@@ -36,6 +36,7 @@ pub struct TrackAudio {
     pub eq_high: f32,
     pub eq_mid_f: f32,
     pub eq_mid_q: f32,
+    pub eq_pro: crate::eq_pro::ProEq,
     pub hpf_on: bool,
     pub lpf_on: bool,
     pub hpf_hz: f32,
@@ -55,6 +56,8 @@ pub struct TrackAudio {
     pub reverb_mix: f32,
     pub reverb_size: f32,
     pub reverb_damp: f32,
+    /// Reverb nativa (POD).
+    pub reverb: crate::reverb::ReverbAudio,
     /// Delay nativo Echo (POD).
     pub echo_delay: crate::echo_delay::EchoDelayAudio,
     /// Snapshot POD del sampler nativo Rhodes de la pista.
@@ -75,6 +78,7 @@ impl TrackAudio {
         eq_high: 0.0,
         eq_mid_f: 1000.0,
         eq_mid_q: 0.7,
+        eq_pro: crate::eq_pro::ProEq { phase: 0, on: false, output_db: 0.0, bands: [crate::eq_pro::Band::DEFAULT; crate::eq_pro::BANDS] },
         hpf_on: false,
         lpf_on: false,
         hpf_hz: 20.0,
@@ -93,6 +97,7 @@ impl TrackAudio {
         reverb_mix: 0.20,
         reverb_size: 0.70,
         reverb_damp: 0.35,
+        reverb: crate::reverb::ReverbAudio::OFF,
         echo_delay: crate::echo_delay::EchoDelayAudio::OFF,
         sampler: crate::sampler::SamplerAudio::OFF,
     };
@@ -222,6 +227,7 @@ pub struct SessionAudio {
     pub groove_mute: bool,
     pub groove_solo: bool,
     pub groove_eq: crate::session::GrooveEq,
+    pub groove_eq_pro: crate::eq_pro::ProEq,
     /// FX globales del bus Groove (0.0..1.0).
     pub groove_fx_pitch: f32,
     pub groove_fx_filter: f32,
@@ -271,6 +277,7 @@ impl Default for SessionAudio {
             groove_mute: false,
             groove_solo: false,
             groove_eq: Default::default(),
+            groove_eq_pro: Default::default(),
             groove_fx_pitch: 0.5,
             groove_fx_filter: 0.5,
             groove_fx_perform: 0.0,
@@ -323,6 +330,7 @@ impl SessionAudio {
             groove_mute: s.groove_mute,
             groove_solo: s.groove_solo,
             groove_eq: s.groove_eq,
+            groove_eq_pro: s.groove_eq_pro,
             groove_fx_pitch: s.groove_fx_pitch,
             groove_fx_filter: s.groove_fx_filter,
             groove_fx_perform: s.groove_fx_perform,
@@ -441,6 +449,7 @@ impl SessionAudio {
                 eq_high: tr.eq_high,
                 eq_mid_f: tr.eq_mid_f,
                 eq_mid_q: tr.eq_mid_q,
+                eq_pro: tr.eq_pro,
                 hpf_on: tr.hpf_on,
                 lpf_on: tr.lpf_on,
                 hpf_hz: tr.hpf_hz,
@@ -462,6 +471,15 @@ impl SessionAudio {
                 reverb_mix: tr.reverb_mix,
                 reverb_size: tr.reverb_size,
                 reverb_damp: tr.reverb_damp,
+                reverb: {
+                    let mut r = tr.reverb.clone();
+                    let def = crate::reverb::NativeReverbState::default();
+                    if r == def && (tr.reverb_on || (tr.reverb_mix - 0.20).abs() > 0.001 || (tr.reverb_size - 0.70).abs() > 0.01 || (tr.reverb_damp - 0.35).abs() > 0.01) {
+                        r = crate::reverb::NativeReverbState::from_legacy(tr.reverb_on, tr.reverb_mix, tr.reverb_size, tr.reverb_damp);
+                    }
+                    if tr.reverb_on && !r.on { r.on = true; }
+                    crate::reverb::ReverbAudio::from_state(&r)
+                },
                 echo_delay: {
                     let mut e = tr.echo_delay.clone();
                     // Migración: proyectos antiguos sin echo_delay usan los campos simples.

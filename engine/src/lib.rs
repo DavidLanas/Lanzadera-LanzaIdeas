@@ -2,6 +2,7 @@
 // Copyright (C) 2026 David Lanas
 //! lanzadera-engine — estado compartido, motor de clips, audio I/O, loader,
 //! MIDI, sinte interno y EQ (Fase 3A).
+pub mod pad_samples;
 pub mod arrange_engine;
 pub mod arrange_rec;
 pub mod audio_input;
@@ -18,6 +19,7 @@ pub mod clap_services;
 pub mod clip_engine;
 pub mod echo_delay;
 pub mod eq;
+pub mod linear_eq;
 pub mod fx_return;
 pub mod groove_compile;
 pub mod loader;
@@ -29,6 +31,7 @@ pub mod midi;
 pub mod midi_ctl;
 pub mod midi_file;
 pub mod modulation_rt;
+pub mod native_reverb;
 pub mod native_sampler;
 pub mod offline;
 pub mod param_queue;

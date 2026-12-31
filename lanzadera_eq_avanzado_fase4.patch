@@ -1,0 +1,318 @@
+diff --git a/core/src/audio_state.rs b/core/src/audio_state.rs
+index 6750c91..477a36f 100644
+--- a/core/src/audio_state.rs
++++ b/core/src/audio_state.rs
+@@ -227,6 +227,7 @@ pub struct SessionAudio {
+     pub groove_mute: bool,
+     pub groove_solo: bool,
+     pub groove_eq: crate::session::GrooveEq,
++    pub groove_eq_pro: crate::eq_pro::ProEq,
+     /// FX globales del bus Groove (0.0..1.0).
+     pub groove_fx_pitch: f32,
+     pub groove_fx_filter: f32,
+@@ -276,6 +277,7 @@ impl Default for SessionAudio {
+             groove_mute: false,
+             groove_solo: false,
+             groove_eq: Default::default(),
++            groove_eq_pro: Default::default(),
+             groove_fx_pitch: 0.5,
+             groove_fx_filter: 0.5,
+             groove_fx_perform: 0.0,
+@@ -328,6 +330,7 @@ impl SessionAudio {
+             groove_mute: s.groove_mute,
+             groove_solo: s.groove_solo,
+             groove_eq: s.groove_eq,
++            groove_eq_pro: s.groove_eq_pro,
+             groove_fx_pitch: s.groove_fx_pitch,
+             groove_fx_filter: s.groove_fx_filter,
+             groove_fx_perform: s.groove_fx_perform,
+diff --git a/core/src/eq_pro.rs b/core/src/eq_pro.rs
+index 4d3c6d8..18c84bf 100644
+--- a/core/src/eq_pro.rs
++++ b/core/src/eq_pro.rs
+@@ -4,16 +4,16 @@
+ use serde::{Deserialize, Serialize};
+ 
+ pub const BANDS: usize = 24;
+-pub const SECTIONS: usize = 8;
++pub const SECTIONS: usize = 16;
+ 
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+-pub enum Shape { #[default] Bell, LowShelf, HighShelf, LowCut, HighCut, Notch, BandPass, AllPass }
++pub enum Shape { #[default] Bell, LowShelf, HighShelf, LowCut, HighCut, Notch, BandPass, AllPass, Tilt }
+ 
+ impl Shape {
+-    pub const ALL: [Shape; 8] = [Shape::Bell, Shape::LowShelf, Shape::HighShelf, Shape::LowCut,
+-        Shape::HighCut, Shape::Notch, Shape::BandPass, Shape::AllPass];
++    pub const ALL: [Shape; 9] = [Shape::Bell, Shape::LowShelf, Shape::HighShelf, Shape::LowCut,
++        Shape::HighCut, Shape::Notch, Shape::BandPass, Shape::AllPass, Shape::Tilt];
+     pub fn is_cut(self) -> bool { matches!(self, Shape::LowCut | Shape::HighCut) }
+-    pub fn has_gain(self) -> bool { matches!(self, Shape::Bell | Shape::LowShelf | Shape::HighShelf) }
++    pub fn has_gain(self) -> bool { matches!(self, Shape::Bell | Shape::LowShelf | Shape::HighShelf | Shape::Tilt) }
+ }
+ 
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+@@ -32,7 +32,7 @@ pub struct Band {
+     pub freq: f32,
+     pub gain: f32,
+     pub q: f32,
+-    /// Pendiente de los cortes en pasos de 12 dB/oct (1..=8).
++    /// Pendiente de los cortes en pasos de 12 dB/oct (1..=16; 16 = 192 dB/oct, casi brickwall).
+     pub order: u8,
+     pub place: Place,
+     /// Dinámica (Bell y shelves): negativo comprime, positivo expande. 0 = apagada.
+@@ -77,7 +77,7 @@ fn matched(shape: Shape, w0: f64, a: f64, q: f64) -> Option<Coeffs> {
+         Shape::LowCut => ([1.0, 0.0, 0.0], [1.0, 1.0 / q, 1.0]),
+         Shape::HighCut => ([0.0, 0.0, 1.0], [1.0, 1.0 / q, 1.0]),
+         Shape::BandPass => ([0.0, 1.0 / q, 0.0], [1.0, 1.0 / q, 1.0]),
+-        Shape::Notch | Shape::AllPass => return None,
++        Shape::Notch | Shape::AllPass | Shape::Tilt => return None,
+     };
+     let wp = w0 * (den[2] / den[0]).sqrt();
+     if wp >= std::f64::consts::PI * 0.98 {
+@@ -116,7 +116,11 @@ fn matched(shape: Shape, w0: f64, a: f64, q: f64) -> Option<Coeffs> {
+ pub fn design(b: &Band, sr: f32, out: &mut [Coeffs; SECTIONS]) -> usize {
+     let w = std::f64::consts::TAU * (b.freq as f64 / sr.max(8000.0) as f64).clamp(1e-5, 0.49);
+     let (s, c) = w.sin_cos();
+-    let a = 10f64.powf(b.gain as f64 / 40.0);
++    // Tilt = shelf agudo con el doble de ganancia, bajado en -gain.
++    let tilt = b.shape == Shape::Tilt;
++    let shape = if tilt { Shape::HighShelf } else { b.shape };
++    let a = 10f64.powf(b.gain as f64 / if tilt { 20.0 } else { 40.0 });
++    let trim = if tilt { 1.0 / a } else { 1.0 };
+     let n = if b.shape.is_cut() { (b.order as usize).clamp(1, SECTIONS) } else { 1 };
+     for (k, slot) in out.iter_mut().enumerate().take(n) {
+         let mut q = (b.q as f64).clamp(0.025, 40.0);
+@@ -125,14 +129,15 @@ pub fn design(b: &Band, sr: f32, out: &mut [Coeffs; SECTIONS]) -> usize {
+             let bw = 0.5 / (std::f64::consts::PI * (2 * k + 1) as f64 / (4 * n) as f64).sin();
+             q = if k == 0 { bw * q } else { bw };
+         }
+-        if let Some(k) = matched(b.shape, w, a, q) {
+-            *slot = k;
++        if let Some([b0, b1, b2, a1, a2]) = matched(shape, w, a, q) {
++            *slot = [b0 * trim, b1 * trim, b2 * trim, a1, a2];
+             continue;
+         }
+         // Notch, All Pass y polos sobre Nyquist: RBJ.
+         let al = s / (2.0 * q);
+         let sh = 2.0 * a.sqrt() * al;
+-        let (b0, b1, b2, a0, a1, a2) = match b.shape {
++        let (b0, b1, b2, a0, a1, a2) = match shape {
++            Shape::Tilt => unreachable!(),
+             Shape::Bell => (1.0 + al * a, -2.0 * c, 1.0 - al * a, 1.0 + al / a, -2.0 * c, 1.0 - al / a),
+             Shape::LowShelf => (
+                 a * ((a + 1.0) - (a - 1.0) * c + sh), 2.0 * a * ((a - 1.0) - (a + 1.0) * c),
+@@ -148,7 +153,7 @@ pub fn design(b: &Band, sr: f32, out: &mut [Coeffs; SECTIONS]) -> usize {
+             Shape::BandPass => (al, 0.0, -al, 1.0 + al, -2.0 * c, 1.0 - al),
+             Shape::AllPass => (1.0 - al, -2.0 * c, 1.0 + al, 1.0 + al, -2.0 * c, 1.0 - al),
+         };
+-        *slot = [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
++        *slot = [b0 * trim / a0, b1 * trim / a0, b2 * trim / a0, a1 / a0, a2 / a0];
+     }
+     n
+ }
+@@ -192,12 +197,19 @@ mod tests {
+         }
+     }
+     #[test]
++    fn tilt_inclina_alrededor_de_la_frecuencia() {
++        let b = Band { used: true, shape: Shape::Tilt, gain: 6.0, ..Band::default() };
++        assert!((response_db(&b, 48000.0, 20.0) + 6.0).abs() < 0.3);
++        assert!(response_db(&b, 48000.0, 1000.0).abs() < 0.3);
++        assert!((response_db(&b, 48000.0, 20000.0) - 6.0).abs() < 0.5);
++    }
++    #[test]
+     fn todos_los_extremos_son_estables() {
+         for shape in Shape::ALL {
+             for freq in [10.0, 1000.0, 20000.0] {
+                 for gain in [-30.0, 30.0] {
+                     for q in [0.025, 40.0] {
+-                        let b = Band { used: true, shape, freq, gain, q, order: 8, ..Band::default() };
++                        let b = Band { used: true, shape, freq, gain, q, order: 16, ..Band::default() };
+                         let mut sec = [[0.0; 5]; SECTIONS];
+                         let n = design(&b, 44100.0, &mut sec);
+                         for [b0, b1, b2, a1, a2] in &sec[..n] {
+diff --git a/core/src/session.rs b/core/src/session.rs
+index 67fae4f..eed5094 100644
+--- a/core/src/session.rs
++++ b/core/src/session.rs
+@@ -268,6 +268,8 @@ pub struct SessionState {
+     pub groove_solo: bool,
+     #[serde(default)]
+     pub groove_eq: GrooveEq,
++    #[serde(default)]
++    pub groove_eq_pro: crate::eq_pro::ProEq,
+     /// FX globales del bus Groove: PITCH (tape/varispeed), MOD (filtro), PERFORM (delay/stutter).
+     #[serde(default = "default_groove_fx_pitch")]
+     pub groove_fx_pitch: f32,
+@@ -410,6 +412,7 @@ impl Default for SessionState {
+             groove_mute: false,
+             groove_solo: false,
+             groove_eq: GrooveEq::default(),
++            groove_eq_pro: Default::default(),
+             groove_fx_pitch: 0.5,
+             groove_fx_filter: 0.5,
+             groove_fx_perform: 0.0,
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index d834da6..4c16226 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -3374,6 +3374,7 @@ impl Renderer {
+ 
+         // EQ, mute y solo del bus Groove (después de sus inserts).
+         let ge = audio.groove_eq;
++        self.groove_eq.update_pro(&audio.groove_eq_pro, self.sample_rate as f32);
+         self.groove_eq.update(EqParams {
+             sr: self.sample_rate as f32,
+             low: ge.low,
+@@ -3411,6 +3412,9 @@ impl Renderer {
+                 let (gl, gr, audible) = self.gains[t];
+                 if !audible {
+                     if t == eq_tap {
++                    if f == 0 {
++                        self.eq.bands[t].publish_dyn();
++                    }
+                         shared.rt.push_eq_sample(0.0);
+                     }
+                     // aún avanzamos delay con silencio para mantener estado estable
+@@ -3465,6 +3469,10 @@ impl Renderer {
+             // El Groove tiene su propio master; el master general se aplica después a todo.
+             let eq_l = self.groove_eq.process(0, self.caja_buf[0][f]);
+             let eq_r = self.groove_eq.process(1, self.caja_buf[1][f]);
++            let (eq_l, eq_r) = self.groove_eq.process_pro(eq_l, eq_r);
++            if eq_tap == crate::clap_gui::GROOVE_BUS && f == 0 {
++                self.groove_eq.publish_dyn();
++            }
+             if eq_tap == crate::clap_gui::GROOVE_BUS {
+                 shared.rt.push_eq_sample((eq_l + eq_r) * 0.5 * groove_gain);
+             }
+diff --git a/engine/src/eq.rs b/engine/src/eq.rs
+index b90a806..e7f6bdc 100644
+--- a/engine/src/eq.rs
++++ b/engine/src/eq.rs
+@@ -5,6 +5,7 @@
+ //! El audio thread no reserva memoria: todo es aritmética sobre arrays fijos.
+ use lanzadera_core::eq_pro::{design, Band, Coeffs, Place, ProEq, Shape, BANDS, SECTIONS};
+ use lanzadera_core::MAX_TRACKS;
++use std::sync::atomic::{AtomicU32, Ordering};
+ 
+ #[derive(Clone, Copy, Default)]
+ pub struct Biquad {
+@@ -132,6 +133,13 @@ fn chain(secs: &mut [Sec], x: f64) -> f64 {
+     secs.iter_mut().fold(x, |y, s| s.run(y))
+ }
+ 
++/// Ganancia dinámica actual (dB, bits de f32) de la pista que se está mirando.
++static LIVE: [AtomicU32; BANDS] = [const { AtomicU32::new(0) }; BANDS];
++
++pub fn live_offset(band: usize) -> f32 {
++    f32::from_bits(LIVE[band].load(Ordering::Relaxed))
++}
++
+ /// Muestras entre recálculos de coeficientes de una banda dinámica.
+ const CONTROL: u32 = 32;
+ 
+@@ -266,6 +274,13 @@ impl TrackEq {
+         }
+     }
+ 
++    /// Publica la ganancia dinámica para la curva en vivo (sin bloqueos).
++    pub fn publish_dyn(&self) {
++        for (slot, d) in LIVE.iter().zip(&self.pro.dy) {
++            slot.store((d.offset as f32).to_bits(), Ordering::Relaxed);
++        }
++    }
++
+     /// EQ Avanzado: necesita el par estéreo para Mid/Side.
+     #[inline]
+     pub fn process_pro(&mut self, l: f32, r: f32) -> (f32, f32) {
+diff --git a/ui/src/eq_pro_window.rs b/ui/src/eq_pro_window.rs
+index 636b563..dea0d55 100644
+--- a/ui/src/eq_pro_window.rs
++++ b/ui/src/eq_pro_window.rs
+@@ -12,24 +12,36 @@ fn f_of(x: f32, r: Rect) -> f32 { 20.0 * 1000f32.powf(((x - r.left()) / r.width(
+ fn y_of(db: f32, r: Rect) -> f32 { r.center().y - db / DB * r.height() * 0.5 }
+ fn db_of(y: f32, r: Rect) -> f32 { ((r.center().y - y) / (r.height() * 0.5) * DB).clamp(-DB, DB) }
+ 
++/// Valor de `open` para el bus Groove.
++pub const GROOVE: u64 = u64::MAX;
++
+ /// `open` guarda el id de la pista, así sobrevive a borrar o mover pistas.
+ pub fn show(ctx: &egui::Context, shared: &SessionShared, open: &mut Option<u64>) {
+     let Some(id) = *open else { return };
+     let found = {
+         let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+-        st.tracks.iter().position(|t| t.id == id).map(|i| (i, st.tracks[i].eq_pro))
++        if id == GROOVE {
++            Some((None, st.groove_eq_pro))
++        } else {
++            st.tracks.iter().position(|t| t.id == id).map(|i| (Some(i), st.tracks[i].eq_pro))
++        }
+     };
+-    let Some((t, mut eq)) = found else { *open = None; return };
++    let Some((track, mut eq)) = found else { *open = None; return };
++    let t = track.unwrap_or(lanzadera_engine::clap_gui::GROOVE_BUS);
++    let title = track.map_or("EQ Avanzado · Groove".to_string(), |i| format!("EQ Avanzado · Pista {}", i + 1));
+     let before = eq;
+     let mut visible = true;
+-    egui::Window::new(format!("EQ Avanzado · Pista {}", t + 1))
++    egui::Window::new(title)
+         .id(egui::Id::new("eq_pro_window"))
+         .open(&mut visible)
+         .default_width(760.0)
+         .resizable(true)
+         .show(ctx, |ui| body(ui, shared, t, &mut eq));
+     if eq != before {
+-        shared.edit(|st| if let Some(tr) = st.tracks.get_mut(t) { tr.eq_pro = eq });
++        shared.edit(|st| match track {
++            None => st.groove_eq_pro = eq,
++            Some(i) => if let Some(tr) = st.tracks.get_mut(i) { tr.eq_pro = eq },
++        });
+     }
+     if !visible { *open = None; }
+ }
+@@ -80,6 +92,21 @@ fn body(ui: &mut egui::Ui, shared: &SessionShared, t: usize, eq: &mut ProEq) {
+         p.add(egui::Shape::line(curve, Stroke::new(width, col)));
+     }
+ 
++    // Verde: respuesta con la reducción dinámica de este instante.
++    if eq.on && eq.bands.iter().any(|b| b.used && b.on && b.is_dynamic()) {
++        let now: Vec<Band> = eq.bands.iter().enumerate().filter(|(_, b)| b.used && b.on).map(|(i, b)| {
++            let extra = if b.is_dynamic() { lanzadera_engine::eq::live_offset(i) } else { 0.0 };
++            Band { gain: (b.gain + extra).clamp(-30.0, 30.0), ..*b }
++        }).collect();
++        let curve: Vec<_> = (0..=r.width() as usize / 2).map(|i| {
++            let x = r.left() + i as f32 * 2.0;
++            let db: f32 = now.iter().map(|b| response_db(b, sr, f_of(x, r))).sum();
++            pos2(x, y_of(db + eq.output_db, r))
++        }).collect();
++        p.add(egui::Shape::line(curve, Stroke::new(1.5, Color32::from_rgb(90, 230, 140))));
++        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
++    }
++
+     let node = |b: &Band| pos2(x_of(b.freq, r), y_of(if b.shape.has_gain() { b.gain } else { 0.0 }, r));
+     let hit = |bands: &[Band; BANDS], at: egui::Pos2| {
+         (0..BANDS).filter(|&i| bands[i].used && node(&bands[i]).distance(at) < 12.0).last()
+@@ -149,7 +176,7 @@ fn body(ui: &mut egui::Ui, shared: &SessionShared, t: usize, eq: &mut ProEq) {
+             }
+             ui.add(egui::DragValue::new(&mut b.q).speed(0.02).range(0.025..=40.0).prefix("Q "));
+             if b.shape.is_cut() {
+-                ui.add(egui::Slider::new(&mut b.order, 1..=8).custom_formatter(|v, _| format!("{} dB/oct", v * 12.0)));
++                ui.add(egui::Slider::new(&mut b.order, 1..=16).custom_formatter(|v, _| format!("{} dB/oct", v * 12.0)));
+             }
+             if ui.button("Borrar").clicked() { b.used = false; }
+         });
+diff --git a/ui/src/view/inspector/track.rs b/ui/src/view/inspector/track.rs
+index 0f9bdd9..cdf2306 100644
+--- a/ui/src/view/inspector/track.rs
++++ b/ui/src/view/inspector/track.rs
+@@ -348,6 +348,9 @@ impl SessionView {
+                 )
+                 .changed();
+         });
++        if ui.button("EQ Avanzado").clicked() {
++            self.eq_pro_open = Some(crate::eq_pro_window::GROOVE);
++        }
+         if changed {
+             eq.low = p.lo;
+             eq.mid = p.mid;

@@ -1369,6 +1369,11 @@ impl SessionView {
                 ));
             }
 
+            if ui.button("EQ Avanzado").clicked() {
+                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                self.eq_pro_open = st.tracks.get(t).map(|tr| tr.id);
+            }
+
             // FX nativos por pista (Echo Delay / Reverb) - estilo analógico
             ui.separator();
             ui.horizontal(|ui| {
@@ -1379,15 +1384,18 @@ impl SessionView {
                     }
                 });
             });
-            let (mut d_on, mut d_mix, mut d_time, mut d_fb, mut d_sync, mut d_pingpong, mut d_width, mut d_sync_mode, mut r_on, mut r_mix, mut r_size, mut r_damp) = {
+            let (mut d_on, mut d_mix, mut d_time, mut d_fb, mut d_sync, mut d_pingpong, mut d_width, mut d_sync_mode,
+                 mut rv_on, mut rv_mix, mut rv_space, mut rv_decay, mut rv_predelay, mut rv_bright, mut rv_width, mut rv_duck, mut rv_freeze, mut rv_style) = {
                 let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 let tr = &st.tracks[t.min(st.tracks.len()-1)];
                 let ed = &tr.echo_delay;
+                let rv = &tr.reverb;
                 (ed.on, ed.dry_wet, ed.delay_l_ms, ed.feedback_pct / 100.0, ed.sync, matches!(ed.channel_mode, lanzadera_core::echo_delay::EchoChannelMode::PingPong), ed.stereo_width, ed.sync_mode,
-                 tr.reverb_on, tr.reverb_mix, tr.reverb_size, tr.reverb_damp)
+                 rv.on, rv.mix_pct, rv.space_s, rv.decay_rate_pct, rv.predelay_ms, rv.brightness_pct, rv.stereo_width_pct, rv.ducking_pct, rv.freeze, rv.style)
             };
             let mut fx_changed = false;
             let mut echo_changed = false;
+            let mut reverb_changed = false;
             egui::Frame::none().fill(theme().panel_raised).rounding(egui::Rounding::same(6.0)).inner_margin(egui::Margin::symmetric(8.0,6.0)).stroke(egui::Stroke::new(1.0, theme().strip_border)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("ECHO DELAY").strong().size(10.0).color(theme().accent_gold));
@@ -1412,18 +1420,26 @@ impl SessionView {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("REVERB").strong().size(10.0).color(theme().accent_gold));
-                    fx_changed |= ui.checkbox(&mut r_on, "On").changed();
-                    if ui.small_button("↗").on_hover_text("Ventana externa Reverb").clicked() {
+                    reverb_changed |= ui.checkbox(&mut rv_on, "On").changed();
+                    reverb_changed |= ui.checkbox(&mut rv_freeze, "Freeze").changed();
+                    egui::ComboBox::from_id_source(("rv_style_insp", t)).selected_text(match rv_style { lanzadera_core::ReverbStyle::Modern=>"Modern", lanzadera_core::ReverbStyle::Vintage=>"Vintage", lanzadera_core::ReverbStyle::Plate=>"Plate" }).show_ui(ui, |ui| {
+                        for (n,v) in [("Modern",lanzadera_core::ReverbStyle::Modern),("Vintage",lanzadera_core::ReverbStyle::Vintage),("Plate",lanzadera_core::ReverbStyle::Plate)] { if ui.selectable_label(rv_style==v,n).clicked(){ rv_style=v; reverb_changed=true; } }
+                    });
+                    if ui.small_button("↗").on_hover_text("Ventana completa de Reverb").clicked() {
                         ui.ctx().memory_mut(|m| { let k=egui::Id::new(("fxwin_reverb", t)); let v=m.data.get_temp::<bool>(k).unwrap_or(false); m.data.insert_temp(k,!v); });
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    fx_changed |= widgets::knob(ui, &mut r_mix, 0.0, 1.0, 0.20, "Mix");
-                    fx_changed |= widgets::knob(ui, &mut r_size, 0.0, 1.0, 0.70, "Size");
-                    fx_changed |= widgets::knob(ui, &mut r_damp, 0.0, 1.0, 0.35, "Damp");
+                    reverb_changed |= widgets::knob(ui, &mut rv_mix, 0.0, 100.0, 30.0, "Mix%");
+                    reverb_changed |= widgets::knob(ui, &mut rv_space, 0.2, 10.0, 1.8, "Space s");
+                    reverb_changed |= widgets::knob(ui, &mut rv_decay, 25.0, 400.0, 100.0, "Decay%");
+                    reverb_changed |= widgets::knob(ui, &mut rv_predelay, 0.0, 500.0, 10.0, "Pre ms");
+                    reverb_changed |= widgets::knob(ui, &mut rv_bright, 0.0, 100.0, 50.0, "Bright");
+                    reverb_changed |= widgets::knob(ui, &mut rv_width, 0.0, 120.0, 100.0, "Width");
+                    reverb_changed |= widgets::knob(ui, &mut rv_duck, 0.0, 100.0, 0.0, "Duck");
                 });
             });
-            if echo_changed || fx_changed {
+            if echo_changed || fx_changed || reverb_changed {
                 shared.edit(|st| {
                     if let Some(tr) = st.tracks.get_mut(t) {
                         if echo_changed {
@@ -1437,17 +1453,22 @@ impl SessionView {
                             ed.sync_mode = d_sync_mode;
                             ed.channel_mode = if d_pingpong { lanzadera_core::echo_delay::EchoChannelMode::PingPong } else { lanzadera_core::echo_delay::EchoChannelMode::Stereo };
                             ed.stereo_width = d_width.clamp(0.0,2.0);
-                            // mantener campos legacy sincronizados
                             tr.delay_on = ed.on; tr.delay_mix = ed.dry_wet; tr.delay_time_ms = ed.delay_l_ms; tr.delay_feedback = (ed.feedback_pct/100.0).clamp(0.0,0.95);
                         }
-                        if fx_changed {
-                            tr.reverb_on = r_on; tr.reverb_mix = r_mix.clamp(0.0,1.0); tr.reverb_size = r_size.clamp(0.0,1.0); tr.reverb_damp = r_damp.clamp(0.0,1.0);
+                        if reverb_changed {
+                            let rv = &mut tr.reverb;
+                            rv.on = rv_on; rv.mix_pct = rv_mix.clamp(0.0,100.0); rv.space_s = rv_space.clamp(0.2,10.0); rv.decay_rate_pct = rv_decay.clamp(25.0,400.0);
+                            rv.predelay_ms = rv_predelay.clamp(0.0,500.0); rv.brightness_pct = rv_bright.clamp(0.0,100.0); rv.stereo_width_pct = rv_width.clamp(0.0,120.0); rv.ducking_pct = rv_duck.clamp(0.0,100.0); rv.freeze = rv_freeze; rv.style = rv_style;
+                            // legacy sync
+                            tr.reverb_on = rv.on; tr.reverb_mix = (rv.mix_pct/100.0).clamp(0.0,1.0); tr.reverb_size = ((rv.space_s-0.2)/9.8).clamp(0.0,1.0); tr.reverb_damp = (1.0 - rv.brightness_pct/100.0).clamp(0.0,1.0);
                         }
+                        let _ = fx_changed;
                     }
                 });
             }
 
             crate::echo_delay_editor::show(ui.ctx(), shared, t);
+            crate::reverb_editor::show(ui.ctx(), shared, t);
 
             // Entrada de audio para grabar loops analógicos
             ui.separator();

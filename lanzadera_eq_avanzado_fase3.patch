@@ -1,0 +1,246 @@
+diff --git a/core/src/audio_state.rs b/core/src/audio_state.rs
+index bb39562..6750c91 100644
+--- a/core/src/audio_state.rs
++++ b/core/src/audio_state.rs
+@@ -78,7 +78,7 @@ impl TrackAudio {
+         eq_high: 0.0,
+         eq_mid_f: 1000.0,
+         eq_mid_q: 0.7,
+-        eq_pro: crate::eq_pro::ProEq { on: false, output_db: 0.0, bands: [crate::eq_pro::Band { used: false, on: true, shape: crate::eq_pro::Shape::Bell, freq: 1000.0, gain: 0.0, q: 1.0, order: 1, place: crate::eq_pro::Place::Stereo }; crate::eq_pro::BANDS] },
++        eq_pro: crate::eq_pro::ProEq { on: false, output_db: 0.0, bands: [crate::eq_pro::Band::DEFAULT; crate::eq_pro::BANDS] },
+         hpf_on: false,
+         lpf_on: false,
+         hpf_hz: 20.0,
+diff --git a/core/src/eq_pro.rs b/core/src/eq_pro.rs
+index 9e992c8..4d3c6d8 100644
+--- a/core/src/eq_pro.rs
++++ b/core/src/eq_pro.rs
+@@ -35,11 +35,23 @@ pub struct Band {
+     /// Pendiente de los cortes en pasos de 12 dB/oct (1..=8).
+     pub order: u8,
+     pub place: Place,
++    /// Dinámica (Bell y shelves): negativo comprime, positivo expande. 0 = apagada.
++    pub range: f32,
++    pub auto_thr: bool,
++    pub threshold: f32,
++    /// 0..1
++    pub attack: f32,
++    pub release: f32,
++}
++
++impl Band {
++    pub const DEFAULT: Band = Band { used: false, on: true, shape: Shape::Bell, freq: 1000.0, gain: 0.0,
++        q: 1.0, order: 1, place: Place::Stereo, range: 0.0, auto_thr: true, threshold: -24.0,
++        attack: 0.5, release: 0.5 };
++    pub fn is_dynamic(&self) -> bool { self.shape.has_gain() && self.range.abs() > 0.05 }
+ }
+ impl Default for Band {
+-    fn default() -> Self {
+-        Band { used: false, on: true, shape: Shape::Bell, freq: 1000.0, gain: 0.0, q: 1.0, order: 1, place: Place::Stereo }
+-    }
++    fn default() -> Self { Band::DEFAULT }
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+diff --git a/engine/src/eq.rs b/engine/src/eq.rs
+index bec8404..b90a806 100644
+--- a/engine/src/eq.rs
++++ b/engine/src/eq.rs
+@@ -3,7 +3,7 @@
+ //! EQ de 3 bandas + HPF/LPF por pista (biquads RBJ, Direct Form I).
+ //! Coeficientes recalculados solo cuando cambian los parámetros.
+ //! El audio thread no reserva memoria: todo es aritmética sobre arrays fijos.
+-use lanzadera_core::eq_pro::{design, Coeffs, Place, ProEq, BANDS, SECTIONS};
++use lanzadera_core::eq_pro::{design, Band, Coeffs, Place, ProEq, Shape, BANDS, SECTIONS};
+ use lanzadera_core::MAX_TRACKS;
+ 
+ #[derive(Clone, Copy, Default)]
+@@ -132,7 +132,83 @@ fn chain(secs: &mut [Sec], x: f64) -> f64 {
+     secs.iter_mut().fold(x, |y, s| s.run(y))
+ }
+ 
++/// Muestras entre recálculos de coeficientes de una banda dinámica.
++const CONTROL: u32 = 32;
++
++#[derive(Clone, Copy, Default)]
++struct Dyn {
++    on: bool,
++    band: Band,
++    sr: f32,
++    det: [Sec; 2],
++    env: f64,
++    /// Nivel medio lento, referencia del umbral automático.
++    slow: f64,
++    atk: f64,
++    rel: f64,
++    slow_c: f64,
++    offset: f64,
++    count: u32,
++}
++
++impl Dyn {
++    fn setup(&mut self, b: &Band, sr: f32, on: bool) {
++        if !on {
++            *self = Dyn::default();
++            return;
++        }
++        (self.on, self.band, self.sr) = (true, *b, sr);
++        // El detector escucha solo la zona que toca la banda.
++        let (shape, q) = match b.shape {
++            Shape::LowShelf => (Shape::HighCut, 0.707),
++            Shape::HighShelf => (Shape::LowCut, 1.0),
++            _ => (Shape::BandPass, b.q),
++        };
++        let mut k = [[0.0; 5]; SECTIONS];
++        design(&Band { shape, q, order: 1, ..*b }, sr, &mut k);
++        for d in &mut self.det {
++            d.k = k[0];
++        }
++        let coef = |ms: f64| (-1000.0 / (ms * sr as f64)).exp();
++        self.atk = coef(0.5 * 400f64.powf(b.attack as f64));
++        self.rel = coef(20.0 * 50f64.powf(b.release as f64));
++        self.slow_c = coef(1500.0);
++    }
++
++    fn current(&self) -> Band {
++        Band { gain: (self.band.gain + self.offset as f32).clamp(-30.0, 30.0), ..self.band }
++    }
++
++    /// Alimenta el detector; devuelve coeficientes nuevos cuando cambia la ganancia.
++    #[inline]
++    fn tick(&mut self, l: f64, r: f64) -> Option<Coeffs> {
++        let x = self.det[0].run(l).abs().max(self.det[1].run(r).abs());
++        let c = if x > self.env { self.atk } else { self.rel };
++        self.env = x + c * (self.env - x);
++        self.slow = self.env + self.slow_c * (self.slow - self.env);
++        self.count += 1;
++        if self.count < CONTROL {
++            return None;
++        }
++        self.count = 0;
++        let db = |v: f64| 20.0 * v.max(1e-9).log10();
++        let level = db(self.env);
++        let thr = if self.band.auto_thr { db(self.slow) } else { self.band.threshold as f64 };
++        // Codo suave: empieza 3 dB bajo el umbral y llega al Range 9 dB por encima.
++        let t = if level < -80.0 { 0.0 } else { ((level - thr + 3.0) / 12.0).clamp(0.0, 1.0) };
++        let target = self.band.range as f64 * t * t * (3.0 - 2.0 * t);
++        if (target - self.offset).abs() < 0.05 {
++            return None;
++        }
++        self.offset = target;
++        let mut k = [[0.0; 5]; SECTIONS];
++        design(&self.current(), self.sr, &mut k);
++        Some(k[0])
++    }
++}
++
+ struct ProRt {
++    dy: [Dyn; BANDS],
+     ch: [[[Sec; SECTIONS]; BANDS]; 2],
+     place: [Place; BANDS],
+     len: [u8; BANDS],
+@@ -147,6 +223,7 @@ impl TrackEq {
+             on: [false; 5],
+             cache: None,
+             pro: Box::new(ProRt {
++                dy: [Dyn::default(); BANDS],
+                 ch: [[[Sec::default(); SECTIONS]; BANDS]; 2],
+                 place: [Place::Stereo; BANDS],
+                 len: [0; BANDS],
+@@ -165,7 +242,11 @@ impl TrackEq {
+         pro.gain = if eq.on { 10f32.powf(eq.output_db / 20.0) } else { 1.0 };
+         for (i, b) in eq.bands.iter().enumerate() {
+             let mut sec = [[0.0; 5]; SECTIONS];
+-            let n = if eq.on && b.used && b.on { design(b, sr, &mut sec) } else { 0 };
++            let live = eq.on && b.used && b.on;
++            pro.dy[i].setup(b, sr, live && b.is_dynamic());
++            // Una banda dinámica conserva su ganancia actual al editarla.
++            let shown = if pro.dy[i].on { pro.dy[i].current() } else { *b };
++            let n = if live { design(&shown, sr, &mut sec) } else { 0 };
+             for c in 0..2 {
+                 for k in 0..SECTIONS {
+                     let q = &mut pro.ch[c][i][k];
+@@ -197,6 +278,21 @@ impl TrackEq {
+                 continue;
+             }
+             let (a, b) = (&mut c0[i][..n], &mut c1[i][..n]);
++            let d = &mut pro.dy[i];
++            if d.on {
++                let (m, s) = ((l + r) * 0.5, (l - r) * 0.5);
++                let (x, y) = match pro.place[i] {
++                    Place::Stereo => (l, r),
++                    Place::Left => (l, l),
++                    Place::Right => (r, r),
++                    Place::Mid => (m, m),
++                    Place::Side => (s, s),
++                };
++                if let Some(k) = d.tick(x, y) {
++                    a[0].k = k;
++                    b[0].k = k;
++                }
++            }
+             match pro.place[i] {
+                 Place::Stereo => (l, r) = (chain(a, l), chain(b, r)),
+                 Place::Left => l = chain(a, l),
+@@ -261,3 +357,28 @@ impl EqBank {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod pro_tests {
++    use super::*;
++
++    fn level(amp: f32, range: f32) -> f32 {
++        let mut eq = ProEq::default();
++        eq.bands[0] = Band { used: true, range, auto_thr: false, threshold: -24.0, ..Band::default() };
++        let mut t = TrackEq::new();
++        t.update_pro(&eq, 48000.0);
++        (0..48000).fold(0.0, |peak, i| {
++            let x = amp * (std::f32::consts::TAU * 1000.0 * i as f32 / 48000.0).sin();
++            let (y, _) = t.process_pro(x, x);
++            if i > 40000 { y.abs().max(peak) } else { peak }
++        })
++    }
++
++    #[test]
++    fn la_dinamica_solo_actua_sobre_el_umbral() {
++        let loud = 20.0 * (level(0.5, -12.0) / 0.5).log10();
++        let quiet = 20.0 * (level(0.01, -12.0) / 0.01).log10();
++        assert!((loud + 12.0).abs() < 1.0, "fuerte: {loud}");
++        assert!(quiet.abs() < 0.1, "suave: {quiet}");
++    }
++}
+diff --git a/ui/src/eq_pro_window.rs b/ui/src/eq_pro_window.rs
+index 60431ad..636b563 100644
+--- a/ui/src/eq_pro_window.rs
++++ b/ui/src/eq_pro_window.rs
+@@ -116,6 +116,11 @@ fn body(ui: &mut egui::Ui, shared: &SessionShared, t: usize, eq: &mut ProEq) {
+     }
+     for (i, b) in eq.bands.iter().enumerate().filter(|(_, b)| b.used) {
+         let col = egui::ecolor::Hsva::new(i as f32 * 0.137 % 1.0, 0.65, if b.on { 0.95 } else { 0.35 }, 1.0);
++        if b.is_dynamic() {
++            let end = pos2(node(b).x, y_of(b.gain + b.range, r));
++            p.line_segment([node(b), end], Stroke::new(2.0, col));
++            p.circle_stroke(end, 3.0, Stroke::new(1.5, col));
++        }
+         p.circle_filled(node(b), 7.0, col);
+         if i == sel { p.circle_stroke(node(b), 10.0, Stroke::new(1.5, Color32::WHITE)); }
+         p.text(node(b), egui::Align2::CENTER_CENTER, i + 1, font.clone(), Color32::BLACK);
+@@ -148,6 +153,16 @@ fn body(ui: &mut egui::Ui, shared: &SessionShared, t: usize, eq: &mut ProEq) {
+             }
+             if ui.button("Borrar").clicked() { b.used = false; }
+         });
++        if b.shape.has_gain() {
++            ui.horizontal(|ui| {
++                ui.label("Dinámica");
++                ui.add(egui::DragValue::new(&mut b.range).speed(0.1).range(-30.0..=30.0).prefix("Range ").suffix(" dB"));
++                ui.checkbox(&mut b.auto_thr, "Umbral auto");
++                ui.add_enabled(!b.auto_thr, egui::DragValue::new(&mut b.threshold).speed(0.2).range(-90.0..=0.0).suffix(" dB"));
++                ui.add(egui::Slider::new(&mut b.attack, 0.0..=1.0).show_value(false).text("Attack"));
++                ui.add(egui::Slider::new(&mut b.release, 0.0..=1.0).show_value(false).text("Release"));
++            });
++        }
+     }
+     ui.data_mut(|d| d.insert_temp(sel_id, sel));
+ }

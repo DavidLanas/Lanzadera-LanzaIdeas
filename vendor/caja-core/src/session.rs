@@ -15,14 +15,16 @@ use crate::timing::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const BARS_CHOICES: [usize; 4] = [1, 2, 4, 8];
+/// Largos de patrón. Los índices 0..3 (1/2/4/8) son los de siempre; 4..7 se añadieron
+/// al final para que "Duplicar compás" pueda crear 3, 5, 6 o 7 sin romper proyectos.
+pub const BARS_CHOICES: [usize; 8] = [1, 2, 4, 8, 3, 5, 6, 7];
 pub const HISTORY_MAX: usize = 10;
 /// v2: rack multi-patrón (cada entrada con seed/genre/swing/human/accent/density propios).
 pub const STATE_VERSION: i64 = 2;
 const ALL_MODS: u32 = (1 << 9) - 1;
 
 pub fn bars_from_idx(i: i32) -> usize {
-    BARS_CHOICES[i.clamp(0, 3) as usize]
+    BARS_CHOICES[i.clamp(0, BARS_CHOICES.len() as i32 - 1) as usize]
 }
 
 pub fn idx_from_bars(b: i32) -> i32 {
@@ -93,6 +95,10 @@ pub struct Session {
     pub last_export: Option<PathBuf>,
     snap: ParamSnap,
     started: bool,
+    /// Si está activo, los compases que se añaden nacen vacíos (sin generar).
+    pub empty_new_bars: bool,
+    /// Por ranura: compases ocultos al acortar, para recuperarlos al volver a alargar.
+    stash: Vec<Option<Pattern>>,
     pub sched_dirty: bool,
     pub state_dirty: bool,
     pub last_serialized: String,
@@ -144,6 +150,8 @@ impl Session {
             last_export: None,
             snap: ParamSnap::default(),
             started: false,
+            empty_new_bars: false,
+            stash: vec![None; crate::pattern_rack::NUM_PATTERNS],
             sched_dirty: true,
             state_dirty: true,
             last_serialized: String::new(),
@@ -188,6 +196,50 @@ impl Session {
     fn regenerate(&mut self) {
         let spec = self.spec(&self.snap);
         self.pattern = generate_pattern(&spec, &self.genres);
+        self.forget_hidden_bars(self.rack.active);
+        self.store_active();
+        self.sched_dirty = true;
+        self.state_dirty = true;
+    }
+
+    fn forget_hidden_bars(&mut self, slot: usize) {
+        if let Some(s) = self.stash.get_mut(slot) {
+            *s = None;
+        }
+    }
+
+    /// Cambia el largo sin tocar los compases que ya existen: solo se generan
+    /// (o se dejan vacíos) los nuevos.
+    fn resize_bars(&mut self) {
+        let new = bars_from_idx(self.snap.bars_idx);
+        let old = self.pattern.bars.clamp(1, MAX_BARS);
+        let slot = self.rack.active.min(self.stash.len() - 1);
+        if new < old {
+            let mut keep = self.pattern.clone();
+            if let Some(prev) = &self.stash[slot] {
+                if prev.bars > old {
+                    copy_steps(prev, &mut keep, old, prev.bars);
+                    keep.bars = prev.bars;
+                }
+            }
+            self.stash[slot] = Some(keep);
+            for row in self.pattern.cell.iter_mut() {
+                row[new * STEPS_PER_BAR..].fill(Cell::default());
+            }
+        } else if new > old {
+            let fresh = if self.empty_new_bars {
+                Pattern::default()
+            } else {
+                generate_pattern(&self.spec(&self.snap), &self.genres)
+            };
+            let hidden = self.stash[slot].as_ref().map_or(0, |p| p.bars);
+            let from_hidden = hidden.clamp(old, new);
+            if let Some(prev) = &self.stash[slot] {
+                copy_steps(prev, &mut self.pattern, old, from_hidden);
+            }
+            copy_steps(&fresh, &mut self.pattern, from_hidden, new);
+        }
+        self.pattern.bars = new;
         self.store_active();
         self.sched_dirty = true;
         self.state_dirty = true;
@@ -248,6 +300,7 @@ impl Session {
         self.store_active();
         let from = self.rack.active;
         self.rack.copy(from, to);
+        self.forget_hidden_bars(to);
         self.state_dirty = true;
         self.message = format!(
             "Copiado → {}{}",
@@ -259,6 +312,7 @@ impl Session {
     /// Borra una ranura del rack (si es la activa, deja la copia de trabajo vacía).
     pub fn clear_pattern_slot(&mut self, index: usize) {
         self.rack.clear(index);
+        self.forget_hidden_bars(index);
         if index == self.rack.active {
             self.pattern = Pattern::default();
             self.phrase.clear();
@@ -314,12 +368,13 @@ impl Session {
         }
         self.snap = p;
         let shapes = p.genre != o.genre
-            || p.bars_idx != o.bars_idx
             || p.density != o.density
             || p.seed != o.seed
             || p.accent != o.accent;
         if shapes {
             self.regenerate(); // también hace store_active
+        } else if p.bars_idx != o.bars_idx {
+            self.resize_bars(); // conserva los compases existentes
         } else {
             // swing/human/bpm: no regenera rejilla, pero sí guarda params del patrón activo
             self.store_active();
@@ -395,6 +450,7 @@ impl Session {
         self.mods = s.mods;
         self.pattern = s.pattern;
         self.snap = s.p;
+        self.forget_hidden_bars(self.rack.active);
         self.started = true;
         self.store_active();
         self.sched_dirty = true;
@@ -461,6 +517,156 @@ impl Session {
             };
         }
         self.touch();
+    }
+
+    // ---- herramientas de edición (fila STEP) ----
+
+    /// Pasos `[first, first+len)` recortados al patrón.
+    fn step_range(&self, first: usize, len: usize) -> std::ops::Range<usize> {
+        let end = first.saturating_add(len).min(self.pattern.steps());
+        first.min(end)..end
+    }
+
+    /// Mueve (o copia) los golpes de una fila a otra dentro del rango. Los golpes
+    /// que ya tenía el destino en otros pasos se conservan.
+    pub fn move_row(&mut self, src: usize, dst: usize, first: usize, len: usize, copy: bool) -> usize {
+        if src >= NUM_PIECES || dst >= NUM_PIECES || src == dst {
+            return 0;
+        }
+        let mut moved = 0;
+        for i in self.step_range(first, len) {
+            let c = self.pattern.cell[src][i];
+            if c.on() {
+                self.pattern.cell[dst][i] = c;
+                if !copy {
+                    self.pattern.cell[src][i] = Cell::default();
+                }
+                moved += 1;
+            }
+        }
+        if moved > 0 {
+            self.touch();
+        }
+        moved
+    }
+
+    pub fn copy_region(&self, pieces: &[usize], first: usize, len: usize) -> StepClip {
+        let range = self.step_range(first, len);
+        StepClip {
+            len: range.len(),
+            rows: pieces
+                .iter()
+                .filter(|&&p| p < NUM_PIECES)
+                .map(|&p| (p, self.pattern.cell[p][range.clone()].to_vec()))
+                .collect(),
+        }
+    }
+
+    pub fn clear_region(&mut self, pieces: &[usize], first: usize, len: usize) {
+        for i in self.step_range(first, len) {
+            for &p in pieces.iter().filter(|&&p| p < NUM_PIECES) {
+                self.pattern.cell[p][i] = Cell::default();
+            }
+        }
+        self.touch();
+    }
+
+    /// Pega desde `first`. Si el portapapeles es de una sola fila, va a `target`.
+    pub fn paste_region(&mut self, clip: &StepClip, first: usize, target: Option<usize>) {
+        let range = self.step_range(first, clip.len);
+        for (piece, cells) in &clip.rows {
+            let p = match target {
+                Some(t) if clip.rows.len() == 1 => t,
+                _ => *piece,
+            };
+            if p < NUM_PIECES {
+                for (i, c) in range.clone().zip(cells) {
+                    self.pattern.cell[p][i] = *c;
+                }
+            }
+        }
+        self.touch();
+    }
+
+    fn bar_is_empty(&self, bar: usize) -> bool {
+        (0..NUM_PIECES).all(|p| {
+            (bar * STEPS_PER_BAR..(bar + 1) * STEPS_PER_BAR).all(|i| !self.pattern.cell[p][i].on())
+        })
+    }
+
+    /// Duplica un compás (`Some`) o todos hasta el último con notas (`None`) en los
+    /// compases vacíos que sigan; si no hay, alarga el patrón. Devuelve
+    /// `(primer compás destino, cuántos)`.
+    pub fn duplicate_bars(&mut self, src: Option<usize>) -> Result<(usize, usize), String> {
+        let bars = self.pattern.bars.clamp(1, MAX_BARS);
+        let (from, count, dst) = match src {
+            Some(b) => {
+                if b >= bars || self.bar_is_empty(b) {
+                    return Err("ese compás está vacío".into());
+                }
+                let dst = (b + 1..bars).find(|&d| self.bar_is_empty(d)).unwrap_or(bars);
+                (b, 1, dst)
+            }
+            None => {
+                let last = (0..bars)
+                    .rev()
+                    .find(|&b| !self.bar_is_empty(b))
+                    .ok_or("no hay notas que duplicar")?;
+                (0, last + 1, last + 1)
+            }
+        };
+        let count = count.min(MAX_BARS.saturating_sub(dst));
+        if count == 0 {
+            return Err(format!("el patrón ya está en el máximo de {MAX_BARS} compases"));
+        }
+        if dst + count > bars {
+            let new = dst + count;
+            for row in self.pattern.cell.iter_mut() {
+                row[bars * STEPS_PER_BAR..].fill(Cell::default());
+            }
+            self.pattern.bars = new;
+            self.snap.bars_idx = idx_from_bars(new as i32);
+            self.forget_hidden_bars(self.rack.active);
+        }
+        for p in 0..NUM_PIECES {
+            let start = from * STEPS_PER_BAR;
+            self.pattern.cell[p].copy_within(start..start + count * STEPS_PER_BAR, dst * STEPS_PER_BAR);
+        }
+        self.touch();
+        Ok((dst, count))
+    }
+
+    /// Repone el patrón de una ranura (deshacer de las herramientas STEP).
+    pub fn restore_pattern(&mut self, slot: usize, pattern: Pattern) {
+        if slot >= self.rack.entries.len() {
+            return;
+        }
+        let bars_idx = idx_from_bars(pattern.bars as i32);
+        self.forget_hidden_bars(slot);
+        if slot == self.rack.active {
+            self.pattern = pattern;
+            self.snap.bars_idx = bars_idx;
+            self.touch();
+        } else {
+            let e = &mut self.rack.entries[slot];
+            e.pattern = pattern;
+            e.params.bars_idx = bars_idx;
+            self.sched_dirty = true;
+            self.state_dirty = true;
+        }
+    }
+
+    /// Edita una celda de una ranura manteniendo al día la copia de trabajo.
+    pub fn set_slot_cell(&mut self, slot: usize, piece: usize, step: usize, cell: Cell) {
+        if slot >= self.rack.entries.len() || piece >= NUM_PIECES || step >= MAX_STEPS {
+            return;
+        }
+        self.rack.entries[slot].pattern.cell[piece][step] = cell;
+        if slot == self.rack.active {
+            self.pattern.cell[piece][step] = cell;
+        }
+        self.sched_dirty = true;
+        self.state_dirty = true;
     }
 
     // ---- mapa de kit ----
@@ -663,6 +869,9 @@ impl Session {
         }
         s.push_str("],\"rack\":");
         s.push_str(&self.rack.to_json_value());
+        if self.empty_new_bars {
+            s.push_str(",\"emptyBars\":1");
+        }
         s.push('}');
         s
     }
@@ -720,7 +929,7 @@ impl Session {
         for h in hist_v {
             let p = ParamSnap {
                 genre: int_field(h, "genre", 0, 4095)? as i32,
-                bars_idx: int_field(h, "bars", 0, 3)? as i32,
+                bars_idx: int_field(h, "bars", 0, 7)? as i32,
                 swing: int_field(h, "swing", 0, 100)? as i32,
                 human: int_field(h, "human", 0, 100)? as i32,
                 density: int_field(h, "density", 0, 100)? as i32,
@@ -771,17 +980,46 @@ impl Session {
         self.mods = mods;
         self.pattern = pattern;
         self.rack = rack;
+        self.stash.iter_mut().for_each(|s| *s = None);
+        // Los parámetros del patrón activo mandan sobre los de la sesión anterior:
+        // si no, al abrir un proyecto se recortaban los compases guardados.
+        let mut snap = cur;
+        if ver >= 2.0 && root.get("rack").is_some() {
+            self.rack.active_entry().params.apply_to_snap(&mut snap);
+        } else {
+            snap.bars_idx = idx_from_bars(self.pattern.bars as i32);
+            self.rack.active_entry_mut().params.bars_idx = snap.bars_idx;
+        }
+        self.snap = snap;
         // Asegurar que el activo refleja la copia de trabajo
         self.store_active();
+        self.empty_new_bars = root.get("emptyBars").and_then(Value::as_f64) == Some(1.0);
         self.history = history;
         self.notes = migrate_notes(notes);
         self.map_index = self.maps.index_of(&map_name).unwrap_or(self.map_index);
-        self.snap = cur;
         self.started = true;
         self.sched_dirty = true;
         self.state_dirty = false;
         self.state_error = None;
         Ok(())
+    }
+}
+
+/// Portapapeles de la rejilla STEP: filas `(pieza, celdas)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepClip {
+    pub len: usize,
+    pub rows: Vec<(usize, Vec<Cell>)>,
+}
+
+/// Copia los compases `[from, to)` de `src` a `dst`.
+fn copy_steps(src: &Pattern, dst: &mut Pattern, from: usize, to: usize) {
+    if from >= to {
+        return;
+    }
+    let r = from * STEPS_PER_BAR..to * STEPS_PER_BAR;
+    for p in 0..NUM_PIECES {
+        dst.cell[p][r.clone()].copy_from_slice(&src.cell[p][r.clone()]);
     }
 }
 

@@ -259,7 +259,7 @@ impl Library {
     /// Posición de `rel` dentro del banco del pad (para resolver un pin).
     pub fn find_in_bank(&self, pad: usize, cap: usize, rel: &str) -> Option<usize> {
         let rel = norm_rel(rel);
-        self.bank(pad, cap).iter().position(|r| *r == rel)
+        self.bank(pad, cap).iter().position(|r| norm_rel(r) == rel)
     }
 
     pub fn total_classified(&self) -> usize {

@@ -22,6 +22,8 @@ pub mod modulation;
 pub mod remote;
 pub mod echo_delay;
 pub mod sampler;
+pub mod eq_pro;
+pub mod reverb;
 pub mod scene;
 pub mod schedule;
 pub mod session;
@@ -53,6 +55,7 @@ pub use sampler::{
     NATIVE_SAMPLER_PATH,
 };
 pub use echo_delay::{EchoDelayAudio, EchoDelayState};
+pub use reverb::{NativeReverbState, ReverbAudio, ReverbStyle, PredelaySync};
 pub use scene::Scene;
 pub use schedule::TripleBuffer;
 pub use session::{

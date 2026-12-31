@@ -2090,6 +2090,9 @@ impl SessionShared {
         // vivo conserva rutas absolutas.
         let mut out = s.clone();
         out.format_version = lanzadera_core::FORMAT_VERSION;
+        if final_save {
+            crate::pad_samples::collect(&mut out.groove_pad_samples, &dir, &audio_dir_name)?;
+        }
         let mut moved: Vec<(usize, usize, String)> = Vec::new();
         let mut moved_arr: Vec<(usize, usize, String)> = Vec::new();
         if final_save {
@@ -2191,6 +2194,10 @@ impl SessionShared {
                 let _ = std::fs::rename(path, format!("{}.bak", path));
             }
             std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+            // El estado vivo pasa a usar las copias del proyecto.
+            s.groove_pad_samples = out.groove_pad_samples.clone();
+            crate::pad_samples::absolutize(&mut s.groove_pad_samples, &dir);
+            crate::pad_samples::adopt(&s.groove_pad_samples);
             // El estado vivo apunta ya a la copia dentro del proyecto (no a /tmp).
             for (t, sc, p) in moved {
                 if let Some(Some(c)) = s.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(sc)) {
@@ -2306,6 +2313,7 @@ impl SessionShared {
             .store(s.groove_follow_playhead, Ordering::Relaxed);
         self.groove_follow_playhead
             .store(s.groove_follow_playhead, Ordering::Relaxed);
+        crate::pad_samples::apply(&self.caja_store, &s.groove_pad_samples);
         self.clear_all_slot_stores();
         self.edit(|st| *st = s);
     }
@@ -2346,6 +2354,9 @@ impl SessionShared {
             .store(s.groove_follow_playhead, Ordering::Relaxed);
         self.groove_follow_playhead
             .store(s.groove_follow_playhead, Ordering::Relaxed);
+
+        crate::pad_samples::absolutize(&mut s.groove_pad_samples, &base_dir);
+        crate::pad_samples::apply(&self.caja_store, &s.groove_pad_samples);
 
         let mut loads = Vec::new();
         let mut midi = Vec::new();

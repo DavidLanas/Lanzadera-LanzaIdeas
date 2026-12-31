@@ -75,6 +75,18 @@ impl SessionView {
                 }
             }
         });
+        let bars = caja_core::session::bars_from_idx(p.bars_idx);
+        if !matches!(bars, 1 | 2 | 4 | 8) {
+            ui.label(egui::RichText::new(format!("Largo actual: {bars} compases")).size(10.0).color(theme().text_dim));
+        }
+        let empty = shared.groove.empty_new_bars();
+        if ui
+            .add(egui::Button::new("Compases nuevos vacíos").fill(if empty { theme().accent } else { theme().panel }))
+            .on_hover_text("Activado: al alargar el patrón, los compases nuevos quedan vacíos. Los existentes nunca se modifican.")
+            .clicked()
+        {
+            shared.groove.set_empty_new_bars(!empty);
+        }
 
         ui.separator();
 
@@ -415,6 +427,16 @@ impl SessionView {
 
         ui.separator();
 
+        // Se aplican al final, ya sin el candado de la biblioteca.
+        let mut manual_pin: Option<Option<String>> = None;
+        let mut reset_pad = false;
+        if g.manual_for(pad_idx).is_some() {
+            reset_pad = ui
+                .button("Restaurar banco de la carpeta")
+                .on_hover_text("Quita las muestras agregadas o editadas a mano en este pad")
+                .clicked();
+        }
+
         // ── Muestras del pad seleccionado ──
         let cell = g.lib.cells.get(pad_idx).cloned().unwrap_or_default();
         let current_pin = g.pins.get(pad_idx).and_then(|p| p.clone());
@@ -460,6 +482,7 @@ impl SessionView {
                                 let full = if pth.is_absolute() { pth.to_path_buf() } else { std::path::PathBuf::from(&root).join(relp) };
                                 audition_path = Some(full.to_string_lossy().to_string());
                             }
+                            manual_pin = Some(pin.as_ref().map(|(_, rel)| rel.clone()));
                             g.set_pin(pad_idx, pin);
                             g.pins_dirty = true;
                             g.dirty = true;
@@ -573,6 +596,17 @@ impl SessionView {
                         g.unassign(&rel);
                     }
                 });
+        }
+        drop(g);
+        if let Some(pin) = manual_pin {
+            shared.set_manual_pin(pad_idx, pin);
+        }
+        if reset_pad {
+            self.history_push_now(shared);
+            shared.reset_pad_samples(pad_idx);
+            self.groove_wave_cache_pad[pad_idx] = usize::MAX;
+            self.groove_wave_cache[pad_idx] = None;
+            self.dirty = true;
         }
     }
 }

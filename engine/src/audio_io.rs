@@ -828,6 +828,8 @@ pub(crate) struct Renderer {
     // Delay nativo Echo (port del plugin echo_clap)
     echo_params: Box<[crate::echo_delay::Params; MAX_TRACKS]>,
     echo_procs: Box<[crate::echo_delay::processor::Processor; MAX_TRACKS]>,
+    // Reverb nativa
+    reverb_procs: Box<[crate::native_reverb::NativeReverbProcessor; MAX_TRACKS]>,
     rv_buf: Vec<f32>,
     rv_pos: [usize; MAX_TRACKS * 4],
     was_playing: bool,
@@ -1067,6 +1069,7 @@ impl Renderer {
             delay_pos: [0usize; MAX_TRACKS],
             echo_params: Box::new(std::array::from_fn(|_| crate::echo_delay::Params::new())),
             echo_procs: Box::new(std::array::from_fn(|_| crate::echo_delay::processor::Processor::new(sample_rate as f32))),
+            reverb_procs: Box::new(std::array::from_fn(|_| crate::native_reverb::NativeReverbProcessor::new(sample_rate))),
             rv_buf: vec![0.0f32; MAX_TRACKS * 4 * 4096],
             rv_pos: [0usize; MAX_TRACKS * 4],
             was_playing: false,
@@ -1676,23 +1679,18 @@ impl Renderer {
             self.sc_supported[i] =
                 shared.track_fx_sidechain_supported[i].load(std::sync::atomic::Ordering::Relaxed);
         }
-        // Hot PDC: si la latencia reportada cambia y cabe en buffer preasignado, aplica sin reinicio.
-        let pdc_max = shared
-            .pdc_samples
-            .load(std::sync::atomic::Ordering::Relaxed) as usize;
-        let pdc_applied = shared
-            .pdc_applied_samples
-            .load(std::sync::atomic::Ordering::Relaxed) as usize;
-        if pdc_max != pdc_applied && pdc_max <= self.pdc_cap {
-            for i in 0..MAX_TRACKS {
-                let v = shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed)
-                    as usize;
-                self.pdc_delay[i] = pdc_max.saturating_sub(v);
-            }
-            shared
-                .pdc_applied_samples
-                .store(pdc_max as u32, std::sync::atomic::Ordering::Relaxed);
+        // Hot PDC: latencia de plugins + EQ en fase lineal de cada pista.
+        let total: [usize; MAX_TRACKS] = std::array::from_fn(|i| {
+            shared.track_latency_samples[i].load(std::sync::atomic::Ordering::Relaxed) as usize
+                + self.eq.bands[i].latency()
+        });
+        let pdc_max = total.iter().copied().max().unwrap_or(0).min(self.pdc_cap);
+        for i in 0..MAX_TRACKS {
+            self.pdc_delay[i] = pdc_max.saturating_sub(total[i]);
         }
+        shared
+            .pdc_applied_samples
+            .store(pdc_max as u32, std::sync::atomic::Ordering::Relaxed);
 
         // Leer el snapshot POD publicado por GrooveKit, sin locks.
         self.caja_kit_live = shared.kit.mix_snapshot();
@@ -1804,6 +1802,7 @@ impl Renderer {
                 hpf_hz: ta.hpf_hz,
                 lpf_hz: ta.lpf_hz,
             });
+            self.eq.bands[t].update_pro(&ta.eq_pro, self.sample_rate as f32);
             let buf = &mut self.bufs[t];
             buf[0][..frames].fill(0.0);
             buf[1][..frames].fill(0.0);
@@ -2840,35 +2839,7 @@ impl Renderer {
                     r *= ng;
                 }
 
-                // Delay nativo Echo se aplica por bloque (post-pass) para preservar calidad.
-                let trk = &audio.tracks[t];
-                if trk.reverb_on && trk.reverb_mix > 0.0001 {
-                    // Reverb simple: 4 combs por pista (estéreo cruzado), RT-safe/preallocado
-                    const COMB_L: [usize; 4] = [1557, 1617, 1491, 1422];
-                    const COMB_R: [usize; 4] = [1277, 1356, 1188, 1116];
-                    let mix = trk.reverb_mix.clamp(0.0, 1.0);
-                    let size = trk.reverb_size.clamp(0.0, 0.98);
-                    let damp = trk.reverb_damp.clamp(0.0, 0.99);
-                    let mut acc_l = 0.0f32;
-                    let mut acc_r = 0.0f32;
-                    let inp = (l + r) * 0.25;
-                    for i in 0..4 {
-                        let base = ((t * 4 + i) * 4096) as usize;
-                        let len = if i % 2 == 0 { COMB_L[i] } else { COMB_R[i] }.min(4095).max(1);
-                        let p = self.rv_pos[t * 4 + i] % len;
-                        let idx = base + p;
-                        let v = self.rv_buf[idx];
-                        // one-pole damping
-                        let nv = inp + v * size * (1.0 - damp * 0.3);
-                        self.rv_buf[idx] = nv;
-                        self.rv_pos[t * 4 + i] = (p + 1) % len;
-                        if i % 2 == 0 { acc_l += v; } else { acc_r += v; }
-                    }
-                    let wet_l = acc_l * 0.5;
-                    let wet_r = acc_r * 0.5;
-                    l = l * (1.0 - mix) + wet_l * mix;
-                    r = r * (1.0 - mix) + wet_r * mix;
-                }
+                // Delay/Reverb nativos se aplican por bloque (post-pass).
 
                 let buf = &mut self.bufs[t];
                 buf[0][f] += l;
@@ -2925,6 +2896,14 @@ impl Renderer {
             p.set(crate::echo_delay::params::P_OUTPUT_GAIN, ed.output_gain_db);
             let [lbuf, rbuf] = &mut self.bufs[t];
             self.echo_procs[t].process(p, &mut lbuf[..frames], &mut rbuf[..frames], audio.tempo as f32);
+        }
+
+        // ── Reverb nativa (por pista, bloque completo) ──
+        for t in 0..n {
+            let rv = &audio.tracks[t].reverb;
+            if !rv.on { continue; }
+            let [lbuf, rbuf] = &mut self.bufs[t];
+            self.reverb_procs[t].process_block(rv, &mut lbuf[..frames], &mut rbuf[..frames], frames, audio.tempo as f32);
         }
 
         // ── Note FX CLAP: transforman las notas de la pista ANTES del instrumento ──
@@ -3390,6 +3369,7 @@ impl Renderer {
 
         // EQ, mute y solo del bus Groove (después de sus inserts).
         let ge = audio.groove_eq;
+        self.groove_eq.update_pro(&audio.groove_eq_pro, self.sample_rate as f32);
         self.groove_eq.update(EqParams {
             sr: self.sample_rate as f32,
             low: ge.low,
@@ -3427,6 +3407,9 @@ impl Renderer {
                 let (gl, gr, audible) = self.gains[t];
                 if !audible {
                     if t == eq_tap {
+                    if f == 0 {
+                        self.eq.bands[t].publish_dyn();
+                    }
                         shared.rt.push_eq_sample(0.0);
                     }
                     // aún avanzamos delay con silencio para mantener estado estable
@@ -3448,6 +3431,8 @@ impl Renderer {
                 };
                 let mut l = self.eq.bands[t].process(0, in_l);
                 let mut r = self.eq.bands[t].process(1, in_r);
+                let bufs = &self.bufs;
+                (l, r) = self.eq.bands[t].process_pro(l, r, |n| bufs.get(n).map_or((0.0, 0.0), |b| (b[0][f], b[1][f])));
                 if t == eq_tap {
                     shared.rt.push_eq_sample((l + r) * 0.5);
                 }
@@ -3480,6 +3465,11 @@ impl Renderer {
             // El Groove tiene su propio master; el master general se aplica después a todo.
             let eq_l = self.groove_eq.process(0, self.caja_buf[0][f]);
             let eq_r = self.groove_eq.process(1, self.caja_buf[1][f]);
+            let bufs = &self.bufs;
+            let (eq_l, eq_r) = self.groove_eq.process_pro(eq_l, eq_r, |n| bufs.get(n).map_or((0.0, 0.0), |b| (b[0][f], b[1][f])));
+            if eq_tap == crate::clap_gui::GROOVE_BUS && f == 0 {
+                self.groove_eq.publish_dyn();
+            }
             if eq_tap == crate::clap_gui::GROOVE_BUS {
                 shared.rt.push_eq_sample((eq_l + eq_r) * 0.5 * groove_gain);
             }

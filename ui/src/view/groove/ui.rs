@@ -549,9 +549,9 @@ impl SessionView {
                                 ui.vertical(|ui| {
                                     ui.label(egui::RichText::new("BARS").size(9.0).color(theme().text_dim));
                                     const GM_BARS_LOCAL: [&str; 4] = ["1", "2", "4", "8"];
-                                    let bars_idx = p.bars_idx.min(3) as usize;
+                                    let bars_idx = p.bars_idx.max(0) as usize;
                                     let br = egui::ComboBox::from_id_source("gm_bars_main")
-                                        .selected_text(GM_BARS_LOCAL[bars_idx])
+                                        .selected_text(caja_core::session::bars_from_idx(p.bars_idx).to_string())
                                         .width(48.0)
                                         .show_ui(ui, |ui| {
                                             for (i, lbl) in GM_BARS_LOCAL.iter().enumerate() {
@@ -800,6 +800,7 @@ impl SessionView {
                                                 shared.caja_store.set_bank_len(i, 1);
                                                 shared.kit.set_active_slot(i, 0);
                                                 shared.kit.set_pin(i, None);
+                                                shared.set_pad_sample(i, Some(path.clone()));
                                                 // Invalidar cache de waveform del pad.
                                                 self.groove_wave_cache_pad[i] = usize::MAX;
                                                 self.groove_wave_cache[i] = None;
@@ -1734,7 +1735,8 @@ impl SessionView {
             .load(std::sync::atomic::Ordering::Relaxed);
 
         // ── Cabecera ──
-        ui.horizontal(|ui| {
+        let visible = super::step_tools::visible_pattern_steps(first, cols, pattern.steps());
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .selectable_label(self.groove_view == 0 && !self.groove_event, "Piano Roll")
                 .clicked()
@@ -1916,21 +1918,32 @@ impl SessionView {
             if ui.button("🔄").on_hover_text("Regenerar").clicked() {
                 shared.groove.reroll(true);
             }
+            ui.separator();
+            self.groove_step_toolbar(ui, shared, visible);
         });
         ui.label(egui::RichText::new(
-            "Clic: golpe (repetido) · Rueda central: golpe único (no repetido) · Arrastre vertical: velocidad · Clic derecho: ghost · SHIFT+◀▶ en MK3: cambiar vista"
+            "Clic: golpe (repetido) · Rueda central: golpe único (no repetido) · Arrastre vertical: velocidad · Clic derecho: ghost · SHIFT+◀▶ en MK3: cambiar vista · Arrastra el nombre de la fila (o SHIFT+arrastre) para mover sus golpes; con CTRL al soltar, copiar"
         ).color(theme().text_dim).size(10.0));
         ui.add_space(4.0);
 
         // ── Filas: en Rack/EVENT solo la celda elegida; en Roll todas ──
         let used = |pc: usize| (0..total_steps).any(|s| pattern.cell[pc][s].on());
-        let rows: Vec<usize> = if rack_like {
+        let mut rows: Vec<usize> = if rack_like {
             vec![self.groove_sel_pad.min(PAD_ORDER.len() - 1)]
         } else {
             (0..PAD_ORDER.len())
                 .filter(|&r| self.groove_show_all || used(PAD_ORDER[r]) || r == self.groove_sel_pad)
                 .collect()
         };
+
+        // Mientras se arrastra una fila, las demás aparecen al final como destino.
+        if self.groove_row_drag.is_some() {
+            for r in 0..PAD_ORDER.len() {
+                if !rows.contains(&r) {
+                    rows.push(r);
+                }
+            }
+        }
 
         let name_w = 104.0;
         let rh = if rack_like { 46.0 } else { 17.0 };
@@ -1980,6 +1993,17 @@ impl SessionView {
                         col,
                     );
                 }
+
+                // Fila bajo el cursor: sus golpes visibles quedan seleccionados.
+                let row_at = |pos: Pos2| -> Option<usize> {
+                    if !paint.clip_rect().contains(pos) || pos.y < y0 || pos.x < outer.min.x || pos.x > x0 + grid_w {
+                        return None;
+                    }
+                    rows.get(((pos.y - y0) / rh) as usize).map(|&pad| PAD_ORDER[pad])
+                };
+                let pointer = ui.input(|i| i.pointer.latest_pos());
+                let hover_pc = pointer.filter(|_| ui.ui_contains_pointer()).and_then(row_at);
+                let focus_pc = self.groove_row_drag.or(hover_pc);
 
                 for (r, &pad) in rows.iter().enumerate() {
                     let pc = PAD_ORDER[pad];
@@ -2088,6 +2112,9 @@ impl SessionView {
                         if is_active {
                             paint.rect_stroke(slot, 2.0, Stroke::new(1.5, theme().accent));
                         }
+                        if focus_pc == Some(pc) && cell.on() {
+                            paint.rect_stroke(slot, 2.0, Stroke::new(1.5, egui::Color32::WHITE));
+                        }
                     }
                     for c in 0..=cols {
                         let st = first + c;
@@ -2145,7 +2172,39 @@ impl SessionView {
                 };
                 let resp = ui.interact(grid, ui.id().with("gm_grid"), Sense::click_and_drag());
                 let names = Rect::from_min_size(outer.min, vec2(name_w, head_h + grid_h));
-                let nresp = ui.interact(names, ui.id().with("gm_names"), Sense::click());
+                let nresp = ui.interact(names, ui.id().with("gm_names"), Sense::click_and_drag());
+                let shift = ui.input(|i| i.modifiers.shift);
+                let row_drag_start = (nresp.drag_started_by(egui::PointerButton::Primary)
+                    || (shift && resp.drag_started_by(egui::PointerButton::Primary)))
+                .then(|| ui.input(|i| i.pointer.press_origin()).and_then(row_at))
+                .flatten();
+                if let Some(pc) = row_drag_start {
+                    self.groove_row_drag = Some(pc);
+                    let pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
+                    self.groove_select_pad(shared, pad);
+                }
+                if let Some(src) = self.groove_row_drag {
+                    let dst = pointer.and_then(row_at);
+                    let (released, down, copy) = ui.input(|i| {
+                        (i.pointer.any_released(), i.pointer.primary_down(), i.modifiers.command)
+                    });
+                    if let (Some(pos), Some(dst)) = (pointer, dst) {
+                        let name = |pc| groove_pad_name(PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0));
+                        ui.painter().text(
+                            pos + vec2(14.0, -10.0),
+                            Align2::LEFT_BOTTOM,
+                            format!("{} {} → {}", if copy { "Copiar" } else { "Mover" }, name(src), name(dst)),
+                            FontId::proportional(12.0),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                    if released || !down {
+                        if let Some(dst) = dst.filter(|_| released) {
+                            self.step_move_row(shared, (src, dst), visible, copy);
+                        }
+                        self.groove_row_drag = None;
+                    }
+                }
                 if nresp.clicked() {
                     if let Some(pos) = nresp.interact_pointer_pos() {
                         if pos.y >= y0 {
@@ -2157,7 +2216,7 @@ impl SessionView {
                     }
                 }
                 let pat_steps = pattern.steps().max(1);
-                if resp.drag_started_by(egui::PointerButton::Primary) {
+                if !shift && resp.drag_started_by(egui::PointerButton::Primary) {
                     if let Some((pc, st)) = ui.input(|i| i.pointer.press_origin()).and_then(cell_at)
                     {
                         let stp = st % pat_steps;
@@ -2345,6 +2404,7 @@ impl SessionView {
         let slot = shared.kit.snapshot_live().get(pad).map(|l| l.slot as usize).unwrap_or(0);
         if let Some(sample) = shared.caja_store.load_sample(pad, slot) {
             self.groove_pad_clipboard = Some(sample);
+            self.groove_pad_clipboard_path = shared.pad_sample_path(pad, slot);
             self.msg = format!("Pad {} copiado", pad + 1);
         } else {
             self.msg = "Pad vacío (nada que copiar)".into();
@@ -2361,6 +2421,8 @@ impl SessionView {
         }
         self.history_push_now(shared);
         self.groove_pad_clipboard = sample;
+        self.groove_pad_clipboard_path = shared.pad_sample_path(pad, slot);
+        shared.set_pad_sample(pad, None);
         shared.caja_store.set_bank_len(pad, 0);
         shared.kit.set_pin(pad, None);
         self.groove_wave_cache_pad[pad] = usize::MAX;
@@ -2380,6 +2442,9 @@ impl SessionView {
         shared.caja_store.set_bank_len(pad, 1);
         shared.kit.set_active_slot(pad, 0);
         shared.kit.set_pin(pad, None);
+        if let Some(path) = self.groove_pad_clipboard_path.clone() {
+            shared.set_pad_sample(pad, Some(path));
+        }
         self.groove_wave_cache_pad[pad] = usize::MAX;
         self.groove_wave_cache[pad] = None;
         self.dirty = true;
@@ -2394,11 +2459,15 @@ impl SessionView {
             return;
         };
         let dst = (pad + 1) % 16;
+        let path = shared.pad_sample_path(pad, slot);
         self.history_push_now(shared);
         shared.caja_store.store_sample(dst, 0, sample);
         shared.caja_store.set_bank_len(dst, 1);
         shared.kit.set_active_slot(dst, 0);
         shared.kit.set_pin(dst, None);
+        if path.is_some() {
+            shared.set_pad_sample(dst, path);
+        }
         self.groove_wave_cache_pad[dst] = usize::MAX;
         self.groove_wave_cache[dst] = None;
         self.dirty = true;

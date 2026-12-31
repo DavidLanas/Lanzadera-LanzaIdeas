@@ -107,6 +107,8 @@ pub struct Track {
     /// Q de la campana del mid (ProQ-style). Más alto = más estrecho.
     #[serde(default = "def_eq_mid_q")]
     pub eq_mid_q: f32,
+    #[serde(default)]
+    pub eq_pro: crate::eq_pro::ProEq,
     pub hpf_on: bool,
     pub lpf_on: bool,
     /// Cortes del EQ gráfico (Fase 3). serde(default) = proyectos viejos siguen cargando.
@@ -191,6 +193,10 @@ pub struct Track {
     pub reverb_size: f32,
     #[serde(default = "def_reverb_damp")]
     pub reverb_damp: f32,
+
+    /// Reverb nativa (nueva). Fuente de verdad.
+    #[serde(default)]
+    pub reverb: crate::reverb::NativeReverbState,
     // ── Arranger (formato v4; serde default = proyectos antiguos) ──
     /// Identidad estable de pista para clips de arranger/routing, independiente del índice.
     #[serde(default)]
@@ -258,6 +264,7 @@ impl Default for Track {
             eq_high: 0.0,
             eq_mid_f: 1000.0,
             eq_mid_q: 0.7,
+            eq_pro: Default::default(),
             hpf_on: false,
             lpf_on: false,
             hpf_hz: 20.0,
@@ -290,6 +297,7 @@ impl Default for Track {
             reverb_mix: 0.20,
             reverb_size: 0.70,
             reverb_damp: 0.35,
+            reverb: crate::reverb::NativeReverbState::default(),
             id: 0,
             height: 0.0,
             folded: false,

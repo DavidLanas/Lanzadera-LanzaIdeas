@@ -273,7 +273,7 @@ impl PatternRack {
                 & ALL_MODS_MASK;
             e.params = PatternParams {
                 genre: int_or(item, "genre", 0, 4095, 1),
-                bars_idx: int_or(item, "bars", 0, 3, 1),
+                bars_idx: int_or(item, "bars", 0, 7, 1),
                 swing: int_or(item, "swing", 0, 100, 0),
                 human: int_or(item, "human", 0, 100, 14),
                 density: int_or(item, "density", 0, 100, 50),

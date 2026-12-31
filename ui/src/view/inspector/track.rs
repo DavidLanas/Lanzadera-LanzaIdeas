@@ -348,6 +348,9 @@ impl SessionView {
                 )
                 .changed();
         });
+        if ui.button("EQ Avanzado").clicked() {
+            self.eq_pro_open = Some(crate::eq_pro_window::GROOVE);
+        }
         if changed {
             eq.low = p.lo;
             eq.mid = p.mid;

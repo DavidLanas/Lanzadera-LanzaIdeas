@@ -373,6 +373,7 @@ impl SessionView {
         let before_sig = audio_sig(&shared.state.lock().unwrap_or_else(|e| e.into_inner()));
         let after_audio = audio_map(&st);
         let restart_audio = audio_sig(&st) != before_sig;
+        lanzadera_engine::pad_samples::apply(&shared.caja_store, &st.groove_pad_samples);
         shared.edit(|cur| *cur = st);
         if restart_audio {
             shared

@@ -4,6 +4,7 @@
 pub mod arranger;
 pub mod bitwig;
 pub mod lcd;
+pub mod eq_pro_window;
 pub mod eq_view;
 pub mod icons;
 pub mod piano_roll;
@@ -17,6 +18,7 @@ pub use view::SessionView;
 /// Ventanas flotantes de parámetros de plugin (Fase 3H).
 pub mod plugin_window;
 pub mod echo_delay_editor;
+pub mod reverb_editor;
 pub mod native_sampler_editor;
 
 // ── Patches Lanzadera ──

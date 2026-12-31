@@ -688,6 +688,13 @@ pub struct SessionView {
     pub groove_pat_name: String,
     pub groove_sel_pad: usize,
     pub groove_pad_clipboard: Option<std::sync::Arc<lanzadera_engine::caja_drums::sample::Sample>>,
+    /// Archivo de origen de la muestra copiada (para guardarla en el proyecto).
+    pub groove_pad_clipboard_path: Option<String>,
+    /// STEP: portapapeles, alcance, fila arrastrada y deshacer.
+    pub groove_step_clipboard: Option<caja_core::session::StepClip>,
+    pub groove_step_all_rows: bool,
+    pub groove_row_drag: Option<usize>,
+    pub groove_step_undo: Vec<(usize, caja_core::pattern::Pattern)>,
     pub groove_window_rect: egui::Rect,
     pub groove_window_hovered: bool,
     /// Visibilidad de Clip Launch y Mixer antes de abrir Groove Machine,
@@ -837,6 +844,8 @@ pub struct SessionView {
     pub plugin_windows: PluginWindows,
     pub pending_native_gui: Vec<usize>,
     pub groove_sequencer_open: bool,
+    /// Id de la pista con la ventana del EQ Avanzado abierta.
+    pub eq_pro_open: Option<u64>,
     /// Portapapeles interno de clips (copiar/pegar/cortar).
     pub clip_clipboard: Option<ClipClipboard>,
     pub track_clipboard: Option<TrackClipboard>,
@@ -897,6 +906,11 @@ impl Default for SessionView {
             groove_pat_name: String::new(),
             groove_sel_pad: 0,
             groove_pad_clipboard: None,
+            groove_pad_clipboard_path: None,
+            groove_step_clipboard: None,
+            groove_step_all_rows: false,
+            groove_row_drag: None,
+            groove_step_undo: Vec::new(),
             groove_window_rect: egui::Rect::NOTHING,
             groove_window_hovered: false,
             groove_restored_views: None,
@@ -1035,6 +1049,7 @@ impl Default for SessionView {
             plugin_windows: PluginWindows::default(),
             pending_native_gui: Vec::new(),
             groove_sequencer_open: false,
+            eq_pro_open: None,
             clip_clipboard: None,
             track_clipboard: None,
             window_layout_apply_frames: 0,
@@ -1715,6 +1730,7 @@ impl SessionView {
         self.poll_dialog(shared);
         self.path_prompt_window(ctx, shared);
         self.help_windows(ctx);
+        crate::eq_pro_window::show(ctx, shared, &mut self.eq_pro_open);
         // ── Ventanas flotantes de plugins (Fase 3H) ──
         let native_reqs = self.plugin_windows.show(ctx, shared);
         self.pending_native_gui.extend(native_reqs);

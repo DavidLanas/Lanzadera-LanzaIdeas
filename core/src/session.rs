@@ -120,6 +120,24 @@ pub struct GroovePadSlotState {
     pub mode: u8,
 }
 
+/// Muestras puestas a mano en un pad (arrastrar, menú del Browser, pegar, editar).
+/// Se guardan en el proyecto y el cargador las reaplica sobre la carpeta activa.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct GroovePadSamples {
+    pub pad: usize,
+    /// true = el banco son solo `paths`; false = se suman al banco de la carpeta.
+    #[serde(default)]
+    pub replace: bool,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// `(original, editada)`: muestras modificadas en el editor del pad.
+    #[serde(default)]
+    pub edits: Vec<(String, String)>,
+    /// Muestra fijada propia del proyecto (para rutas fuera de la carpeta).
+    #[serde(default)]
+    pub pin: Option<String>,
+}
+
 /// Preset de Groove Machine guardado dentro del proyecto (.lanzadera).
 /// `json` es el estado completo serializado por GrooveModel::to_json().
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -225,6 +243,9 @@ pub struct SessionState {
     // Los defaults permiten seguir cargando proyectos creados antes de estos campos.
     #[serde(default)]
     pub groove_json: String,
+    /// Inserciones y ediciones manuales de muestras por pad.
+    #[serde(default)]
+    pub groove_pad_samples: Vec<GroovePadSamples>,
     #[serde(default)]
     pub groove_view: u8,
     #[serde(default)]
@@ -268,6 +289,8 @@ pub struct SessionState {
     pub groove_solo: bool,
     #[serde(default)]
     pub groove_eq: GrooveEq,
+    #[serde(default)]
+    pub groove_eq_pro: crate::eq_pro::ProEq,
     /// FX globales del bus Groove: PITCH (tape/varispeed), MOD (filtro), PERFORM (delay/stutter).
     #[serde(default = "default_groove_fx_pitch")]
     pub groove_fx_pitch: f32,
@@ -392,6 +415,7 @@ impl Default for SessionState {
             groove_enabled: true,
             ctrl_mode: 0,
             device_params: [0.5; 8],
+            groove_pad_samples: Vec::new(),
             groove_json: String::new(),
             groove_view: 0,
             groove_bar: 0,
@@ -410,6 +434,7 @@ impl Default for SessionState {
             groove_mute: false,
             groove_solo: false,
             groove_eq: GrooveEq::default(),
+            groove_eq_pro: Default::default(),
             groove_fx_pitch: 0.5,
             groove_fx_filter: 0.5,
             groove_fx_perform: 0.0,

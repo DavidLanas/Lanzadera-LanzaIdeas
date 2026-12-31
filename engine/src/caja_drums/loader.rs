@@ -35,6 +35,7 @@ use caja_core::pieces::{CH, CH2, KICK, KICK2, OH, OH2, PAD_ORDER, PIECES, SN2, S
 use crate::caja_drums::library_state;
 use crate::caja_drums::sample::Sample;
 use crate::caja_drums::store::CajaStore;
+use lanzadera_core::session::GroovePadSamples;
 
 /// Cola lock-free de requests de carga (audio → loader).
 pub struct RequestQueue {
@@ -155,6 +156,8 @@ impl CajaLoader {
                 return;
             }
 
+            shared.lock().unwrap_or_else(|e| e.into_inner()).loading = true;
+
             // ── Configuración viva (la UI puede cambiarla en caliente) ──
             let (root_req, assign, cap, max_len) = {
                 let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -183,6 +186,10 @@ impl CajaLoader {
                     g.loaded = [0; NUM_PADS];
                     g.files.clear();
                 }
+                // Las muestras manuales usan rutas propias: cargan igual.
+                for pad in 0..NUM_PADS {
+                    Self::load_pad(&store, &shared, &base, pad, Vec::new(), cap);
+                }
                 Self::wait_dirty(&store, &shared, &stop);
                 continue;
             }
@@ -192,7 +199,19 @@ impl CajaLoader {
             // ── Modo 1: carpetas numeradas 00/..24/ (override manual) ──
             let has_pad_dirs = (0..NUM_PADS).any(|p| base.join(format!("{:02}", p)).is_dir());
             if has_pad_dirs {
-                let per_pad = Self::load_numbered(&store, &stop, &base, cap);
+                let mut per_pad = [0usize; NUM_PADS];
+                for pad in 0..NUM_PADS {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let dir = base.join(format!("{:02}", pad));
+                    let files = if dir.is_dir() {
+                        Self::audio_files(&dir).into_iter().take(cap).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    per_pad[pad] = Self::load_pad(&store, &shared, &base, pad, files, cap);
+                }
                 let total: usize = per_pad.iter().sum();
                 {
                     let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -242,15 +261,19 @@ impl CajaLoader {
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                for (slot, rel) in lib.bank(pad, cap).iter().enumerate() {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    if let Some(s) = decode_to_sample(&base.join(rel)) {
-                        store.store_sample(pad, slot, Arc::new(s));
-                        loaded += 1;
-                        per_pad[pad] += 1;
-                    }
+                let files = lib.bank(pad, cap).iter().map(|rel| base.join(rel)).collect();
+                per_pad[pad] = Self::load_pad(&store, &shared, &base, pad, files, cap);
+                loaded += per_pad[pad];
+                // Reflejar lo manual en la lista del Inspector.
+                let g = shared.lock().unwrap_or_else(|e| e.into_inner());
+                if g.manual_for(pad).is_some() {
+                    lib.cells[pad] = g.bank_paths[pad]
+                        .iter()
+                        .map(|p| match Path::new(p).strip_prefix(&base) {
+                            Ok(rel) => rel.to_string_lossy().into_owned(),
+                            Err(_) => p.clone(),
+                        })
+                        .collect();
                 }
             }
 
@@ -289,6 +312,8 @@ impl CajaLoader {
         shared: &Arc<std::sync::Mutex<library_state::GrooveLibrary>>,
         stop: &Arc<std::sync::atomic::AtomicBool>,
     ) {
+        shared.lock().unwrap_or_else(|e| e.into_inner()).loading = false;
+        Self::resolve_pins(store, shared);
         loop {
             if stop.load(Ordering::Relaxed) {
                 return;
@@ -316,10 +341,18 @@ impl CajaLoader {
             return;
         }
         for pad in 0..NUM_PADS {
-            let pin = g.pins[pad].clone();
+            let manual = g.manual_for(pad).cloned();
+            let pin = match manual.as_ref().and_then(|m| m.pin.clone()) {
+                Some(p) => Some((0, p)),
+                None => g.pins[pad].clone(),
+            };
             let idx = match &pin {
                 Some((hint, rel)) => {
-                    if g.numbered {
+                    if manual.is_some() {
+                        g.lib.find_in_bank(pad, g.bank_cap, rel).or_else(|| {
+                            g.bank_paths[pad].iter().position(|p| p == rel)
+                        })
+                    } else if g.numbered {
                         // Bancos por carpetas numeradas: vale el índice guardado.
                         let n = g.loaded[pad];
                         if n > 0 && *hint < n {
@@ -334,39 +367,44 @@ impl CajaLoader {
                 None => None,
             };
             store.pin_idx[pad].store(idx.map(|i| i as i32).unwrap_or(-1), Ordering::Relaxed);
-            store.pin_missing[pad].store(pin.is_some() && idx.is_none(), Ordering::Relaxed);
+            // Un pin global que no está en un banco manual no debe silenciar el pad.
+            let missing = manual.is_none() && pin.is_some() && idx.is_none();
+            store.pin_missing[pad].store(missing, Ordering::Relaxed);
         }
         g.pins_dirty = false;
     }
 
-    /// Modo de carpetas numeradas: cada `NN/` es el banco del pad NN.
-    fn load_numbered(
+    /// Carga el banco de un pad aplicando lo que el usuario puso a mano.
+    /// Devuelve cuántas muestras quedaron cargadas.
+    fn load_pad(
         store: &Arc<CajaStore>,
-        stop: &Arc<std::sync::atomic::AtomicBool>,
+        shared: &Arc<std::sync::Mutex<library_state::GrooveLibrary>>,
         base: &Path,
+        pad: usize,
+        files: Vec<PathBuf>,
         cap: usize,
-    ) -> [usize; NUM_PADS] {
-        let mut per_pad = [0usize; NUM_PADS];
-        for pad in 0..NUM_PADS {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            let pad_dir = base.join(format!("{:02}", pad));
-            if !pad_dir.is_dir() {
-                continue;
-            }
-            let entries = Self::audio_files(&pad_dir);
-            for (idx, path) in entries.iter().enumerate().take(cap) {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                if let Some(s) = decode_to_sample(path) {
-                    store.store_sample(pad, idx, Arc::new(s));
-                    per_pad[pad] += 1;
-                }
+    ) -> usize {
+        // Se lee justo antes de cargar: la UI puede cambiarlo durante el escaneo.
+        let manual = shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .manual_for(pad)
+            .cloned();
+        let bank = manual_bank(files, base, manual.as_ref(), cap);
+        let mut paths = Vec::with_capacity(bank.len());
+        for (path, original) in bank {
+            let sample = decode_to_sample(&path).or_else(|| decode_to_sample(&original));
+            if let Some(s) = sample {
+                store.store_sample(pad, paths.len(), Arc::new(s));
+                paths.push(path.to_string_lossy().into_owned());
             }
         }
-        per_pad
+        let n = paths.len();
+        if manual.is_some() {
+            store.set_bank_len(pad, n);
+        }
+        shared.lock().unwrap_or_else(|e| e.into_inner()).bank_paths[pad] = paths;
+        n
     }
 
     /// Recoge rutas relativas al `base` (hasta profundidad 4).
@@ -405,6 +443,29 @@ impl Drop for CajaLoader {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
+}
+
+/// Banco final de un pad como `(archivo a cargar, archivo original)`.
+fn manual_bank(
+    files: Vec<PathBuf>,
+    base: &Path,
+    manual: Option<&GroovePadSamples>,
+    cap: usize,
+) -> Vec<(PathBuf, PathBuf)> {
+    let Some(m) = manual else {
+        return files.into_iter().map(|p| (p.clone(), p)).collect();
+    };
+    let extra: Vec<PathBuf> = m.paths.iter().take(cap).map(|p| base.join(p)).collect();
+    let keep = if m.replace { 0 } else { cap - extra.len() };
+    files
+        .into_iter()
+        .take(keep)
+        .chain(extra)
+        .map(|p| {
+            let edited = m.edits.iter().find(|(o, _)| Path::new(o) == p);
+            (edited.map_or_else(|| p.clone(), |(_, e)| PathBuf::from(e)), p)
+        })
+        .collect()
 }
 
 pub fn decode_sample_path(path: &Path) -> Option<Sample> {
@@ -508,6 +569,28 @@ fn probe_duration_ms(path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lo_manual_reemplaza_o_se_suma_al_banco_de_la_carpeta() {
+        let base = Path::new("/kit");
+        let files: Vec<PathBuf> = vec!["/kit/a.wav".into(), "/kit/b.wav".into()];
+        let names = |m: &GroovePadSamples, cap| -> Vec<String> {
+            manual_bank(files.clone(), base, Some(m), cap)
+                .into_iter()
+                .map(|(p, _)| p.to_string_lossy().into_owned())
+                .collect()
+        };
+        let mut m = GroovePadSamples {
+            paths: vec!["/otra/x.wav".into()],
+            ..Default::default()
+        };
+        assert_eq!(names(&m, 8), ["/kit/a.wav", "/kit/b.wav", "/otra/x.wav"]);
+        assert_eq!(names(&m, 2), ["/kit/a.wav", "/otra/x.wav"]);
+        m.edits.push(("/kit/a.wav".into(), "/p/a_edit.wav".into()));
+        assert_eq!(names(&m, 8)[0], "/p/a_edit.wav");
+        m.replace = true;
+        assert_eq!(names(&m, 8), ["/otra/x.wav"]);
+    }
 
     #[test]
     fn accent_pads_mirror_base_samples_rotated() {

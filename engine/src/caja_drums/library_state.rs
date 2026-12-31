@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use caja_core::kit::NUM_PADS;
 use caja_core::library::{Library, DEFAULT_BANK, MAX_BANK, MIN_BANK};
+use lanzadera_core::session::GroovePadSamples;
 
 /// Duración máxima por defecto: 4 s deja pasar crashes/rides largos
 /// pero excluye la mayoría de loops de batería completa.
@@ -53,6 +54,12 @@ pub struct GrooveLibrary {
     pub favs: Vec<String>,
     /// Historial de carpetas de samples usadas (más reciente primero).
     pub recent_roots: Vec<String>,
+    /// Muestras manuales del proyecto abierto (no van al .cfg global).
+    pub manual: Vec<GroovePadSamples>,
+    /// Ruta completa de cada muestra cargada, por pad y posición del banco.
+    pub bank_paths: [Vec<String>; NUM_PADS],
+    /// true mientras el cargador reconstruye los bancos.
+    pub loading: bool,
 }
 
 impl Default for GrooveLibrary {
@@ -74,6 +81,9 @@ impl Default for GrooveLibrary {
             pins_dirty: true,
             favs: Vec::new(),
             recent_roots: Vec::new(),
+            manual: Vec::new(),
+            bank_paths: std::array::from_fn(|_| Vec::new()),
+            loading: false,
         }
     }
 }
@@ -282,6 +292,10 @@ impl GrooveLibrary {
     pub fn is_fav(&self, rel: &str) -> bool {
         let rel = caja_core::library::norm_rel(rel);
         self.favs.iter().any(|r| *r == rel)
+    }
+
+    pub fn manual_for(&self, pad: usize) -> Option<&GroovePadSamples> {
+        self.manual.iter().find(|m| m.pad == pad)
     }
 
     pub fn unclassified(&self) -> &[String] {

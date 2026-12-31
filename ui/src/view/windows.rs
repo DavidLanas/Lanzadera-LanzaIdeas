@@ -329,6 +329,7 @@ impl SessionView {
         let sample =
             std::sync::Arc::new(lanzadera_engine::caja_drums::sample::Sample { left, right });
         shared.caja_store.store_sample(pad, slot, sample);
+        shared.record_pad_edit(pad, slot, &dest.to_string_lossy());
         self.groove_wave_cache[pad] = None;
         Ok(format!("Aplicado en pad {} slot {}", pad + 1, slot + 1))
     }

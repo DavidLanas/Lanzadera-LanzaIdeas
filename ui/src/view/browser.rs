@@ -180,6 +180,7 @@ impl SessionView {
                                     move |ui| ui.button(label),
                                 )
                                 .inner;
+                            self.groove_add_to_bank_menu(&resp, shared, &full_path);
                             if resp.clicked() {
                                 let (track, scene) = {
                                     let st = shared.state.lock().unwrap();
@@ -374,7 +375,7 @@ impl SessionView {
         ui.label(egui::RichText::new(cur).color(theme().text_dim).size(10.0));
         ui.separator();
         ui.label(
-            egui::RichText::new("Navega a una carpeta y pulsa \"Usar esta carpeta para Groove\". Se aceptan WAV/FLAC/OGG/MP3/AIFF; se clasifican por nombre (kick, snare, etc.) o por subcarpetas 00..24. Kick/Snare/Hat acc. reutilizan las mismas muestras en otro orden. Doble clic en audio: asignar al pad seleccionado.")
+            egui::RichText::new("Navega a una carpeta y pulsa \"Usar esta carpeta para Groove\". Se aceptan WAV/FLAC/OGG/MP3/AIFF; se clasifican por nombre (kick, snare, etc.) o por subcarpetas 00..24. Kick/Snare/Hat acc. reutilizan las mismas muestras en otro orden. Doble clic en audio: asignar al pad seleccionado. Clic derecho: agregar al banco del pad.")
                 .size(10.0)
                 .color(theme().text_dim),
         );
@@ -484,27 +485,43 @@ impl SessionView {
                                     move |ui| ui.add(egui::Label::new(egui::RichText::new(label).size(11.0).color(theme().text_dim)).sense(egui::Sense::click_and_drag())),
                                 )
                                 .inner;
+                            self.groove_add_to_bank_menu(&resp, shared, &full);
                             if resp.double_clicked() {
                                 let pad = self.groove_sel_pad.min(24);
                                 let lib = lanzadera_engine::caja_drums::library_state::shared();
-                                let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
-                                let root = g.root.clone();
-                                let rel = if !root.is_empty() {
-                                    std::path::Path::new(&full)
-                                        .strip_prefix(&root)
-                                        .map(|p| p.to_string_lossy().to_string())
-                                        .unwrap_or(full.clone())
+                                let root = lib.lock().unwrap_or_else(|e| e.into_inner()).root.clone();
+                                let inside = std::path::Path::new(&full)
+                                    .strip_prefix(&root)
+                                    .ok()
+                                    .filter(|_| !root.is_empty())
+                                    .map(|p| p.to_string_lossy().to_string());
+                                self.history_push_now(shared);
+                                if let Some(rel) = inside {
+                                    let replaced = shared
+                                        .state
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .groove_pad_samples
+                                        .iter()
+                                        .any(|m| m.pad == pad && m.replace);
+                                    if replaced {
+                                        shared.reset_pad_samples(pad);
+                                    }
+                                    shared.set_manual_pin(pad, Some(rel.clone()));
+                                    let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+                                    g.assign_to_pad(&rel, pad);
+                                    let cell = g.lib.cells.get(pad).cloned().unwrap_or_default();
+                                    let idx = cell.iter().position(|r| r == &rel).unwrap_or(0);
+                                    g.set_pin(pad, Some((idx, rel.clone())));
+                                    g.dirty = true;
+                                    g.save();
+                                    g.request_rescan();
                                 } else {
-                                    full.clone()
-                                };
-                                g.assign_to_pad(&rel, pad);
-                                let cell = g.lib.cells.get(pad).cloned().unwrap_or_default();
-                                let idx = cell.iter().position(|r| r == &rel).unwrap_or(0);
-                                g.set_pin(pad, Some((idx, rel.clone())));
-                                g.dirty = true;
-                                g.save();
-                                g.request_rescan();
-                                drop(g);
+                                    // Fuera de la carpeta activa: se guarda en el proyecto.
+                                    let _ = shared.add_pad_sample(pad, &full);
+                                    shared.set_manual_pin(pad, Some(full.clone()));
+                                }
+                                self.dirty = true;
                                 self.msg = format!("Groove: muestra asignada al pad {}", pad + 1);
                             }
                         });

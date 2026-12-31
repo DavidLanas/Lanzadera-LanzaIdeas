@@ -1,0 +1,1855 @@
+diff --git a/core/src/session.rs b/core/src/session.rs
+index eed5094..fa2f726 100644
+--- a/core/src/session.rs
++++ b/core/src/session.rs
+@@ -120,6 +120,24 @@ pub struct GroovePadSlotState {
+     pub mode: u8,
+ }
+ 
++/// Muestras puestas a mano en un pad (arrastrar, menú del Browser, pegar, editar).
++/// Se guardan en el proyecto y el cargador las reaplica sobre la carpeta activa.
++#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
++pub struct GroovePadSamples {
++    pub pad: usize,
++    /// true = el banco son solo `paths`; false = se suman al banco de la carpeta.
++    #[serde(default)]
++    pub replace: bool,
++    #[serde(default)]
++    pub paths: Vec<String>,
++    /// `(original, editada)`: muestras modificadas en el editor del pad.
++    #[serde(default)]
++    pub edits: Vec<(String, String)>,
++    /// Muestra fijada propia del proyecto (para rutas fuera de la carpeta).
++    #[serde(default)]
++    pub pin: Option<String>,
++}
++
+ /// Preset de Groove Machine guardado dentro del proyecto (.lanzadera).
+ /// `json` es el estado completo serializado por GrooveModel::to_json().
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+@@ -225,6 +243,9 @@ pub struct SessionState {
+     // Los defaults permiten seguir cargando proyectos creados antes de estos campos.
+     #[serde(default)]
+     pub groove_json: String,
++    /// Inserciones y ediciones manuales de muestras por pad.
++    #[serde(default)]
++    pub groove_pad_samples: Vec<GroovePadSamples>,
+     #[serde(default)]
+     pub groove_view: u8,
+     #[serde(default)]
+@@ -394,6 +415,7 @@ impl Default for SessionState {
+             groove_enabled: true,
+             ctrl_mode: 0,
+             device_params: [0.5; 8],
++            groove_pad_samples: Vec::new(),
+             groove_json: String::new(),
+             groove_view: 0,
+             groove_bar: 0,
+diff --git a/engine/src/caja_drums/library_state.rs b/engine/src/caja_drums/library_state.rs
+index 60dbc85..5c68879 100644
+--- a/engine/src/caja_drums/library_state.rs
++++ b/engine/src/caja_drums/library_state.rs
+@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
+ 
+ use caja_core::kit::NUM_PADS;
+ use caja_core::library::{Library, DEFAULT_BANK, MAX_BANK, MIN_BANK};
++use lanzadera_core::session::GroovePadSamples;
+ 
+ /// Duración máxima por defecto: 4 s deja pasar crashes/rides largos
+ /// pero excluye la mayoría de loops de batería completa.
+@@ -53,6 +54,12 @@ pub struct GrooveLibrary {
+     pub favs: Vec<String>,
+     /// Historial de carpetas de samples usadas (más reciente primero).
+     pub recent_roots: Vec<String>,
++    /// Muestras manuales del proyecto abierto (no van al .cfg global).
++    pub manual: Vec<GroovePadSamples>,
++    /// Ruta completa de cada muestra cargada, por pad y posición del banco.
++    pub bank_paths: [Vec<String>; NUM_PADS],
++    /// true mientras el cargador reconstruye los bancos.
++    pub loading: bool,
+ }
+ 
+ impl Default for GrooveLibrary {
+@@ -74,6 +81,9 @@ impl Default for GrooveLibrary {
+             pins_dirty: true,
+             favs: Vec::new(),
+             recent_roots: Vec::new(),
++            manual: Vec::new(),
++            bank_paths: std::array::from_fn(|_| Vec::new()),
++            loading: false,
+         }
+     }
+ }
+@@ -284,6 +294,10 @@ impl GrooveLibrary {
+         self.favs.iter().any(|r| *r == rel)
+     }
+ 
++    pub fn manual_for(&self, pad: usize) -> Option<&GroovePadSamples> {
++        self.manual.iter().find(|m| m.pad == pad)
++    }
++
+     pub fn unclassified(&self) -> &[String] {
+         &self.lib.unclassified
+     }
+diff --git a/engine/src/caja_drums/loader.rs b/engine/src/caja_drums/loader.rs
+index 0555b0d..99b0a3f 100644
+--- a/engine/src/caja_drums/loader.rs
++++ b/engine/src/caja_drums/loader.rs
+@@ -35,6 +35,7 @@ use caja_core::pieces::{CH, CH2, KICK, KICK2, OH, OH2, PAD_ORDER, PIECES, SN2, S
+ use crate::caja_drums::library_state;
+ use crate::caja_drums::sample::Sample;
+ use crate::caja_drums::store::CajaStore;
++use lanzadera_core::session::GroovePadSamples;
+ 
+ /// Cola lock-free de requests de carga (audio → loader).
+ pub struct RequestQueue {
+@@ -155,6 +156,8 @@ impl CajaLoader {
+                 return;
+             }
+ 
++            shared.lock().unwrap_or_else(|e| e.into_inner()).loading = true;
++
+             // ── Configuración viva (la UI puede cambiarla en caliente) ──
+             let (root_req, assign, cap, max_len) = {
+                 let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+@@ -183,6 +186,10 @@ impl CajaLoader {
+                     g.loaded = [0; NUM_PADS];
+                     g.files.clear();
+                 }
++                // Las muestras manuales usan rutas propias: cargan igual.
++                for pad in 0..NUM_PADS {
++                    Self::load_pad(&store, &shared, &base, pad, Vec::new(), cap);
++                }
+                 Self::wait_dirty(&store, &shared, &stop);
+                 continue;
+             }
+@@ -192,7 +199,19 @@ impl CajaLoader {
+             // ── Modo 1: carpetas numeradas 00/..24/ (override manual) ──
+             let has_pad_dirs = (0..NUM_PADS).any(|p| base.join(format!("{:02}", p)).is_dir());
+             if has_pad_dirs {
+-                let per_pad = Self::load_numbered(&store, &stop, &base, cap);
++                let mut per_pad = [0usize; NUM_PADS];
++                for pad in 0..NUM_PADS {
++                    if stop.load(Ordering::Relaxed) {
++                        return;
++                    }
++                    let dir = base.join(format!("{:02}", pad));
++                    let files = if dir.is_dir() {
++                        Self::audio_files(&dir).into_iter().take(cap).collect()
++                    } else {
++                        Vec::new()
++                    };
++                    per_pad[pad] = Self::load_pad(&store, &shared, &base, pad, files, cap);
++                }
+                 let total: usize = per_pad.iter().sum();
+                 {
+                     let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+@@ -242,15 +261,19 @@ impl CajaLoader {
+                 if stop.load(Ordering::Relaxed) {
+                     return;
+                 }
+-                for (slot, rel) in lib.bank(pad, cap).iter().enumerate() {
+-                    if stop.load(Ordering::Relaxed) {
+-                        return;
+-                    }
+-                    if let Some(s) = decode_to_sample(&base.join(rel)) {
+-                        store.store_sample(pad, slot, Arc::new(s));
+-                        loaded += 1;
+-                        per_pad[pad] += 1;
+-                    }
++                let files = lib.bank(pad, cap).iter().map(|rel| base.join(rel)).collect();
++                per_pad[pad] = Self::load_pad(&store, &shared, &base, pad, files, cap);
++                loaded += per_pad[pad];
++                // Reflejar lo manual en la lista del Inspector.
++                let g = shared.lock().unwrap_or_else(|e| e.into_inner());
++                if g.manual_for(pad).is_some() {
++                    lib.cells[pad] = g.bank_paths[pad]
++                        .iter()
++                        .map(|p| match Path::new(p).strip_prefix(&base) {
++                            Ok(rel) => rel.to_string_lossy().into_owned(),
++                            Err(_) => p.clone(),
++                        })
++                        .collect();
+                 }
+             }
+ 
+@@ -289,6 +312,8 @@ impl CajaLoader {
+         shared: &Arc<std::sync::Mutex<library_state::GrooveLibrary>>,
+         stop: &Arc<std::sync::atomic::AtomicBool>,
+     ) {
++        shared.lock().unwrap_or_else(|e| e.into_inner()).loading = false;
++        Self::resolve_pins(store, shared);
+         loop {
+             if stop.load(Ordering::Relaxed) {
+                 return;
+@@ -316,10 +341,18 @@ impl CajaLoader {
+             return;
+         }
+         for pad in 0..NUM_PADS {
+-            let pin = g.pins[pad].clone();
++            let manual = g.manual_for(pad).cloned();
++            let pin = match manual.as_ref().and_then(|m| m.pin.clone()) {
++                Some(p) => Some((0, p)),
++                None => g.pins[pad].clone(),
++            };
+             let idx = match &pin {
+                 Some((hint, rel)) => {
+-                    if g.numbered {
++                    if manual.is_some() {
++                        g.lib.find_in_bank(pad, g.bank_cap, rel).or_else(|| {
++                            g.bank_paths[pad].iter().position(|p| p == rel)
++                        })
++                    } else if g.numbered {
+                         // Bancos por carpetas numeradas: vale el índice guardado.
+                         let n = g.loaded[pad];
+                         if n > 0 && *hint < n {
+@@ -334,39 +367,44 @@ impl CajaLoader {
+                 None => None,
+             };
+             store.pin_idx[pad].store(idx.map(|i| i as i32).unwrap_or(-1), Ordering::Relaxed);
+-            store.pin_missing[pad].store(pin.is_some() && idx.is_none(), Ordering::Relaxed);
++            // Un pin global que no está en un banco manual no debe silenciar el pad.
++            let missing = manual.is_none() && pin.is_some() && idx.is_none();
++            store.pin_missing[pad].store(missing, Ordering::Relaxed);
+         }
+         g.pins_dirty = false;
+     }
+ 
+-    /// Modo de carpetas numeradas: cada `NN/` es el banco del pad NN.
+-    fn load_numbered(
++    /// Carga el banco de un pad aplicando lo que el usuario puso a mano.
++    /// Devuelve cuántas muestras quedaron cargadas.
++    fn load_pad(
+         store: &Arc<CajaStore>,
+-        stop: &Arc<std::sync::atomic::AtomicBool>,
++        shared: &Arc<std::sync::Mutex<library_state::GrooveLibrary>>,
+         base: &Path,
++        pad: usize,
++        files: Vec<PathBuf>,
+         cap: usize,
+-    ) -> [usize; NUM_PADS] {
+-        let mut per_pad = [0usize; NUM_PADS];
+-        for pad in 0..NUM_PADS {
+-            if stop.load(Ordering::Relaxed) {
+-                break;
+-            }
+-            let pad_dir = base.join(format!("{:02}", pad));
+-            if !pad_dir.is_dir() {
+-                continue;
+-            }
+-            let entries = Self::audio_files(&pad_dir);
+-            for (idx, path) in entries.iter().enumerate().take(cap) {
+-                if stop.load(Ordering::Relaxed) {
+-                    break;
+-                }
+-                if let Some(s) = decode_to_sample(path) {
+-                    store.store_sample(pad, idx, Arc::new(s));
+-                    per_pad[pad] += 1;
+-                }
++    ) -> usize {
++        // Se lee justo antes de cargar: la UI puede cambiarlo durante el escaneo.
++        let manual = shared
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++            .manual_for(pad)
++            .cloned();
++        let bank = manual_bank(files, base, manual.as_ref(), cap);
++        let mut paths = Vec::with_capacity(bank.len());
++        for (path, original) in bank {
++            let sample = decode_to_sample(&path).or_else(|| decode_to_sample(&original));
++            if let Some(s) = sample {
++                store.store_sample(pad, paths.len(), Arc::new(s));
++                paths.push(path.to_string_lossy().into_owned());
+             }
+         }
+-        per_pad
++        let n = paths.len();
++        if manual.is_some() {
++            store.set_bank_len(pad, n);
++        }
++        shared.lock().unwrap_or_else(|e| e.into_inner()).bank_paths[pad] = paths;
++        n
+     }
+ 
+     /// Recoge rutas relativas al `base` (hasta profundidad 4).
+@@ -407,6 +445,29 @@ impl Drop for CajaLoader {
+     }
+ }
+ 
++/// Banco final de un pad como `(archivo a cargar, archivo original)`.
++fn manual_bank(
++    files: Vec<PathBuf>,
++    base: &Path,
++    manual: Option<&GroovePadSamples>,
++    cap: usize,
++) -> Vec<(PathBuf, PathBuf)> {
++    let Some(m) = manual else {
++        return files.into_iter().map(|p| (p.clone(), p)).collect();
++    };
++    let extra: Vec<PathBuf> = m.paths.iter().take(cap).map(|p| base.join(p)).collect();
++    let keep = if m.replace { 0 } else { cap - extra.len() };
++    files
++        .into_iter()
++        .take(keep)
++        .chain(extra)
++        .map(|p| {
++            let edited = m.edits.iter().find(|(o, _)| Path::new(o) == p);
++            (edited.map_or_else(|| p.clone(), |(_, e)| PathBuf::from(e)), p)
++        })
++        .collect()
++}
++
+ pub fn decode_sample_path(path: &Path) -> Option<Sample> {
+     decode_to_sample(path)
+ }
+@@ -509,6 +570,28 @@ fn probe_duration_ms(path: &Path) -> Option<u32> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn lo_manual_reemplaza_o_se_suma_al_banco_de_la_carpeta() {
++        let base = Path::new("/kit");
++        let files: Vec<PathBuf> = vec!["/kit/a.wav".into(), "/kit/b.wav".into()];
++        let names = |m: &GroovePadSamples, cap| -> Vec<String> {
++            manual_bank(files.clone(), base, Some(m), cap)
++                .into_iter()
++                .map(|(p, _)| p.to_string_lossy().into_owned())
++                .collect()
++        };
++        let mut m = GroovePadSamples {
++            paths: vec!["/otra/x.wav".into()],
++            ..Default::default()
++        };
++        assert_eq!(names(&m, 8), ["/kit/a.wav", "/kit/b.wav", "/otra/x.wav"]);
++        assert_eq!(names(&m, 2), ["/kit/a.wav", "/otra/x.wav"]);
++        m.edits.push(("/kit/a.wav".into(), "/p/a_edit.wav".into()));
++        assert_eq!(names(&m, 8)[0], "/p/a_edit.wav");
++        m.replace = true;
++        assert_eq!(names(&m, 8), ["/otra/x.wav"]);
++    }
++
+     #[test]
+     fn accent_pads_mirror_base_samples_rotated() {
+         let mut lib = Library::empty();
+diff --git a/engine/src/groove.rs b/engine/src/groove.rs
+index 253fc94..06982a2 100644
+--- a/engine/src/groove.rs
++++ b/engine/src/groove.rs
+@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
+ use caja_core::pattern::Pattern;
+ use caja_core::pieces::NUM_PIECES;
+ use caja_core::schedule::Schedule;
+-use caja_core::session::{ParamSnap, Session};
++use caja_core::session::{ParamSnap, Session, StepClip};
+ 
+ use lanzadera_core::arrangement::{AutomationPoint, Curve};
+ use lanzadera_core::groove::{
+@@ -469,15 +469,24 @@ impl GrooveModel {
+         self.edit_snap(|p| p.seed = v.max(0));
+     }
+ 
+-    /// VARIATION: ciclar la extensión del patrón (índice en BARS_CHOICES).
++    /// VARIATION: fijar la extensión del patrón (índice en BARS_CHOICES).
+     pub fn set_bars_idx(&self, idx: i32) {
+         let n = caja_core::session::BARS_CHOICES.len() as i32;
+         self.edit_snap(|p| p.bars_idx = idx.clamp(0, n - 1));
+     }
+ 
++    /// Recorre 1 → 2 → 4 → 8 (los largos intermedios saltan al vecino).
+     pub fn cycle_bars(&self, delta: i8) {
+-        let n = caja_core::session::BARS_CHOICES.len() as i32;
+-        self.edit_snap(|p| p.bars_idx = (p.bars_idx + delta as i32).rem_euclid(n));
++        use caja_core::session::{bars_from_idx, idx_from_bars};
++        self.edit_snap(|p| {
++            let cur = bars_from_idx(p.bars_idx);
++            let next = if delta >= 0 {
++                [1, 2, 4, 8].into_iter().find(|&b| b > cur).unwrap_or(1)
++            } else {
++                [8, 4, 2, 1].into_iter().find(|&b| b < cur).unwrap_or(8)
++            };
++            p.bars_idx = idx_from_bars(next as i32);
++        });
+     }
+ 
+     /// Delta genérico para el encoder del MK3 (modo SWING).
+@@ -524,6 +533,48 @@ impl GrooveModel {
+         self.publish(&s);
+     }
+ 
++    // ── Herramientas de edición de la vista STEP ───────────────────────
++
++    fn edit_session<R>(&self, f: impl FnOnce(&mut Session) -> R) -> R {
++        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
++        let r = f(&mut s);
++        self.publish(&s);
++        r
++    }
++
++    pub fn move_row(&self, src: usize, dst: usize, first: usize, len: usize, copy: bool) -> usize {
++        self.edit_session(|s| s.move_row(src, dst, first, len, copy))
++    }
++
++    pub fn copy_region(&self, pieces: &[usize], first: usize, len: usize) -> StepClip {
++        let s = self.session.lock().unwrap_or_else(|e| e.into_inner());
++        s.copy_region(pieces, first, len)
++    }
++
++    pub fn clear_region(&self, pieces: &[usize], first: usize, len: usize) {
++        self.edit_session(|s| s.clear_region(pieces, first, len));
++    }
++
++    pub fn paste_region(&self, clip: &StepClip, first: usize, target: Option<usize>) {
++        self.edit_session(|s| s.paste_region(clip, first, target));
++    }
++
++    pub fn duplicate_bars(&self, src: Option<usize>) -> Result<(usize, usize), String> {
++        self.edit_session(|s| s.duplicate_bars(src))
++    }
++
++    pub fn restore_pattern(&self, slot: usize, pattern: caja_core::pattern::Pattern) {
++        self.edit_session(|s| s.restore_pattern(slot, pattern));
++    }
++
++    pub fn empty_new_bars(&self) -> bool {
++        self.session.lock().unwrap_or_else(|e| e.into_inner()).empty_new_bars
++    }
++
++    pub fn set_empty_new_bars(&self, on: bool) {
++        self.edit_session(|s| s.empty_new_bars = on);
++    }
++
+     // ── Rack de patrones (botón PATTERN) ───────────────────────────────
+ 
+     pub fn select_pattern(&self, idx: usize) {
+@@ -538,23 +589,9 @@ impl GrooveModel {
+     /// el piano roll de clips Groove para mantener el patrón compartido
+     /// (`PatternId`) en sincronía con la vista step/rack global. No es RT.
+     pub fn edit_caja_cell(&self, slot: usize, pad: usize, step: usize, vel: u8, ghost: bool) {
+-        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+-        let slots = s.rack.entries.len();
+-        if slot >= slots {
+-            return;
+-        }
+-        let entry = &mut s.rack.entries[slot];
+-        let max_steps = entry.pattern.cell.len().min(usize::MAX);
+-        let _ = max_steps;
+-        if pad >= entry.pattern.cell.len() {
+-            return;
+-        }
+-        if step >= entry.pattern.cell[pad].len() {
+-            return;
+-        }
+-        entry.pattern.cell[pad][step].vel = vel;
+-        entry.pattern.cell[pad][step].ghost = ghost;
+-        self.publish(&s);
++        self.edit_session(|s| {
++            s.set_slot_cell(slot, pad, step, caja_core::pattern::Cell { vel, ghost });
++        });
+     }
+ 
+     pub fn set_pattern_name(&self, name: &str) {
+diff --git a/engine/src/lib.rs b/engine/src/lib.rs
+index e347380..fc2ea45 100644
+--- a/engine/src/lib.rs
++++ b/engine/src/lib.rs
+@@ -2,6 +2,7 @@
+ // Copyright (C) 2026 David Lanas
+ //! lanzadera-engine — estado compartido, motor de clips, audio I/O, loader,
+ //! MIDI, sinte interno y EQ (Fase 3A).
++pub mod pad_samples;
+ pub mod arrange_engine;
+ pub mod arrange_rec;
+ pub mod audio_input;
+diff --git a/engine/src/pad_samples.rs b/engine/src/pad_samples.rs
+new file mode 100644
+index 0000000..e5077e3
+--- /dev/null
++++ b/engine/src/pad_samples.rs
+@@ -0,0 +1,269 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++// Copyright (C) 2026 David Lanas
++//! Muestras puestas a mano en los pads: se guardan en el proyecto (`SessionState`)
++//! y se reflejan en la biblioteca, para que el cargador no las pise al re-escanear.
++
++use std::path::{Path, PathBuf};
++use std::sync::atomic::Ordering;
++use std::sync::Arc;
++
++use caja_core::kit::NUM_PADS;
++use lanzadera_core::session::GroovePadSamples;
++
++use crate::caja_drums::library_state;
++use crate::caja_drums::loader::decode_sample_path;
++use crate::caja_drums::store::CajaStore;
++use crate::shared::SessionShared;
++
++/// Proyecto cargado, nuevo o deshacer: aplica su lista y recarga si cambió.
++pub fn apply(store: &CajaStore, list: &[GroovePadSamples]) {
++    let lib = library_state::shared();
++    let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
++    if g.manual == list {
++        return;
++    }
++    for old in &g.manual {
++        // Vaciar para que no quede el banco manual anterior.
++        if !list.contains(old) && old.pad < NUM_PADS {
++            store.set_bank_len(old.pad, 0);
++        }
++    }
++    g.manual = list.to_vec();
++    g.pins_dirty = true;
++    g.dirty = true;
++}
++
++/// Guardar: mismas muestras en otra ruta; no hace falta recargar.
++pub(crate) fn adopt(list: &[GroovePadSamples]) {
++    let lib = library_state::shared();
++    let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
++    let old = std::mem::replace(&mut g.manual, list.to_vec());
++    for (before, after) in old.iter().zip(list) {
++        let renamed: Vec<(&String, &String)> = before
++            .paths
++            .iter()
++            .zip(&after.paths)
++            .chain(before.edits.iter().map(|e| &e.1).zip(after.edits.iter().map(|e| &e.1)))
++            .collect();
++        let pad = before.pad.min(NUM_PADS - 1);
++        for p in g.bank_paths[pad].iter_mut() {
++            if let Some((_, new)) = renamed.iter().find(|(o, _)| *o == p) {
++                *p = (*new).clone();
++            }
++        }
++    }
++}
++
++fn for_each_path(m: &mut GroovePadSamples, mut f: impl FnMut(&mut String)) {
++    m.paths.iter_mut().for_each(&mut f);
++    for (original, edited) in m.edits.iter_mut() {
++        f(original);
++        f(edited);
++    }
++    m.pin.iter_mut().for_each(f);
++}
++
++/// Rutas relativas al proyecto → absolutas. Las de la carpeta de samples no se tocan.
++pub(crate) fn absolutize(list: &mut [GroovePadSamples], base: &Path) {
++    for m in list {
++        for_each_path(m, |p| {
++            let full = base.join(p.as_str());
++            if Path::new(p.as_str()).is_relative() && full.is_file() {
++                *p = full.to_string_lossy().into_owned();
++            }
++        });
++    }
++}
++
++/// Copia a `<proyecto>_audio/pads/` las muestras manuales y deja rutas relativas.
++pub(crate) fn collect(
++    list: &mut [GroovePadSamples],
++    dir: &Path,
++    audio_dir_name: &str,
++) -> Result<(), String> {
++    let rel_dir = PathBuf::from(audio_dir_name).join("pads");
++    let dest_dir = dir.join(&rel_dir);
++    for m in list {
++        // El original de una edición solo se copia si además se añadió a mano.
++        let wanted: Vec<String> = m
++            .paths
++            .iter()
++            .chain(m.edits.iter().map(|e| &e.1))
++            .cloned()
++            .collect();
++        let mut renames: Vec<(String, String)> = Vec::new();
++        for p in wanted {
++            let src = dir.join(&p);
++            if let Ok(rel) = src.strip_prefix(dir) {
++                if rel.starts_with(audio_dir_name) {
++                    renames.push((p, rel.to_string_lossy().into_owned()));
++                    continue;
++                }
++            }
++            if !src.is_file() {
++                eprintln!("[proyecto] muestra de pad no encontrada: {p}");
++                continue;
++            }
++            std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
++            let data = std::fs::read(&src).map_err(|e| format!("{p}: {e}"))?;
++            let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("muestra.wav");
++            let mut n = 0;
++            let file = loop {
++                let prefix = if n == 0 { String::new() } else { format!("{n}_") };
++                let file = format!("pad{}_{prefix}{name}", m.pad + 1);
++                match std::fs::read(dest_dir.join(&file)) {
++                    Ok(old) if old == data => break file,
++                    Ok(_) => n += 1,
++                    Err(_) => {
++                        std::fs::write(dest_dir.join(&file), &data).map_err(|e| e.to_string())?;
++                        break file;
++                    }
++                }
++            };
++            renames.push((p, rel_dir.join(file).to_string_lossy().into_owned()));
++        }
++        for_each_path(m, |p| {
++            if let Some((_, new)) = renames.iter().find(|(old, _)| old == p) {
++                *p = new.clone();
++            }
++        });
++    }
++    Ok(())
++}
++
++impl SessionShared {
++    /// Cambia la entrada manual de un pad en el proyecto y en la biblioteca.
++    fn edit_pad(&self, pad: usize, f: impl FnOnce(&mut GroovePadSamples)) {
++        let mut list = Vec::new();
++        self.edit(|st| {
++            let i = match st.groove_pad_samples.iter().position(|m| m.pad == pad) {
++                Some(i) => i,
++                None => {
++                    st.groove_pad_samples.push(GroovePadSamples {
++                        pad,
++                        ..Default::default()
++                    });
++                    st.groove_pad_samples.len() - 1
++                }
++            };
++            f(&mut st.groove_pad_samples[i]);
++            list = st.groove_pad_samples.clone();
++        });
++        let lib = library_state::shared();
++        let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
++        g.manual = list;
++        g.pins_dirty = true;
++        // Si el cargador está a medias, que repita con los datos nuevos.
++        if g.loading {
++            g.dirty = true;
++        }
++    }
++
++    /// Anota en la biblioteca qué hay en la posición `at` (la última) del banco.
++    fn set_bank_entry(&self, pad: usize, at: usize, path: Option<&str>) {
++        let lib = library_state::shared();
++        let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
++        if g.lib.cells.len() < NUM_PADS {
++            g.lib.cells.resize(NUM_PADS, Vec::new());
++        }
++        g.bank_paths[pad].truncate(at);
++        g.lib.cells[pad].truncate(at);
++        if let Some(p) = path {
++            g.bank_paths[pad].push(p.to_string());
++            g.lib.cells[pad].push(p.to_string());
++        }
++    }
++
++    /// La muestra pasa a ser la única del pad (arrastrar al pad, pegar, duplicar).
++    /// `None` deja el pad vacío (cortar).
++    pub fn set_pad_sample(&self, pad: usize, path: Option<String>) {
++        if pad >= NUM_PADS {
++            return;
++        }
++        self.edit_pad(pad, |m| {
++            m.replace = true;
++            m.paths = path.iter().cloned().collect();
++            m.edits.clear();
++            m.pin = None;
++        });
++        self.set_bank_entry(pad, 0, path.as_deref());
++        self.caja_store.pin_idx[pad].store(-1, Ordering::Relaxed);
++        self.caja_store.pin_missing[pad].store(false, Ordering::Relaxed);
++    }
++
++    /// Suma una muestra al banco del pad. Devuelve cuántas quedan.
++    pub fn add_pad_sample(&self, pad: usize, path: &str) -> Result<usize, String> {
++        if pad >= NUM_PADS {
++            return Err("pad no válido".into());
++        }
++        let sample = decode_sample_path(Path::new(path))
++            .ok_or_else(|| format!("no se pudo leer {path}"))?;
++        let cap = {
++            let lib = library_state::shared();
++            let g = lib.lock().unwrap_or_else(|e| e.into_inner());
++            if g.bank_paths[pad].iter().any(|p| p == path) {
++                return Err("esa muestra ya está en el banco".into());
++            }
++            g.bank_cap
++        };
++        let manual = {
++            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
++            st.groove_pad_samples
++                .iter()
++                .find(|m| m.pad == pad)
++                .map_or(0, |m| m.paths.len())
++        };
++        if manual >= cap {
++            return Err(format!("el banco del pad está lleno ({cap})"));
++        }
++        // Banco lleno de la carpeta: la nueva ocupa el último hueco, como al re-escanear.
++        let at = (self.caja_store.bank_len[pad].load(Ordering::Relaxed) as usize).min(cap - 1);
++        self.caja_store.store_sample(pad, at, Arc::new(sample));
++        self.caja_store.set_bank_len(pad, at + 1);
++        self.edit_pad(pad, |m| m.paths.push(path.to_string()));
++        self.set_bank_entry(pad, at, Some(path));
++        Ok(at + 1)
++    }
++
++    /// Ruta de la muestra que ocupa una posición del banco.
++    pub fn pad_sample_path(&self, pad: usize, idx: usize) -> Option<String> {
++        let lib = library_state::shared();
++        let g = lib.lock().unwrap_or_else(|e| e.into_inner());
++        g.bank_paths.get(pad)?.get(idx).cloned()
++    }
++
++    /// El editor del pad escribió `edited` sobre la posición `idx` del banco.
++    pub fn record_pad_edit(&self, pad: usize, idx: usize, edited: &str) {
++        let Some(current) = self.pad_sample_path(pad, idx) else {
++            return;
++        };
++        self.edit_pad(pad, |m| match m.edits.iter_mut().find(|e| e.1 == current) {
++            Some(e) => e.1 = edited.to_string(),
++            None => m.edits.push((current.clone(), edited.to_string())),
++        });
++        let lib = library_state::shared();
++        let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
++        g.bank_paths[pad][idx] = edited.to_string();
++    }
++
++    /// Fijar desde el Inspector en un pad con muestras manuales.
++    pub fn set_manual_pin(&self, pad: usize, pin: Option<String>) {
++        let has = {
++            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
++            st.groove_pad_samples.iter().any(|m| m.pad == pad)
++        };
++        if has {
++            self.edit_pad(pad, |m| m.pin = pin);
++        }
++    }
++
++    /// Quita lo manual de un pad y vuelve al banco de la carpeta.
++    pub fn reset_pad_samples(&self, pad: usize) {
++        let mut list = Vec::new();
++        self.edit(|st| {
++            st.groove_pad_samples.retain(|m| m.pad != pad);
++            list = st.groove_pad_samples.clone();
++        });
++        apply(&self.caja_store, &list);
++    }
++}
+diff --git a/engine/src/shared.rs b/engine/src/shared.rs
+index 6458c23..89d5988 100644
+--- a/engine/src/shared.rs
++++ b/engine/src/shared.rs
+@@ -2090,6 +2090,9 @@ impl SessionShared {
+         // vivo conserva rutas absolutas.
+         let mut out = s.clone();
+         out.format_version = lanzadera_core::FORMAT_VERSION;
++        if final_save {
++            crate::pad_samples::collect(&mut out.groove_pad_samples, &dir, &audio_dir_name)?;
++        }
+         let mut moved: Vec<(usize, usize, String)> = Vec::new();
+         let mut moved_arr: Vec<(usize, usize, String)> = Vec::new();
+         if final_save {
+@@ -2191,6 +2194,10 @@ impl SessionShared {
+                 let _ = std::fs::rename(path, format!("{}.bak", path));
+             }
+             std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
++            // El estado vivo pasa a usar las copias del proyecto.
++            s.groove_pad_samples = out.groove_pad_samples.clone();
++            crate::pad_samples::absolutize(&mut s.groove_pad_samples, &dir);
++            crate::pad_samples::adopt(&s.groove_pad_samples);
+             // El estado vivo apunta ya a la copia dentro del proyecto (no a /tmp).
+             for (t, sc, p) in moved {
+                 if let Some(Some(c)) = s.tracks.get_mut(t).and_then(|tr| tr.clips.get_mut(sc)) {
+@@ -2306,6 +2313,7 @@ impl SessionShared {
+             .store(s.groove_follow_playhead, Ordering::Relaxed);
+         self.groove_follow_playhead
+             .store(s.groove_follow_playhead, Ordering::Relaxed);
++        crate::pad_samples::apply(&self.caja_store, &s.groove_pad_samples);
+         self.clear_all_slot_stores();
+         self.edit(|st| *st = s);
+     }
+@@ -2347,6 +2355,9 @@ impl SessionShared {
+         self.groove_follow_playhead
+             .store(s.groove_follow_playhead, Ordering::Relaxed);
+ 
++        crate::pad_samples::absolutize(&mut s.groove_pad_samples, &base_dir);
++        crate::pad_samples::apply(&self.caja_store, &s.groove_pad_samples);
++
+         let mut loads = Vec::new();
+         let mut midi = Vec::new();
+         for (t, tr) in s.tracks.iter_mut().enumerate() {
+diff --git a/ui/src/view.rs b/ui/src/view.rs
+index 03c49d9..7a8abe2 100644
+--- a/ui/src/view.rs
++++ b/ui/src/view.rs
+@@ -688,6 +688,13 @@ pub struct SessionView {
+     pub groove_pat_name: String,
+     pub groove_sel_pad: usize,
+     pub groove_pad_clipboard: Option<std::sync::Arc<lanzadera_engine::caja_drums::sample::Sample>>,
++    /// Archivo de origen de la muestra copiada (para guardarla en el proyecto).
++    pub groove_pad_clipboard_path: Option<String>,
++    /// STEP: portapapeles, alcance, fila arrastrada y deshacer.
++    pub groove_step_clipboard: Option<caja_core::session::StepClip>,
++    pub groove_step_all_rows: bool,
++    pub groove_row_drag: Option<usize>,
++    pub groove_step_undo: Vec<(usize, caja_core::pattern::Pattern)>,
+     pub groove_window_rect: egui::Rect,
+     pub groove_window_hovered: bool,
+     /// Visibilidad de Clip Launch y Mixer antes de abrir Groove Machine,
+@@ -899,6 +906,11 @@ impl Default for SessionView {
+             groove_pat_name: String::new(),
+             groove_sel_pad: 0,
+             groove_pad_clipboard: None,
++            groove_pad_clipboard_path: None,
++            groove_step_clipboard: None,
++            groove_step_all_rows: false,
++            groove_row_drag: None,
++            groove_step_undo: Vec::new(),
+             groove_window_rect: egui::Rect::NOTHING,
+             groove_window_hovered: false,
+             groove_restored_views: None,
+diff --git a/ui/src/view/browser.rs b/ui/src/view/browser.rs
+index a5193a3..b44e8af 100644
+--- a/ui/src/view/browser.rs
++++ b/ui/src/view/browser.rs
+@@ -180,6 +180,7 @@ impl SessionView {
+                                     move |ui| ui.button(label),
+                                 )
+                                 .inner;
++                            self.groove_add_to_bank_menu(&resp, shared, &full_path);
+                             if resp.clicked() {
+                                 let (track, scene) = {
+                                     let st = shared.state.lock().unwrap();
+@@ -374,7 +375,7 @@ impl SessionView {
+         ui.label(egui::RichText::new(cur).color(theme().text_dim).size(10.0));
+         ui.separator();
+         ui.label(
+-            egui::RichText::new("Navega a una carpeta y pulsa \"Usar esta carpeta para Groove\". Se aceptan WAV/FLAC/OGG/MP3/AIFF; se clasifican por nombre (kick, snare, etc.) o por subcarpetas 00..24. Kick/Snare/Hat acc. reutilizan las mismas muestras en otro orden. Doble clic en audio: asignar al pad seleccionado.")
++            egui::RichText::new("Navega a una carpeta y pulsa \"Usar esta carpeta para Groove\". Se aceptan WAV/FLAC/OGG/MP3/AIFF; se clasifican por nombre (kick, snare, etc.) o por subcarpetas 00..24. Kick/Snare/Hat acc. reutilizan las mismas muestras en otro orden. Doble clic en audio: asignar al pad seleccionado. Clic derecho: agregar al banco del pad.")
+                 .size(10.0)
+                 .color(theme().text_dim),
+         );
+@@ -484,27 +485,43 @@ impl SessionView {
+                                     move |ui| ui.add(egui::Label::new(egui::RichText::new(label).size(11.0).color(theme().text_dim)).sense(egui::Sense::click_and_drag())),
+                                 )
+                                 .inner;
++                            self.groove_add_to_bank_menu(&resp, shared, &full);
+                             if resp.double_clicked() {
+                                 let pad = self.groove_sel_pad.min(24);
+                                 let lib = lanzadera_engine::caja_drums::library_state::shared();
+-                                let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
+-                                let root = g.root.clone();
+-                                let rel = if !root.is_empty() {
+-                                    std::path::Path::new(&full)
+-                                        .strip_prefix(&root)
+-                                        .map(|p| p.to_string_lossy().to_string())
+-                                        .unwrap_or(full.clone())
++                                let root = lib.lock().unwrap_or_else(|e| e.into_inner()).root.clone();
++                                let inside = std::path::Path::new(&full)
++                                    .strip_prefix(&root)
++                                    .ok()
++                                    .filter(|_| !root.is_empty())
++                                    .map(|p| p.to_string_lossy().to_string());
++                                self.history_push_now(shared);
++                                if let Some(rel) = inside {
++                                    let replaced = shared
++                                        .state
++                                        .lock()
++                                        .unwrap_or_else(|e| e.into_inner())
++                                        .groove_pad_samples
++                                        .iter()
++                                        .any(|m| m.pad == pad && m.replace);
++                                    if replaced {
++                                        shared.reset_pad_samples(pad);
++                                    }
++                                    shared.set_manual_pin(pad, Some(rel.clone()));
++                                    let mut g = lib.lock().unwrap_or_else(|e| e.into_inner());
++                                    g.assign_to_pad(&rel, pad);
++                                    let cell = g.lib.cells.get(pad).cloned().unwrap_or_default();
++                                    let idx = cell.iter().position(|r| r == &rel).unwrap_or(0);
++                                    g.set_pin(pad, Some((idx, rel.clone())));
++                                    g.dirty = true;
++                                    g.save();
++                                    g.request_rescan();
+                                 } else {
+-                                    full.clone()
+-                                };
+-                                g.assign_to_pad(&rel, pad);
+-                                let cell = g.lib.cells.get(pad).cloned().unwrap_or_default();
+-                                let idx = cell.iter().position(|r| r == &rel).unwrap_or(0);
+-                                g.set_pin(pad, Some((idx, rel.clone())));
+-                                g.dirty = true;
+-                                g.save();
+-                                g.request_rescan();
+-                                drop(g);
++                                    // Fuera de la carpeta activa: se guarda en el proyecto.
++                                    let _ = shared.add_pad_sample(pad, &full);
++                                    shared.set_manual_pin(pad, Some(full.clone()));
++                                }
++                                self.dirty = true;
+                                 self.msg = format!("Groove: muestra asignada al pad {}", pad + 1);
+                             }
+                         });
+diff --git a/ui/src/view/groove/inspectors.rs b/ui/src/view/groove/inspectors.rs
+index e9300f9..d368734 100644
+--- a/ui/src/view/groove/inspectors.rs
++++ b/ui/src/view/groove/inspectors.rs
+@@ -75,6 +75,18 @@ impl SessionView {
+                 }
+             }
+         });
++        let bars = caja_core::session::bars_from_idx(p.bars_idx);
++        if !matches!(bars, 1 | 2 | 4 | 8) {
++            ui.label(egui::RichText::new(format!("Largo actual: {bars} compases")).size(10.0).color(theme().text_dim));
++        }
++        let empty = shared.groove.empty_new_bars();
++        if ui
++            .add(egui::Button::new("Compases nuevos vacíos").fill(if empty { theme().accent } else { theme().panel }))
++            .on_hover_text("Activado: al alargar el patrón, los compases nuevos quedan vacíos. Los existentes nunca se modifican.")
++            .clicked()
++        {
++            shared.groove.set_empty_new_bars(!empty);
++        }
+ 
+         ui.separator();
+ 
+@@ -415,6 +427,16 @@ impl SessionView {
+ 
+         ui.separator();
+ 
++        // Se aplican al final, ya sin el candado de la biblioteca.
++        let mut manual_pin: Option<Option<String>> = None;
++        let mut reset_pad = false;
++        if g.manual_for(pad_idx).is_some() {
++            reset_pad = ui
++                .button("Restaurar banco de la carpeta")
++                .on_hover_text("Quita las muestras agregadas o editadas a mano en este pad")
++                .clicked();
++        }
++
+         // ── Muestras del pad seleccionado ──
+         let cell = g.lib.cells.get(pad_idx).cloned().unwrap_or_default();
+         let current_pin = g.pins.get(pad_idx).and_then(|p| p.clone());
+@@ -460,6 +482,7 @@ impl SessionView {
+                                 let full = if pth.is_absolute() { pth.to_path_buf() } else { std::path::PathBuf::from(&root).join(relp) };
+                                 audition_path = Some(full.to_string_lossy().to_string());
+                             }
++                            manual_pin = Some(pin.as_ref().map(|(_, rel)| rel.clone()));
+                             g.set_pin(pad_idx, pin);
+                             g.pins_dirty = true;
+                             g.dirty = true;
+@@ -574,6 +597,17 @@ impl SessionView {
+                     }
+                 });
+         }
++        drop(g);
++        if let Some(pin) = manual_pin {
++            shared.set_manual_pin(pad_idx, pin);
++        }
++        if reset_pad {
++            self.history_push_now(shared);
++            shared.reset_pad_samples(pad_idx);
++            self.groove_wave_cache_pad[pad_idx] = usize::MAX;
++            self.groove_wave_cache[pad_idx] = None;
++            self.dirty = true;
++        }
+     }
+ }
+ 
+diff --git a/ui/src/view/groove/mod.rs b/ui/src/view/groove/mod.rs
+index 0fddaa0..0d28883 100644
+--- a/ui/src/view/groove/mod.rs
++++ b/ui/src/view/groove/mod.rs
+@@ -1,3 +1,4 @@
++pub(in crate::view) mod step_tools;
+ pub(super) mod inspectors;
+ mod help;
+ pub(super) use inspectors::{groove_head, PAD_PALETTE};
+diff --git a/ui/src/view/groove/step_tools.rs b/ui/src/view/groove/step_tools.rs
+new file mode 100644
+index 0000000..60cab3e
+--- /dev/null
++++ b/ui/src/view/groove/step_tools.rs
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++// Copyright (C) 2026 David Lanas
++//! Herramientas de edición de la vista STEP: copiar, cortar, pegar, borrar,
++//! duplicar compases, mover filas y deshacer.
++
++use std::sync::Arc;
++
++use caja_core::pattern::STEPS_PER_BAR;
++use caja_core::pieces::{NUM_PIECES, PAD_ORDER};
++use lanzadera_engine::shared::SessionShared;
++
++use super::super::*;
++
++const UNDO_MAX: usize = 50;
++
++impl SessionView {
++    /// Guarda el patrón activo antes de una herramienta.
++    fn step_push_undo(&mut self) {
++        if let Some(s) = &self.groove_snap {
++            if self.groove_step_undo.len() >= UNDO_MAX {
++                self.groove_step_undo.remove(0);
++            }
++            self.groove_step_undo.push((s.active, s.pattern.clone()));
++        }
++    }
++
++    pub(in crate::view) fn step_move_row(
++        &mut self,
++        shared: &Arc<SessionShared>,
++        (src, dst): (usize, usize),
++        (first, len): (usize, usize),
++        copy: bool,
++    ) {
++        self.step_push_undo();
++        let n = shared.groove.move_row(src, dst, first, len, copy);
++        if n == 0 {
++            self.groove_step_undo.pop();
++            return;
++        }
++        self.dirty = true;
++        self.msg = format!("{n} golpes {}", if copy { "copiados" } else { "movidos" });
++    }
++
++    /// Botones de la fila de compases. `(first, len)` son los pasos visibles.
++    pub(in crate::view) fn groove_step_toolbar(
++        &mut self,
++        ui: &mut egui::Ui,
++        shared: &Arc<SessionShared>,
++        (first, len): (usize, usize),
++    ) {
++        let bars = self.groove_snap.as_ref().map_or(1, |s| s.pattern.bars.max(1));
++        let sel = self.groove_sel_pad.min(PAD_ORDER.len() - 1);
++        let target = PAD_ORDER[sel];
++        let pieces: Vec<usize> = if self.groove_step_all_rows {
++            (0..NUM_PIECES).collect()
++        } else {
++            vec![target]
++        };
++
++        if ui
++            .selectable_label(!self.groove_step_all_rows, format!("Fila: {}", groove_pad_name(sel)))
++            .on_hover_text("Las herramientas actúan sobre la fila seleccionada (compases visibles)")
++            .clicked()
++        {
++            self.groove_step_all_rows = false;
++        }
++        if ui
++            .selectable_label(self.groove_step_all_rows, "Todo")
++            .on_hover_text("Las herramientas actúan sobre todas las filas (compases visibles)")
++            .clicked()
++        {
++            self.groove_step_all_rows = true;
++        }
++        if ui.button("Copiar").clicked() {
++            self.groove_step_clipboard = Some(shared.groove.copy_region(&pieces, first, len));
++            self.msg = "Copiado".into();
++        }
++        if ui.button("Cortar").clicked() {
++            self.step_push_undo();
++            self.groove_step_clipboard = Some(shared.groove.copy_region(&pieces, first, len));
++            shared.groove.clear_region(&pieces, first, len);
++            self.dirty = true;
++        }
++        if ui
++            .add_enabled(self.groove_step_clipboard.is_some(), egui::Button::new("Pegar"))
++            .on_hover_text("Pega desde el primer compás visible")
++            .clicked()
++        {
++            if let Some(clip) = self.groove_step_clipboard.clone() {
++                self.step_push_undo();
++                shared.groove.paste_region(&clip, first, Some(target));
++                self.dirty = true;
++            }
++        }
++        if ui.button("Borrar").clicked() {
++            self.step_push_undo();
++            shared.groove.clear_region(&pieces, first, len);
++            self.dirty = true;
++        }
++
++        // None = cerrado · Some(None) = todos · Some(Some(b)) = el compás b
++        let mut duplicate: Option<Option<usize>> = None;
++        ui.menu_button("Duplicar compás ▾", |ui| {
++            for b in 0..bars {
++                if ui.button(format!("Compás {}", b + 1)).clicked() {
++                    duplicate = Some(Some(b));
++                    ui.close_menu();
++                }
++            }
++            ui.separator();
++            if ui.button("Todos").clicked() {
++                duplicate = Some(None);
++                ui.close_menu();
++            }
++        });
++        if let Some(src) = duplicate {
++            self.step_push_undo();
++            match shared.groove.duplicate_bars(src) {
++                Ok((dst, n)) => {
++                    self.groove_follow_playhead = false;
++                    self.groove_bar = dst;
++                    self.groove_page = dst / 2;
++                    self.dirty = true;
++                    self.msg = if n == 1 {
++                        format!("Compás duplicado en el {}", dst + 1)
++                    } else {
++                        format!("Compases duplicados en {}-{}", dst + 1, dst + n)
++                    };
++                }
++                Err(e) => {
++                    self.groove_step_undo.pop();
++                    self.msg = format!("No se puede duplicar: {e}");
++                }
++            }
++        }
++
++        if ui
++            .add_enabled(!self.groove_step_undo.is_empty(), egui::Button::new("↶"))
++            .on_hover_text("Deshacer la última herramienta STEP")
++            .clicked()
++        {
++            if let Some((slot, pattern)) = self.groove_step_undo.pop() {
++                shared.groove.restore_pattern(slot, pattern);
++                self.dirty = true;
++            }
++        }
++    }
++
++    /// Menú del Browser: suma la muestra al banco del pad seleccionado.
++    pub(in crate::view) fn groove_add_to_bank_menu(
++        &mut self,
++        resp: &egui::Response,
++        shared: &Arc<SessionShared>,
++        path: &str,
++    ) {
++        resp.context_menu(|ui| {
++            if ui.button("Agregar muestra al banco de celdas del pad seleccionado").clicked() {
++                let pad = self.groove_sel_pad.min(PAD_ORDER.len() - 1);
++                self.history_push_now(shared);
++                self.msg = match shared.add_pad_sample(pad, path) {
++                    Ok(n) => {
++                        self.groove_wave_cache_pad[pad] = usize::MAX;
++                        self.groove_wave_cache[pad] = None;
++                        self.dirty = true;
++                        format!("Pad {}: muestra agregada al banco ({n} en total)", pad + 1)
++                    }
++                    Err(e) => format!("⚠ {e}"),
++                };
++                ui.close_menu();
++            }
++        });
++    }
++}
++
++/// Pasos del patrón que corresponden a las columnas visibles (con clip vinculado
++/// la vista puede ir más allá del largo del patrón).
++pub(in crate::view) fn visible_pattern_steps(first: usize, cols: usize, steps: usize) -> (usize, usize) {
++    let steps = steps.max(STEPS_PER_BAR);
++    let start = first % steps;
++    (start, cols.min(steps - start))
++}
+diff --git a/ui/src/view/groove/ui.rs b/ui/src/view/groove/ui.rs
+index 1d80a8f..3a08f2e 100644
+--- a/ui/src/view/groove/ui.rs
++++ b/ui/src/view/groove/ui.rs
+@@ -549,9 +549,9 @@ impl SessionView {
+                                 ui.vertical(|ui| {
+                                     ui.label(egui::RichText::new("BARS").size(9.0).color(theme().text_dim));
+                                     const GM_BARS_LOCAL: [&str; 4] = ["1", "2", "4", "8"];
+-                                    let bars_idx = p.bars_idx.min(3) as usize;
++                                    let bars_idx = p.bars_idx.max(0) as usize;
+                                     let br = egui::ComboBox::from_id_source("gm_bars_main")
+-                                        .selected_text(GM_BARS_LOCAL[bars_idx])
++                                        .selected_text(caja_core::session::bars_from_idx(p.bars_idx).to_string())
+                                         .width(48.0)
+                                         .show_ui(ui, |ui| {
+                                             for (i, lbl) in GM_BARS_LOCAL.iter().enumerate() {
+@@ -800,6 +800,7 @@ impl SessionView {
+                                                 shared.caja_store.set_bank_len(i, 1);
+                                                 shared.kit.set_active_slot(i, 0);
+                                                 shared.kit.set_pin(i, None);
++                                                shared.set_pad_sample(i, Some(path.clone()));
+                                                 // Invalidar cache de waveform del pad.
+                                                 self.groove_wave_cache_pad[i] = usize::MAX;
+                                                 self.groove_wave_cache[i] = None;
+@@ -1734,7 +1735,8 @@ impl SessionView {
+             .load(std::sync::atomic::Ordering::Relaxed);
+ 
+         // ── Cabecera ──
+-        ui.horizontal(|ui| {
++        let visible = super::step_tools::visible_pattern_steps(first, cols, pattern.steps());
++        ui.horizontal_wrapped(|ui| {
+             if ui
+                 .selectable_label(self.groove_view == 0 && !self.groove_event, "Piano Roll")
+                 .clicked()
+@@ -1916,15 +1918,17 @@ impl SessionView {
+             if ui.button("🔄").on_hover_text("Regenerar").clicked() {
+                 shared.groove.reroll(true);
+             }
++            ui.separator();
++            self.groove_step_toolbar(ui, shared, visible);
+         });
+         ui.label(egui::RichText::new(
+-            "Clic: golpe (repetido) · Rueda central: golpe único (no repetido) · Arrastre vertical: velocidad · Clic derecho: ghost · SHIFT+◀▶ en MK3: cambiar vista"
++            "Clic: golpe (repetido) · Rueda central: golpe único (no repetido) · Arrastre vertical: velocidad · Clic derecho: ghost · SHIFT+◀▶ en MK3: cambiar vista · Arrastra el nombre de la fila (o SHIFT+arrastre) para mover sus golpes; con CTRL al soltar, copiar"
+         ).color(theme().text_dim).size(10.0));
+         ui.add_space(4.0);
+ 
+         // ── Filas: en Rack/EVENT solo la celda elegida; en Roll todas ──
+         let used = |pc: usize| (0..total_steps).any(|s| pattern.cell[pc][s].on());
+-        let rows: Vec<usize> = if rack_like {
++        let mut rows: Vec<usize> = if rack_like {
+             vec![self.groove_sel_pad.min(PAD_ORDER.len() - 1)]
+         } else {
+             (0..PAD_ORDER.len())
+@@ -1932,6 +1936,15 @@ impl SessionView {
+                 .collect()
+         };
+ 
++        // Mientras se arrastra una fila, las demás aparecen al final como destino.
++        if self.groove_row_drag.is_some() {
++            for r in 0..PAD_ORDER.len() {
++                if !rows.contains(&r) {
++                    rows.push(r);
++                }
++            }
++        }
++
+         let name_w = 104.0;
+         let rh = if rack_like { 46.0 } else { 17.0 };
+         let avail_w = (ui.available_width() - name_w - 12.0).max(80.0);
+@@ -1981,6 +1994,17 @@ impl SessionView {
+                     );
+                 }
+ 
++                // Fila bajo el cursor: sus golpes visibles quedan seleccionados.
++                let row_at = |pos: Pos2| -> Option<usize> {
++                    if !paint.clip_rect().contains(pos) || pos.y < y0 || pos.x < outer.min.x || pos.x > x0 + grid_w {
++                        return None;
++                    }
++                    rows.get(((pos.y - y0) / rh) as usize).map(|&pad| PAD_ORDER[pad])
++                };
++                let pointer = ui.input(|i| i.pointer.latest_pos());
++                let hover_pc = pointer.filter(|_| ui.ui_contains_pointer()).and_then(row_at);
++                let focus_pc = self.groove_row_drag.or(hover_pc);
++
+                 for (r, &pad) in rows.iter().enumerate() {
+                     let pc = PAD_ORDER[pad];
+                     let ry = y0 + r as f32 * rh;
+@@ -2088,6 +2112,9 @@ impl SessionView {
+                         if is_active {
+                             paint.rect_stroke(slot, 2.0, Stroke::new(1.5, theme().accent));
+                         }
++                        if focus_pc == Some(pc) && cell.on() {
++                            paint.rect_stroke(slot, 2.0, Stroke::new(1.5, egui::Color32::WHITE));
++                        }
+                     }
+                     for c in 0..=cols {
+                         let st = first + c;
+@@ -2145,7 +2172,39 @@ impl SessionView {
+                 };
+                 let resp = ui.interact(grid, ui.id().with("gm_grid"), Sense::click_and_drag());
+                 let names = Rect::from_min_size(outer.min, vec2(name_w, head_h + grid_h));
+-                let nresp = ui.interact(names, ui.id().with("gm_names"), Sense::click());
++                let nresp = ui.interact(names, ui.id().with("gm_names"), Sense::click_and_drag());
++                let shift = ui.input(|i| i.modifiers.shift);
++                let row_drag_start = (nresp.drag_started_by(egui::PointerButton::Primary)
++                    || (shift && resp.drag_started_by(egui::PointerButton::Primary)))
++                .then(|| ui.input(|i| i.pointer.press_origin()).and_then(row_at))
++                .flatten();
++                if let Some(pc) = row_drag_start {
++                    self.groove_row_drag = Some(pc);
++                    let pad = PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0);
++                    self.groove_select_pad(shared, pad);
++                }
++                if let Some(src) = self.groove_row_drag {
++                    let dst = pointer.and_then(row_at);
++                    let (released, down, copy) = ui.input(|i| {
++                        (i.pointer.any_released(), i.pointer.primary_down(), i.modifiers.command)
++                    });
++                    if let (Some(pos), Some(dst)) = (pointer, dst) {
++                        let name = |pc| groove_pad_name(PAD_ORDER.iter().position(|&x| x == pc).unwrap_or(0));
++                        ui.painter().text(
++                            pos + vec2(14.0, -10.0),
++                            Align2::LEFT_BOTTOM,
++                            format!("{} {} → {}", if copy { "Copiar" } else { "Mover" }, name(src), name(dst)),
++                            FontId::proportional(12.0),
++                            egui::Color32::WHITE,
++                        );
++                    }
++                    if released || !down {
++                        if let Some(dst) = dst.filter(|_| released) {
++                            self.step_move_row(shared, (src, dst), visible, copy);
++                        }
++                        self.groove_row_drag = None;
++                    }
++                }
+                 if nresp.clicked() {
+                     if let Some(pos) = nresp.interact_pointer_pos() {
+                         if pos.y >= y0 {
+@@ -2157,7 +2216,7 @@ impl SessionView {
+                     }
+                 }
+                 let pat_steps = pattern.steps().max(1);
+-                if resp.drag_started_by(egui::PointerButton::Primary) {
++                if !shift && resp.drag_started_by(egui::PointerButton::Primary) {
+                     if let Some((pc, st)) = ui.input(|i| i.pointer.press_origin()).and_then(cell_at)
+                     {
+                         let stp = st % pat_steps;
+@@ -2345,6 +2404,7 @@ impl SessionView {
+         let slot = shared.kit.snapshot_live().get(pad).map(|l| l.slot as usize).unwrap_or(0);
+         if let Some(sample) = shared.caja_store.load_sample(pad, slot) {
+             self.groove_pad_clipboard = Some(sample);
++            self.groove_pad_clipboard_path = shared.pad_sample_path(pad, slot);
+             self.msg = format!("Pad {} copiado", pad + 1);
+         } else {
+             self.msg = "Pad vacío (nada que copiar)".into();
+@@ -2361,6 +2421,8 @@ impl SessionView {
+         }
+         self.history_push_now(shared);
+         self.groove_pad_clipboard = sample;
++        self.groove_pad_clipboard_path = shared.pad_sample_path(pad, slot);
++        shared.set_pad_sample(pad, None);
+         shared.caja_store.set_bank_len(pad, 0);
+         shared.kit.set_pin(pad, None);
+         self.groove_wave_cache_pad[pad] = usize::MAX;
+@@ -2380,6 +2442,9 @@ impl SessionView {
+         shared.caja_store.set_bank_len(pad, 1);
+         shared.kit.set_active_slot(pad, 0);
+         shared.kit.set_pin(pad, None);
++        if let Some(path) = self.groove_pad_clipboard_path.clone() {
++            shared.set_pad_sample(pad, Some(path));
++        }
+         self.groove_wave_cache_pad[pad] = usize::MAX;
+         self.groove_wave_cache[pad] = None;
+         self.dirty = true;
+@@ -2394,11 +2459,15 @@ impl SessionView {
+             return;
+         };
+         let dst = (pad + 1) % 16;
++        let path = shared.pad_sample_path(pad, slot);
+         self.history_push_now(shared);
+         shared.caja_store.store_sample(dst, 0, sample);
+         shared.caja_store.set_bank_len(dst, 1);
+         shared.kit.set_active_slot(dst, 0);
+         shared.kit.set_pin(dst, None);
++        if path.is_some() {
++            shared.set_pad_sample(dst, path);
++        }
+         self.groove_wave_cache_pad[dst] = usize::MAX;
+         self.groove_wave_cache[dst] = None;
+         self.dirty = true;
+diff --git a/ui/src/view/project.rs b/ui/src/view/project.rs
+index ec1b459..5e76915 100644
+--- a/ui/src/view/project.rs
++++ b/ui/src/view/project.rs
+@@ -373,6 +373,7 @@ impl SessionView {
+         let before_sig = audio_sig(&shared.state.lock().unwrap_or_else(|e| e.into_inner()));
+         let after_audio = audio_map(&st);
+         let restart_audio = audio_sig(&st) != before_sig;
++        lanzadera_engine::pad_samples::apply(&shared.caja_store, &st.groove_pad_samples);
+         shared.edit(|cur| *cur = st);
+         if restart_audio {
+             shared
+diff --git a/ui/src/view/windows.rs b/ui/src/view/windows.rs
+index 04b66ad..5d3b395 100644
+--- a/ui/src/view/windows.rs
++++ b/ui/src/view/windows.rs
+@@ -329,6 +329,7 @@ impl SessionView {
+         let sample =
+             std::sync::Arc::new(lanzadera_engine::caja_drums::sample::Sample { left, right });
+         shared.caja_store.store_sample(pad, slot, sample);
++        shared.record_pad_edit(pad, slot, &dest.to_string_lossy());
+         self.groove_wave_cache[pad] = None;
+         Ok(format!("Aplicado en pad {} slot {}", pad + 1, slot + 1))
+     }
+diff --git a/vendor/caja-core/src/library.rs b/vendor/caja-core/src/library.rs
+index b3b4efd..b1c5105 100644
+--- a/vendor/caja-core/src/library.rs
++++ b/vendor/caja-core/src/library.rs
+@@ -259,7 +259,7 @@ impl Library {
+     /// Posición de `rel` dentro del banco del pad (para resolver un pin).
+     pub fn find_in_bank(&self, pad: usize, cap: usize, rel: &str) -> Option<usize> {
+         let rel = norm_rel(rel);
+-        self.bank(pad, cap).iter().position(|r| *r == rel)
++        self.bank(pad, cap).iter().position(|r| norm_rel(r) == rel)
+     }
+ 
+     pub fn total_classified(&self) -> usize {
+diff --git a/vendor/caja-core/src/pattern_rack.rs b/vendor/caja-core/src/pattern_rack.rs
+index 4443d39..39b69b3 100644
+--- a/vendor/caja-core/src/pattern_rack.rs
++++ b/vendor/caja-core/src/pattern_rack.rs
+@@ -273,7 +273,7 @@ impl PatternRack {
+                 & ALL_MODS_MASK;
+             e.params = PatternParams {
+                 genre: int_or(item, "genre", 0, 4095, 1),
+-                bars_idx: int_or(item, "bars", 0, 3, 1),
++                bars_idx: int_or(item, "bars", 0, 7, 1),
+                 swing: int_or(item, "swing", 0, 100, 0),
+                 human: int_or(item, "human", 0, 100, 14),
+                 density: int_or(item, "density", 0, 100, 50),
+diff --git a/vendor/caja-core/src/session.rs b/vendor/caja-core/src/session.rs
+index 6c1f9d6..2897462 100644
+--- a/vendor/caja-core/src/session.rs
++++ b/vendor/caja-core/src/session.rs
+@@ -15,14 +15,16 @@ use crate::timing::*;
+ use std::path::PathBuf;
+ use std::sync::atomic::{AtomicU64, Ordering};
+ 
+-pub const BARS_CHOICES: [usize; 4] = [1, 2, 4, 8];
++/// Largos de patrón. Los índices 0..3 (1/2/4/8) son los de siempre; 4..7 se añadieron
++/// al final para que "Duplicar compás" pueda crear 3, 5, 6 o 7 sin romper proyectos.
++pub const BARS_CHOICES: [usize; 8] = [1, 2, 4, 8, 3, 5, 6, 7];
+ pub const HISTORY_MAX: usize = 10;
+ /// v2: rack multi-patrón (cada entrada con seed/genre/swing/human/accent/density propios).
+ pub const STATE_VERSION: i64 = 2;
+ const ALL_MODS: u32 = (1 << 9) - 1;
+ 
+ pub fn bars_from_idx(i: i32) -> usize {
+-    BARS_CHOICES[i.clamp(0, 3) as usize]
++    BARS_CHOICES[i.clamp(0, BARS_CHOICES.len() as i32 - 1) as usize]
+ }
+ 
+ pub fn idx_from_bars(b: i32) -> i32 {
+@@ -93,6 +95,10 @@ pub struct Session {
+     pub last_export: Option<PathBuf>,
+     snap: ParamSnap,
+     started: bool,
++    /// Si está activo, los compases que se añaden nacen vacíos (sin generar).
++    pub empty_new_bars: bool,
++    /// Por ranura: compases ocultos al acortar, para recuperarlos al volver a alargar.
++    stash: Vec<Option<Pattern>>,
+     pub sched_dirty: bool,
+     pub state_dirty: bool,
+     pub last_serialized: String,
+@@ -144,6 +150,8 @@ impl Session {
+             last_export: None,
+             snap: ParamSnap::default(),
+             started: false,
++            empty_new_bars: false,
++            stash: vec![None; crate::pattern_rack::NUM_PATTERNS],
+             sched_dirty: true,
+             state_dirty: true,
+             last_serialized: String::new(),
+@@ -188,6 +196,50 @@ impl Session {
+     fn regenerate(&mut self) {
+         let spec = self.spec(&self.snap);
+         self.pattern = generate_pattern(&spec, &self.genres);
++        self.forget_hidden_bars(self.rack.active);
++        self.store_active();
++        self.sched_dirty = true;
++        self.state_dirty = true;
++    }
++
++    fn forget_hidden_bars(&mut self, slot: usize) {
++        if let Some(s) = self.stash.get_mut(slot) {
++            *s = None;
++        }
++    }
++
++    /// Cambia el largo sin tocar los compases que ya existen: solo se generan
++    /// (o se dejan vacíos) los nuevos.
++    fn resize_bars(&mut self) {
++        let new = bars_from_idx(self.snap.bars_idx);
++        let old = self.pattern.bars.clamp(1, MAX_BARS);
++        let slot = self.rack.active.min(self.stash.len() - 1);
++        if new < old {
++            let mut keep = self.pattern.clone();
++            if let Some(prev) = &self.stash[slot] {
++                if prev.bars > old {
++                    copy_steps(prev, &mut keep, old, prev.bars);
++                    keep.bars = prev.bars;
++                }
++            }
++            self.stash[slot] = Some(keep);
++            for row in self.pattern.cell.iter_mut() {
++                row[new * STEPS_PER_BAR..].fill(Cell::default());
++            }
++        } else if new > old {
++            let fresh = if self.empty_new_bars {
++                Pattern::default()
++            } else {
++                generate_pattern(&self.spec(&self.snap), &self.genres)
++            };
++            let hidden = self.stash[slot].as_ref().map_or(0, |p| p.bars);
++            let from_hidden = hidden.clamp(old, new);
++            if let Some(prev) = &self.stash[slot] {
++                copy_steps(prev, &mut self.pattern, old, from_hidden);
++            }
++            copy_steps(&fresh, &mut self.pattern, from_hidden, new);
++        }
++        self.pattern.bars = new;
+         self.store_active();
+         self.sched_dirty = true;
+         self.state_dirty = true;
+@@ -248,6 +300,7 @@ impl Session {
+         self.store_active();
+         let from = self.rack.active;
+         self.rack.copy(from, to);
++        self.forget_hidden_bars(to);
+         self.state_dirty = true;
+         self.message = format!(
+             "Copiado → {}{}",
+@@ -259,6 +312,7 @@ impl Session {
+     /// Borra una ranura del rack (si es la activa, deja la copia de trabajo vacía).
+     pub fn clear_pattern_slot(&mut self, index: usize) {
+         self.rack.clear(index);
++        self.forget_hidden_bars(index);
+         if index == self.rack.active {
+             self.pattern = Pattern::default();
+             self.phrase.clear();
+@@ -314,12 +368,13 @@ impl Session {
+         }
+         self.snap = p;
+         let shapes = p.genre != o.genre
+-            || p.bars_idx != o.bars_idx
+             || p.density != o.density
+             || p.seed != o.seed
+             || p.accent != o.accent;
+         if shapes {
+             self.regenerate(); // también hace store_active
++        } else if p.bars_idx != o.bars_idx {
++            self.resize_bars(); // conserva los compases existentes
+         } else {
+             // swing/human/bpm: no regenera rejilla, pero sí guarda params del patrón activo
+             self.store_active();
+@@ -395,6 +450,7 @@ impl Session {
+         self.mods = s.mods;
+         self.pattern = s.pattern;
+         self.snap = s.p;
++        self.forget_hidden_bars(self.rack.active);
+         self.started = true;
+         self.store_active();
+         self.sched_dirty = true;
+@@ -463,6 +519,156 @@ impl Session {
+         self.touch();
+     }
+ 
++    // ---- herramientas de edición (fila STEP) ----
++
++    /// Pasos `[first, first+len)` recortados al patrón.
++    fn step_range(&self, first: usize, len: usize) -> std::ops::Range<usize> {
++        let end = first.saturating_add(len).min(self.pattern.steps());
++        first.min(end)..end
++    }
++
++    /// Mueve (o copia) los golpes de una fila a otra dentro del rango. Los golpes
++    /// que ya tenía el destino en otros pasos se conservan.
++    pub fn move_row(&mut self, src: usize, dst: usize, first: usize, len: usize, copy: bool) -> usize {
++        if src >= NUM_PIECES || dst >= NUM_PIECES || src == dst {
++            return 0;
++        }
++        let mut moved = 0;
++        for i in self.step_range(first, len) {
++            let c = self.pattern.cell[src][i];
++            if c.on() {
++                self.pattern.cell[dst][i] = c;
++                if !copy {
++                    self.pattern.cell[src][i] = Cell::default();
++                }
++                moved += 1;
++            }
++        }
++        if moved > 0 {
++            self.touch();
++        }
++        moved
++    }
++
++    pub fn copy_region(&self, pieces: &[usize], first: usize, len: usize) -> StepClip {
++        let range = self.step_range(first, len);
++        StepClip {
++            len: range.len(),
++            rows: pieces
++                .iter()
++                .filter(|&&p| p < NUM_PIECES)
++                .map(|&p| (p, self.pattern.cell[p][range.clone()].to_vec()))
++                .collect(),
++        }
++    }
++
++    pub fn clear_region(&mut self, pieces: &[usize], first: usize, len: usize) {
++        for i in self.step_range(first, len) {
++            for &p in pieces.iter().filter(|&&p| p < NUM_PIECES) {
++                self.pattern.cell[p][i] = Cell::default();
++            }
++        }
++        self.touch();
++    }
++
++    /// Pega desde `first`. Si el portapapeles es de una sola fila, va a `target`.
++    pub fn paste_region(&mut self, clip: &StepClip, first: usize, target: Option<usize>) {
++        let range = self.step_range(first, clip.len);
++        for (piece, cells) in &clip.rows {
++            let p = match target {
++                Some(t) if clip.rows.len() == 1 => t,
++                _ => *piece,
++            };
++            if p < NUM_PIECES {
++                for (i, c) in range.clone().zip(cells) {
++                    self.pattern.cell[p][i] = *c;
++                }
++            }
++        }
++        self.touch();
++    }
++
++    fn bar_is_empty(&self, bar: usize) -> bool {
++        (0..NUM_PIECES).all(|p| {
++            (bar * STEPS_PER_BAR..(bar + 1) * STEPS_PER_BAR).all(|i| !self.pattern.cell[p][i].on())
++        })
++    }
++
++    /// Duplica un compás (`Some`) o todos hasta el último con notas (`None`) en los
++    /// compases vacíos que sigan; si no hay, alarga el patrón. Devuelve
++    /// `(primer compás destino, cuántos)`.
++    pub fn duplicate_bars(&mut self, src: Option<usize>) -> Result<(usize, usize), String> {
++        let bars = self.pattern.bars.clamp(1, MAX_BARS);
++        let (from, count, dst) = match src {
++            Some(b) => {
++                if b >= bars || self.bar_is_empty(b) {
++                    return Err("ese compás está vacío".into());
++                }
++                let dst = (b + 1..bars).find(|&d| self.bar_is_empty(d)).unwrap_or(bars);
++                (b, 1, dst)
++            }
++            None => {
++                let last = (0..bars)
++                    .rev()
++                    .find(|&b| !self.bar_is_empty(b))
++                    .ok_or("no hay notas que duplicar")?;
++                (0, last + 1, last + 1)
++            }
++        };
++        let count = count.min(MAX_BARS.saturating_sub(dst));
++        if count == 0 {
++            return Err(format!("el patrón ya está en el máximo de {MAX_BARS} compases"));
++        }
++        if dst + count > bars {
++            let new = dst + count;
++            for row in self.pattern.cell.iter_mut() {
++                row[bars * STEPS_PER_BAR..].fill(Cell::default());
++            }
++            self.pattern.bars = new;
++            self.snap.bars_idx = idx_from_bars(new as i32);
++            self.forget_hidden_bars(self.rack.active);
++        }
++        for p in 0..NUM_PIECES {
++            let start = from * STEPS_PER_BAR;
++            self.pattern.cell[p].copy_within(start..start + count * STEPS_PER_BAR, dst * STEPS_PER_BAR);
++        }
++        self.touch();
++        Ok((dst, count))
++    }
++
++    /// Repone el patrón de una ranura (deshacer de las herramientas STEP).
++    pub fn restore_pattern(&mut self, slot: usize, pattern: Pattern) {
++        if slot >= self.rack.entries.len() {
++            return;
++        }
++        let bars_idx = idx_from_bars(pattern.bars as i32);
++        self.forget_hidden_bars(slot);
++        if slot == self.rack.active {
++            self.pattern = pattern;
++            self.snap.bars_idx = bars_idx;
++            self.touch();
++        } else {
++            let e = &mut self.rack.entries[slot];
++            e.pattern = pattern;
++            e.params.bars_idx = bars_idx;
++            self.sched_dirty = true;
++            self.state_dirty = true;
++        }
++    }
++
++    /// Edita una celda de una ranura manteniendo al día la copia de trabajo.
++    pub fn set_slot_cell(&mut self, slot: usize, piece: usize, step: usize, cell: Cell) {
++        if slot >= self.rack.entries.len() || piece >= NUM_PIECES || step >= MAX_STEPS {
++            return;
++        }
++        self.rack.entries[slot].pattern.cell[piece][step] = cell;
++        if slot == self.rack.active {
++            self.pattern.cell[piece][step] = cell;
++        }
++        self.sched_dirty = true;
++        self.state_dirty = true;
++    }
++
+     // ---- mapa de kit ----
+ 
+     pub fn select_map(&mut self, i: usize) {
+@@ -663,6 +869,9 @@ impl Session {
+         }
+         s.push_str("],\"rack\":");
+         s.push_str(&self.rack.to_json_value());
++        if self.empty_new_bars {
++            s.push_str(",\"emptyBars\":1");
++        }
+         s.push('}');
+         s
+     }
+@@ -720,7 +929,7 @@ impl Session {
+         for h in hist_v {
+             let p = ParamSnap {
+                 genre: int_field(h, "genre", 0, 4095)? as i32,
+-                bars_idx: int_field(h, "bars", 0, 3)? as i32,
++                bars_idx: int_field(h, "bars", 0, 7)? as i32,
+                 swing: int_field(h, "swing", 0, 100)? as i32,
+                 human: int_field(h, "human", 0, 100)? as i32,
+                 density: int_field(h, "density", 0, 100)? as i32,
+@@ -771,12 +980,23 @@ impl Session {
+         self.mods = mods;
+         self.pattern = pattern;
+         self.rack = rack;
++        self.stash.iter_mut().for_each(|s| *s = None);
++        // Los parámetros del patrón activo mandan sobre los de la sesión anterior:
++        // si no, al abrir un proyecto se recortaban los compases guardados.
++        let mut snap = cur;
++        if ver >= 2.0 && root.get("rack").is_some() {
++            self.rack.active_entry().params.apply_to_snap(&mut snap);
++        } else {
++            snap.bars_idx = idx_from_bars(self.pattern.bars as i32);
++            self.rack.active_entry_mut().params.bars_idx = snap.bars_idx;
++        }
++        self.snap = snap;
+         // Asegurar que el activo refleja la copia de trabajo
+         self.store_active();
++        self.empty_new_bars = root.get("emptyBars").and_then(Value::as_f64) == Some(1.0);
+         self.history = history;
+         self.notes = migrate_notes(notes);
+         self.map_index = self.maps.index_of(&map_name).unwrap_or(self.map_index);
+-        self.snap = cur;
+         self.started = true;
+         self.sched_dirty = true;
+         self.state_dirty = false;
+@@ -785,6 +1005,24 @@ impl Session {
+     }
+ }
+ 
++/// Portapapeles de la rejilla STEP: filas `(pieza, celdas)`.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct StepClip {
++    pub len: usize,
++    pub rows: Vec<(usize, Vec<Cell>)>,
++}
++
++/// Copia los compases `[from, to)` de `src` a `dst`.
++fn copy_steps(src: &Pattern, dst: &mut Pattern, from: usize, to: usize) {
++    if from >= to {
++        return;
++    }
++    let r = from * STEPS_PER_BAR..to * STEPS_PER_BAR;
++    for p in 0..NUM_PIECES {
++        dst.cell[p][r.clone()].copy_from_slice(&src.cell[p][r.clone()]);
++    }
++}
++
+ fn default_vel(piece: usize) -> u8 {
+     match PIECES[piece].group {
+         Group::Kick => 104,
+diff --git a/vendor/caja-core/tests/step_tools.rs b/vendor/caja-core/tests/step_tools.rs
+new file mode 100644
+index 0000000..92a5e48
+--- /dev/null
++++ b/vendor/caja-core/tests/step_tools.rs
+@@ -0,0 +1,95 @@
++//! Herramientas de la vista STEP: compases conservados, duplicar, copiar/pegar y mover filas.
++use caja_core::pattern::Cell;
++use caja_core::session::*;
++
++const HIT: Cell = Cell { vel: 99, ghost: false };
++
++fn session() -> Session {
++    let mut s = Session::builtin();
++    s.sync(ParamSnap::default());
++    s
++}
++
++fn set_bars(s: &mut Session, bars: i32) {
++    let mut p = s.snap();
++    p.bars_idx = idx_from_bars(bars);
++    s.sync(p);
++}
++
++fn bar(s: &Session, b: usize) -> Vec<Vec<Cell>> {
++    s.pattern.cell.iter().map(|r| r[b * 16..(b + 1) * 16].to_vec()).collect()
++}
++
++#[test]
++fn alargar_conserva_las_ediciones_manuales() {
++    let mut s = session();
++    s.clear_region(&[0], 0, 32);
++    s.set_slot_cell(0, 12, 3, HIT);
++    let before = (bar(&s, 0), bar(&s, 1));
++    set_bars(&mut s, 4);
++    assert_eq!(s.pattern.bars, 4);
++    assert_eq!((bar(&s, 0), bar(&s, 1)), before);
++    assert!(s.pattern.cell.iter().any(|r| r[32..64].iter().any(Cell::on)));
++}
++
++#[test]
++fn compases_vacios_y_acortar_no_pierde_nada() {
++    let mut s = session();
++    s.empty_new_bars = true;
++    set_bars(&mut s, 4);
++    assert!(s.pattern.cell.iter().all(|r| r[32..64].iter().all(|c| !c.on())));
++    s.set_slot_cell(0, 3, 50, HIT);
++    let full = s.pattern.clone();
++    set_bars(&mut s, 1);
++    set_bars(&mut s, 2);
++    set_bars(&mut s, 4);
++    assert_eq!(s.pattern, full);
++}
++
++#[test]
++fn duplicar_usa_los_vacios_o_alarga() {
++    let mut s = session();
++    let (a, b) = (bar(&s, 0), bar(&s, 1));
++    assert_eq!(s.duplicate_bars(None), Ok((2, 2)));
++    assert_eq!((s.pattern.bars, bar(&s, 2), bar(&s, 3)), (4, a.clone(), b.clone()));
++    let mut s = session();
++    assert_eq!(s.duplicate_bars(Some(1)), Ok((2, 1)));
++    assert_eq!((s.pattern.bars, bar(&s, 2)), (3, b.clone()));
++    let mut s = session();
++    s.empty_new_bars = true;
++    set_bars(&mut s, 4);
++    assert_eq!(s.duplicate_bars(Some(0)), Ok((2, 1)));
++    assert_eq!(s.duplicate_bars(Some(1)), Ok((3, 1)));
++    assert_eq!((s.pattern.bars, bar(&s, 2), bar(&s, 3)), (4, a, b));
++    set_bars(&mut s, 8);
++    s.duplicate_bars(None).unwrap();
++    assert!(s.duplicate_bars(None).is_err());
++}
++
++#[test]
++fn mover_copiar_y_pegar_filas() {
++    let mut s = session();
++    s.clear_region(&[2, 9], 0, 32);
++    s.set_slot_cell(0, 2, 4, HIT);
++    assert_eq!(s.move_row(2, 9, 0, 32, false), 1);
++    assert!(!s.pattern.cell[2][4].on() && s.pattern.cell[9][4] == HIT);
++    let clip = s.copy_region(&[9], 0, 16);
++    s.paste_region(&clip, 16, Some(2));
++    assert_eq!(s.pattern.cell[2][20], HIT);
++}
++
++#[test]
++fn guardar_y_abrir_mantiene_el_largo_y_las_ediciones() {
++    for bars in [1, 3, 4, 8] {
++        let mut a = session();
++        a.empty_new_bars = true;
++        set_bars(&mut a, bars);
++        a.toggle_cell(0, bars as usize * 16 - 1, false);
++        let json = a.to_state_json();
++        let mut b = session();
++        let cur = b.snap();
++        b.load_state_json(&json, cur).unwrap();
++        assert_eq!(b.pattern, a.pattern, "{bars} compases");
++        assert!(b.empty_new_bars);
++    }
++}

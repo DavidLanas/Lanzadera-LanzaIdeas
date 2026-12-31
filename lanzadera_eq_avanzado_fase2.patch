@@ -1,0 +1,380 @@
+diff --git a/core/src/audio_state.rs b/core/src/audio_state.rs
+index b3389a9..bb39562 100644
+--- a/core/src/audio_state.rs
++++ b/core/src/audio_state.rs
+@@ -78,7 +78,7 @@ impl TrackAudio {
+         eq_high: 0.0,
+         eq_mid_f: 1000.0,
+         eq_mid_q: 0.7,
+-        eq_pro: crate::eq_pro::ProEq { on: false, output_db: 0.0, bands: [crate::eq_pro::Band { used: false, on: true, shape: crate::eq_pro::Shape::Bell, freq: 1000.0, gain: 0.0, q: 1.0, order: 1 }; crate::eq_pro::BANDS] },
++        eq_pro: crate::eq_pro::ProEq { on: false, output_db: 0.0, bands: [crate::eq_pro::Band { used: false, on: true, shape: crate::eq_pro::Shape::Bell, freq: 1000.0, gain: 0.0, q: 1.0, order: 1, place: crate::eq_pro::Place::Stereo }; crate::eq_pro::BANDS] },
+         hpf_on: false,
+         lpf_on: false,
+         hpf_hz: 20.0,
+diff --git a/core/src/eq_pro.rs b/core/src/eq_pro.rs
+index f95f2f6..9e992c8 100644
+--- a/core/src/eq_pro.rs
++++ b/core/src/eq_pro.rs
+@@ -16,6 +16,13 @@ impl Shape {
+     pub fn has_gain(self) -> bool { matches!(self, Shape::Bell | Shape::LowShelf | Shape::HighShelf) }
+ }
+ 
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub enum Place { #[default] Stereo, Left, Right, Mid, Side }
++
++impl Place {
++    pub const ALL: [Place; 5] = [Place::Stereo, Place::Left, Place::Right, Place::Mid, Place::Side];
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct Band {
+@@ -27,10 +34,11 @@ pub struct Band {
+     pub q: f32,
+     /// Pendiente de los cortes en pasos de 12 dB/oct (1..=8).
+     pub order: u8,
++    pub place: Place,
+ }
+ impl Default for Band {
+     fn default() -> Self {
+-        Band { used: false, on: true, shape: Shape::Bell, freq: 1000.0, gain: 0.0, q: 1.0, order: 1 }
++        Band { used: false, on: true, shape: Shape::Bell, freq: 1000.0, gain: 0.0, q: 1.0, order: 1, place: Place::Stereo }
+     }
+ }
+ 
+@@ -42,11 +50,59 @@ impl Default for ProEq {
+ }
+ 
+ /// [b0, b1, b2, a1, a2] normalizados.
+-pub type Coeffs = [f32; 5];
++pub type Coeffs = [f64; 5];
++
++/// Diseño «matched» (Vicanek): polos por invarianza al impulso y ceros que
++/// igualan la magnitud analógica en DC, en la frecuencia central y en Nyquist.
++/// `None` si el polo analógico queda por encima de Nyquist.
++fn matched(shape: Shape, w0: f64, a: f64, q: f64) -> Option<Coeffs> {
++    let ra = a.sqrt();
++    // Prototipo analógico: numerador y denominador en potencias de s/w0.
++    let (num, den) = match shape {
++        Shape::Bell => ([1.0, a / q, 1.0], [1.0, 1.0 / (a * q), 1.0]),
++        Shape::LowShelf => ([a, a * ra / q, a * a], [a, ra / q, 1.0]),
++        Shape::HighShelf => ([a * a, a * ra / q, a], [1.0, ra / q, a]),
++        Shape::LowCut => ([1.0, 0.0, 0.0], [1.0, 1.0 / q, 1.0]),
++        Shape::HighCut => ([0.0, 0.0, 1.0], [1.0, 1.0 / q, 1.0]),
++        Shape::BandPass => ([0.0, 1.0 / q, 0.0], [1.0, 1.0 / q, 1.0]),
++        Shape::Notch | Shape::AllPass => return None,
++    };
++    let wp = w0 * (den[2] / den[0]).sqrt();
++    if wp >= std::f64::consts::PI * 0.98 {
++        return None;
++    }
++    let damp = den[1] / (2.0 * (den[0] * den[2]).sqrt());
++    let decay = (-damp * wp).exp();
++    let a1 = if damp <= 1.0 {
++        -2.0 * decay * ((1.0 - damp * damp).sqrt() * wp).cos()
++    } else {
++        -2.0 * decay * ((damp * damp - 1.0).sqrt() * wp).cosh()
++    };
++    let a2 = decay * decay;
++    let analog = |w: f64| {
++        let x = w / w0;
++        let mag = |p: [f64; 3]| (p[2] - p[0] * x * x).powi(2) + (p[1] * x).powi(2);
++        mag(num) / mag(den)
++    };
++    let big_a = [(1.0 + a1 + a2).powi(2), (1.0 - a1 + a2).powi(2), -4.0 * a2];
++    let wm = w0.min(std::f64::consts::PI * 0.9);
++    let p1 = (wm / 2.0).sin().powi(2);
++    let p0 = 1.0 - p1;
++    let p2 = 4.0 * p0 * p1;
++    let b0s = big_a[0] * analog(0.0);
++    let b1s = big_a[1] * analog(std::f64::consts::PI);
++    let am = big_a[0] * p0 + big_a[1] * p1 + big_a[2] * p2;
++    let b2s = (analog(wm) * am - b0s * p0 - b1s * p1) / p2;
++    let w = 0.5 * (b0s.sqrt() + b1s.sqrt());
++    let b0 = 0.5 * (w + (w * w + b2s).max(0.0).sqrt());
++    let b1 = 0.5 * (b0s.sqrt() - b1s.sqrt());
++    let b2 = -b2s / (4.0 * b0);
++    Some([b0, b1, b2, a1, a2])
++}
+ 
+ /// Secciones biquad (RBJ) de una banda; devuelve cuántas se usan.
+ pub fn design(b: &Band, sr: f32, out: &mut [Coeffs; SECTIONS]) -> usize {
+-    let w = std::f64::consts::TAU * (b.freq as f64 / sr as f64).clamp(1e-5, 0.49);
++    let w = std::f64::consts::TAU * (b.freq as f64 / sr.max(8000.0) as f64).clamp(1e-5, 0.49);
+     let (s, c) = w.sin_cos();
+     let a = 10f64.powf(b.gain as f64 / 40.0);
+     let n = if b.shape.is_cut() { (b.order as usize).clamp(1, SECTIONS) } else { 1 };
+@@ -57,6 +113,11 @@ pub fn design(b: &Band, sr: f32, out: &mut [Coeffs; SECTIONS]) -> usize {
+             let bw = 0.5 / (std::f64::consts::PI * (2 * k + 1) as f64 / (4 * n) as f64).sin();
+             q = if k == 0 { bw * q } else { bw };
+         }
++        if let Some(k) = matched(b.shape, w, a, q) {
++            *slot = k;
++            continue;
++        }
++        // Notch, All Pass y polos sobre Nyquist: RBJ.
+         let al = s / (2.0 * q);
+         let sh = 2.0 * a.sqrt() * al;
+         let (b0, b1, b2, a0, a1, a2) = match b.shape {
+@@ -75,7 +136,7 @@ pub fn design(b: &Band, sr: f32, out: &mut [Coeffs; SECTIONS]) -> usize {
+             Shape::BandPass => (al, 0.0, -al, 1.0 + al, -2.0 * c, 1.0 - al),
+             Shape::AllPass => (1.0 - al, -2.0 * c, 1.0 + al, 1.0 + al, -2.0 * c, 1.0 - al),
+         };
+-        *slot = [(b0 / a0) as f32, (b1 / a0) as f32, (b2 / a0) as f32, (a1 / a0) as f32, (a2 / a0) as f32];
++        *slot = [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
+     }
+     n
+ }
+@@ -88,7 +149,7 @@ pub fn response_db(b: &Band, sr: f32, f: f32) -> f32 {
+     let (s1, c1) = w.sin_cos();
+     let (s2, c2) = (2.0 * w).sin_cos();
+     sec[..n].iter().map(|k| {
+-        let [b0, b1, b2, a1, a2] = k.map(|v| v as f64);
++        let [b0, b1, b2, a1, a2] = *k;
+         let num = (b0 + b1 * c1 + b2 * c2).hypot(b1 * s1 + b2 * s2);
+         let den = (1.0 + a1 * c1 + a2 * c2).hypot(a1 * s1 + a2 * s2);
+         (20.0 * (num / den).max(1e-6).log10()) as f32
+@@ -106,4 +167,34 @@ mod tests {
+         assert!((response_db(&cut, 48000.0, 1000.0) + 3.0).abs() < 0.2);
+         assert!(response_db(&cut, 48000.0, 250.0) < -90.0);
+     }
++    #[test]
++    fn campana_aguda_sigue_a_la_analogica() {
++        let b = Band { used: true, freq: 10000.0, gain: 12.0, ..Band::default() };
++        let a = 10f64.powf(12.0 / 40.0);
++        for f in [5000.0f64, 10000.0, 15000.0, 20000.0] {
++            let x = f / 10000.0;
++            let re = (1.0 - x * x).powi(2);
++            let ideal = 10.0 * ((re + (a * x).powi(2)) / (re + (x / a).powi(2))).log10();
++            let got = response_db(&b, 48000.0, f as f32) as f64;
++            assert!((got - ideal).abs() < 1.0, "{f} Hz: {got} vs {ideal}");
++        }
++    }
++    #[test]
++    fn todos_los_extremos_son_estables() {
++        for shape in Shape::ALL {
++            for freq in [10.0, 1000.0, 20000.0] {
++                for gain in [-30.0, 30.0] {
++                    for q in [0.025, 40.0] {
++                        let b = Band { used: true, shape, freq, gain, q, order: 8, ..Band::default() };
++                        let mut sec = [[0.0; 5]; SECTIONS];
++                        let n = design(&b, 44100.0, &mut sec);
++                        for [b0, b1, b2, a1, a2] in &sec[..n] {
++                            assert!(b0.is_finite() && b1.is_finite() && b2.is_finite());
++                            assert!(a2.abs() < 1.0 && a1.abs() < 1.0 + a2, "{b:?}");
++                        }
++                    }
++                }
++            }
++        }
++    }
+ }
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index 5f531ec..d834da6 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -3432,6 +3432,7 @@ impl Renderer {
+                 };
+                 let mut l = self.eq.bands[t].process(0, in_l);
+                 let mut r = self.eq.bands[t].process(1, in_r);
++                (l, r) = self.eq.bands[t].process_pro(l, r);
+                 if t == eq_tap {
+                     shared.rt.push_eq_sample((l + r) * 0.5);
+                 }
+diff --git a/engine/src/eq.rs b/engine/src/eq.rs
+index 855de77..bec8404 100644
+--- a/engine/src/eq.rs
++++ b/engine/src/eq.rs
+@@ -3,7 +3,7 @@
+ //! EQ de 3 bandas + HPF/LPF por pista (biquads RBJ, Direct Form I).
+ //! Coeficientes recalculados solo cuando cambian los parámetros.
+ //! El audio thread no reserva memoria: todo es aritmética sobre arrays fijos.
+-use lanzadera_core::eq_pro::{design, ProEq, BANDS, SECTIONS};
++use lanzadera_core::eq_pro::{design, Coeffs, Place, ProEq, BANDS, SECTIONS};
+ use lanzadera_core::MAX_TRACKS;
+ 
+ #[derive(Clone, Copy, Default)]
+@@ -104,8 +104,37 @@ pub struct TrackEq {
+     pro: Box<ProRt>,
+ }
+ 
++/// Transpuesta directa II en doble precisión (estable en graves).
++#[derive(Clone, Copy, Default)]
++struct Sec {
++    k: Coeffs,
++    z: [f64; 2],
++}
++
++impl Sec {
++    #[inline]
++    fn run(&mut self, x: f64) -> f64 {
++        let [b0, b1, b2, a1, a2] = self.k;
++        let y = b0 * x + self.z[0];
++        self.z = [b1 * x - a1 * y + self.z[1], b2 * x - a2 * y];
++        // Corta denormales en las colas.
++        for z in &mut self.z {
++            if z.abs() < 1e-20 {
++                *z = 0.0;
++            }
++        }
++        y
++    }
++}
++
++#[inline]
++fn chain(secs: &mut [Sec], x: f64) -> f64 {
++    secs.iter_mut().fold(x, |y, s| s.run(y))
++}
++
+ struct ProRt {
+-    ch: [[[Biquad; SECTIONS]; BANDS]; 2],
++    ch: [[[Sec; SECTIONS]; BANDS]; 2],
++    place: [Place; BANDS],
+     len: [u8; BANDS],
+     gain: f32,
+     cache: Option<(ProEq, f32)>,
+@@ -118,7 +147,8 @@ impl TrackEq {
+             on: [false; 5],
+             cache: None,
+             pro: Box::new(ProRt {
+-                ch: [[[Biquad::default(); SECTIONS]; BANDS]; 2],
++                ch: [[[Sec::default(); SECTIONS]; BANDS]; 2],
++                place: [Place::Stereo; BANDS],
+                 len: [0; BANDS],
+                 gain: 1.0,
+                 cache: None,
+@@ -140,16 +170,52 @@ impl TrackEq {
+                 for k in 0..SECTIONS {
+                     let q = &mut pro.ch[c][i][k];
+                     if k >= n {
+-                        *q = Biquad::default();
++                        *q = Sec::default();
+                         continue;
+                     }
+-                    [q.b0, q.b1, q.b2, q.a1, q.a2] = sec[k];
++                    // Al cambiar de colocación el estado anterior no sirve.
++                    if pro.place[i] != b.place {
++                        q.z = [0.0; 2];
++                    }
++                    q.k = sec[k];
+                 }
+             }
+             pro.len[i] = n as u8;
++            pro.place[i] = b.place;
+         }
+     }
+ 
++    /// EQ Avanzado: necesita el par estéreo para Mid/Side.
++    #[inline]
++    pub fn process_pro(&mut self, l: f32, r: f32) -> (f32, f32) {
++        let pro = &mut *self.pro;
++        let (mut l, mut r) = (l as f64, r as f64);
++        let [c0, c1] = &mut pro.ch;
++        for i in 0..BANDS {
++            let n = pro.len[i] as usize;
++            if n == 0 {
++                continue;
++            }
++            let (a, b) = (&mut c0[i][..n], &mut c1[i][..n]);
++            match pro.place[i] {
++                Place::Stereo => (l, r) = (chain(a, l), chain(b, r)),
++                Place::Left => l = chain(a, l),
++                Place::Right => r = chain(b, r),
++                Place::Mid => {
++                    let (m, s) = ((l + r) * 0.5, (l - r) * 0.5);
++                    let m = chain(a, m);
++                    (l, r) = (m + s, m - s);
++                }
++                Place::Side => {
++                    let (m, s) = ((l + r) * 0.5, (l - r) * 0.5);
++                    let s = chain(b, s);
++                    (l, r) = (m + s, m - s);
++                }
++            }
++        }
++        (l as f32 * pro.gain, r as f32 * pro.gain)
++    }
++
+     pub fn update(&mut self, p: EqParams) {
+         if self.cache == Some(p) {
+             return;
+@@ -181,13 +247,6 @@ impl TrackEq {
+                 y = self.ch[c][i].process(y);
+             }
+         }
+-        let pro = &mut *self.pro;
+-        for (bands, n) in pro.ch[c].iter_mut().zip(pro.len) {
+-            for q in bands.iter_mut().take(n as usize) {
+-                y = q.process(y);
+-            }
+-        }
+-        y *= pro.gain;
+         y
+     }
+ }
+diff --git a/ui/src/eq_pro_window.rs b/ui/src/eq_pro_window.rs
+index f1f800c..60431ad 100644
+--- a/ui/src/eq_pro_window.rs
++++ b/ui/src/eq_pro_window.rs
+@@ -2,7 +2,7 @@
+ //! Ventana del EQ Avanzado.
+ use crate::theme::theme;
+ use egui::{pos2, vec2, Color32, Rect, Sense, Stroke};
+-use lanzadera_core::eq_pro::{response_db, Band, ProEq, Shape, BANDS};
++use lanzadera_core::eq_pro::{response_db, Band, Place, ProEq, Shape, BANDS};
+ use lanzadera_engine::shared::SessionShared;
+ 
+ const DB: f32 = 30.0;
+@@ -59,13 +59,26 @@ fn body(ui: &mut egui::Ui, shared: &SessionShared, t: usize, eq: &mut ProEq) {
+     // Curva total. La frecuencia de muestreo es la del motor.
+     let mut tmp = [0.0f32; 1];
+     let sr = shared.rt.eq_snapshot(&mut tmp) as f32;
+-    let curve: Vec<_> = (0..=r.width() as usize / 2).map(|i| {
+-        let x = r.left() + i as f32 * 2.0;
+-        let db: f32 = eq.bands.iter().filter(|b| b.used && b.on)
+-            .map(|b| response_db(b, sr, f_of(x, r))).sum();
+-        pos2(x, y_of(db + eq.output_db, r))
+-    }).collect();
+-    p.add(egui::Shape::line(curve, Stroke::new(2.0, theme().knob_arc)));
++    // Blanca: bandas Stereo. Cada canal con bandas propias añade su curva.
++    for place in Place::ALL {
++        let own = |b: &&Band| b.used && b.on && (b.place == Place::Stereo || b.place == place);
++        if place != Place::Stereo && !eq.bands.iter().any(|b| own(&b) && b.place == place) {
++            continue;
++        }
++        let curve: Vec<_> = (0..=r.width() as usize / 2).map(|i| {
++            let x = r.left() + i as f32 * 2.0;
++            let db: f32 = eq.bands.iter().filter(own).map(|b| response_db(b, sr, f_of(x, r))).sum();
++            pos2(x, y_of(db + eq.output_db, r))
++        }).collect();
++        let (col, width) = match place {
++            Place::Stereo => (theme().knob_arc, 2.0),
++            Place::Left => (Color32::from_rgb(230, 120, 120), 1.2),
++            Place::Right => (Color32::from_rgb(120, 200, 130), 1.2),
++            Place::Mid => (Color32::from_rgb(230, 190, 90), 1.2),
++            Place::Side => (Color32::from_rgb(170, 140, 230), 1.2),
++        };
++        p.add(egui::Shape::line(curve, Stroke::new(width, col)));
++    }
+ 
+     let node = |b: &Band| pos2(x_of(b.freq, r), y_of(if b.shape.has_gain() { b.gain } else { 0.0 }, r));
+     let hit = |bands: &[Band; BANDS], at: egui::Pos2| {
+@@ -106,6 +119,8 @@ fn body(ui: &mut egui::Ui, shared: &SessionShared, t: usize, eq: &mut ProEq) {
+         p.circle_filled(node(b), 7.0, col);
+         if i == sel { p.circle_stroke(node(b), 10.0, Stroke::new(1.5, Color32::WHITE)); }
+         p.text(node(b), egui::Align2::CENTER_CENTER, i + 1, font.clone(), Color32::BLACK);
++        let tag = match b.place { Place::Stereo => "", Place::Left => "L", Place::Right => "R", Place::Mid => "M", Place::Side => "S" };
++        p.text(node(b) - vec2(0.0, 12.0), egui::Align2::CENTER_BOTTOM, tag, font.clone(), Color32::WHITE);
+     }
+ 
+     ui.horizontal(|ui| {
+@@ -120,6 +135,9 @@ fn body(ui: &mut egui::Ui, shared: &SessionShared, t: usize, eq: &mut ProEq) {
+             egui::ComboBox::from_id_source("eq_pro_shape").selected_text(format!("{:?}", b.shape)).show_ui(ui, |ui| {
+                 for s in Shape::ALL { ui.selectable_value(&mut b.shape, s, format!("{s:?}")); }
+             });
++            egui::ComboBox::from_id_source("eq_pro_place").selected_text(format!("{:?}", b.place)).show_ui(ui, |ui| {
++                for v in Place::ALL { ui.selectable_value(&mut b.place, v, format!("{v:?}")); }
++            });
+             ui.add(egui::DragValue::new(&mut b.freq).speed(5.0).range(10.0..=20000.0).suffix(" Hz"));
+             if b.shape.has_gain() {
+                 ui.add(egui::DragValue::new(&mut b.gain).speed(0.1).range(-30.0..=30.0).suffix(" dB"));

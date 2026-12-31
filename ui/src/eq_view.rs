@@ -127,11 +127,10 @@ fn spectrum_levels(samples: &[f32], sr: f32) -> [f32; POINTS] {
     })
 }
 
-fn paint_spectrum(ui: &egui::Ui, rect: Rect, rt: &lanzadera_engine::rt::RtStore) {
+pub fn paint_live_spectrum(ui: &egui::Ui, rect: Rect, rt: &lanzadera_engine::rt::RtStore, id: egui::Id) {
     let mut samples = vec![0.0f32; FFT_N];
     let sr = rt.eq_snapshot(&mut samples) as f32;
     let now = spectrum_levels(&samples, sr);
-    let id = ui.id().with("eq_spectrum");
     let mut shown: Vec<f32> = ui
         .ctx()
         .data(|d| d.get_temp(id))
@@ -167,6 +166,11 @@ fn paint_spectrum(ui: &egui::Ui, rect: Rect, rt: &lanzadera_engine::rt::RtStore)
     ui.ctx().data_mut(|d| d.insert_temp(id, shown));
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(33));
+}
+
+fn paint_spectrum(ui: &egui::Ui, rect: Rect, rt: &lanzadera_engine::rt::RtStore) {
+    let id = ui.id().with("eq_spectrum");
+    paint_live_spectrum(ui, rect, rt, id);
 }
 
 fn curve_impl(

@@ -1,0 +1,465 @@
+diff --git a/core/src/audio_state.rs b/core/src/audio_state.rs
+index fa14b62..b3389a9 100644
+--- a/core/src/audio_state.rs
++++ b/core/src/audio_state.rs
+@@ -36,6 +36,7 @@ pub struct TrackAudio {
+     pub eq_high: f32,
+     pub eq_mid_f: f32,
+     pub eq_mid_q: f32,
++    pub eq_pro: crate::eq_pro::ProEq,
+     pub hpf_on: bool,
+     pub lpf_on: bool,
+     pub hpf_hz: f32,
+@@ -77,6 +78,7 @@ impl TrackAudio {
+         eq_high: 0.0,
+         eq_mid_f: 1000.0,
+         eq_mid_q: 0.7,
++        eq_pro: crate::eq_pro::ProEq { on: false, output_db: 0.0, bands: [crate::eq_pro::Band { used: false, on: true, shape: crate::eq_pro::Shape::Bell, freq: 1000.0, gain: 0.0, q: 1.0, order: 1 }; crate::eq_pro::BANDS] },
+         hpf_on: false,
+         lpf_on: false,
+         hpf_hz: 20.0,
+@@ -444,6 +446,7 @@ impl SessionAudio {
+                 eq_high: tr.eq_high,
+                 eq_mid_f: tr.eq_mid_f,
+                 eq_mid_q: tr.eq_mid_q,
++                eq_pro: tr.eq_pro,
+                 hpf_on: tr.hpf_on,
+                 lpf_on: tr.lpf_on,
+                 hpf_hz: tr.hpf_hz,
+diff --git a/core/src/eq_pro.rs b/core/src/eq_pro.rs
+new file mode 100644
+index 0000000..f95f2f6
+--- /dev/null
++++ b/core/src/eq_pro.rs
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++//! EQ Avanzado: hasta 24 bandas. La matemática vive aquí para que el motor
++//! y la curva dibujada usen exactamente los mismos coeficientes.
++use serde::{Deserialize, Serialize};
++
++pub const BANDS: usize = 24;
++pub const SECTIONS: usize = 8;
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub enum Shape { #[default] Bell, LowShelf, HighShelf, LowCut, HighCut, Notch, BandPass, AllPass }
++
++impl Shape {
++    pub const ALL: [Shape; 8] = [Shape::Bell, Shape::LowShelf, Shape::HighShelf, Shape::LowCut,
++        Shape::HighCut, Shape::Notch, Shape::BandPass, Shape::AllPass];
++    pub fn is_cut(self) -> bool { matches!(self, Shape::LowCut | Shape::HighCut) }
++    pub fn has_gain(self) -> bool { matches!(self, Shape::Bell | Shape::LowShelf | Shape::HighShelf) }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct Band {
++    pub used: bool,
++    pub on: bool,
++    pub shape: Shape,
++    pub freq: f32,
++    pub gain: f32,
++    pub q: f32,
++    /// Pendiente de los cortes en pasos de 12 dB/oct (1..=8).
++    pub order: u8,
++}
++impl Default for Band {
++    fn default() -> Self {
++        Band { used: false, on: true, shape: Shape::Bell, freq: 1000.0, gain: 0.0, q: 1.0, order: 1 }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct ProEq { pub on: bool, pub output_db: f32, pub bands: [Band; BANDS] }
++impl Default for ProEq {
++    fn default() -> Self { ProEq { on: true, output_db: 0.0, bands: [Band::default(); BANDS] } }
++}
++
++/// [b0, b1, b2, a1, a2] normalizados.
++pub type Coeffs = [f32; 5];
++
++/// Secciones biquad (RBJ) de una banda; devuelve cuántas se usan.
++pub fn design(b: &Band, sr: f32, out: &mut [Coeffs; SECTIONS]) -> usize {
++    let w = std::f64::consts::TAU * (b.freq as f64 / sr as f64).clamp(1e-5, 0.49);
++    let (s, c) = w.sin_cos();
++    let a = 10f64.powf(b.gain as f64 / 40.0);
++    let n = if b.shape.is_cut() { (b.order as usize).clamp(1, SECTIONS) } else { 1 };
++    for (k, slot) in out.iter_mut().enumerate().take(n) {
++        let mut q = (b.q as f64).clamp(0.025, 40.0);
++        if b.shape.is_cut() {
++            // Butterworth; el Q del usuario (1 = plano) afecta a la sección más resonante.
++            let bw = 0.5 / (std::f64::consts::PI * (2 * k + 1) as f64 / (4 * n) as f64).sin();
++            q = if k == 0 { bw * q } else { bw };
++        }
++        let al = s / (2.0 * q);
++        let sh = 2.0 * a.sqrt() * al;
++        let (b0, b1, b2, a0, a1, a2) = match b.shape {
++            Shape::Bell => (1.0 + al * a, -2.0 * c, 1.0 - al * a, 1.0 + al / a, -2.0 * c, 1.0 - al / a),
++            Shape::LowShelf => (
++                a * ((a + 1.0) - (a - 1.0) * c + sh), 2.0 * a * ((a - 1.0) - (a + 1.0) * c),
++                a * ((a + 1.0) - (a - 1.0) * c - sh), (a + 1.0) + (a - 1.0) * c + sh,
++                -2.0 * ((a - 1.0) + (a + 1.0) * c), (a + 1.0) + (a - 1.0) * c - sh),
++            Shape::HighShelf => (
++                a * ((a + 1.0) + (a - 1.0) * c + sh), -2.0 * a * ((a - 1.0) + (a + 1.0) * c),
++                a * ((a + 1.0) + (a - 1.0) * c - sh), (a + 1.0) - (a - 1.0) * c + sh,
++                2.0 * ((a - 1.0) - (a + 1.0) * c), (a + 1.0) - (a - 1.0) * c - sh),
++            Shape::LowCut => ((1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0, 1.0 + al, -2.0 * c, 1.0 - al),
++            Shape::HighCut => ((1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0, 1.0 + al, -2.0 * c, 1.0 - al),
++            Shape::Notch => (1.0, -2.0 * c, 1.0, 1.0 + al, -2.0 * c, 1.0 - al),
++            Shape::BandPass => (al, 0.0, -al, 1.0 + al, -2.0 * c, 1.0 - al),
++            Shape::AllPass => (1.0 - al, -2.0 * c, 1.0 + al, 1.0 + al, -2.0 * c, 1.0 - al),
++        };
++        *slot = [(b0 / a0) as f32, (b1 / a0) as f32, (b2 / a0) as f32, (a1 / a0) as f32, (a2 / a0) as f32];
++    }
++    n
++}
++
++/// Magnitud en dB de una banda a la frecuencia `f`.
++pub fn response_db(b: &Band, sr: f32, f: f32) -> f32 {
++    let mut sec = [[0.0; 5]; SECTIONS];
++    let n = design(b, sr, &mut sec);
++    let w = std::f64::consts::TAU * f as f64 / sr as f64;
++    let (s1, c1) = w.sin_cos();
++    let (s2, c2) = (2.0 * w).sin_cos();
++    sec[..n].iter().map(|k| {
++        let [b0, b1, b2, a1, a2] = k.map(|v| v as f64);
++        let num = (b0 + b1 * c1 + b2 * c2).hypot(b1 * s1 + b2 * s2);
++        let den = (1.0 + a1 * c1 + a2 * c2).hypot(a1 * s1 + a2 * s2);
++        (20.0 * (num / den).max(1e-6).log10()) as f32
++    }).sum()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn campana_y_corte_responden_como_se_espera() {
++        let bell = Band { used: true, gain: 6.0, ..Band::default() };
++        assert!((response_db(&bell, 48000.0, 1000.0) - 6.0).abs() < 0.1);
++        let cut = Band { used: true, shape: Shape::LowCut, order: 4, ..Band::default() };
++        assert!((response_db(&cut, 48000.0, 1000.0) + 3.0).abs() < 0.2);
++        assert!(response_db(&cut, 48000.0, 250.0) < -90.0);
++    }
++}
+diff --git a/core/src/lib.rs b/core/src/lib.rs
+index 99f6d3c..15e29e9 100644
+--- a/core/src/lib.rs
++++ b/core/src/lib.rs
+@@ -22,6 +22,7 @@ pub mod modulation;
+ pub mod remote;
+ pub mod echo_delay;
+ pub mod sampler;
++pub mod eq_pro;
+ pub mod reverb;
+ pub mod scene;
+ pub mod schedule;
+diff --git a/core/src/track.rs b/core/src/track.rs
+index fd3f1ed..f4f6cf9 100644
+--- a/core/src/track.rs
++++ b/core/src/track.rs
+@@ -107,6 +107,8 @@ pub struct Track {
+     /// Q de la campana del mid (ProQ-style). Más alto = más estrecho.
+     #[serde(default = "def_eq_mid_q")]
+     pub eq_mid_q: f32,
++    #[serde(default)]
++    pub eq_pro: crate::eq_pro::ProEq,
+     pub hpf_on: bool,
+     pub lpf_on: bool,
+     /// Cortes del EQ gráfico (Fase 3). serde(default) = proyectos viejos siguen cargando.
+@@ -262,6 +264,7 @@ impl Default for Track {
+             eq_high: 0.0,
+             eq_mid_f: 1000.0,
+             eq_mid_q: 0.7,
++            eq_pro: Default::default(),
+             hpf_on: false,
+             lpf_on: false,
+             hpf_hz: 20.0,
+diff --git a/engine/src/audio_io.rs b/engine/src/audio_io.rs
+index dcf804a..5f531ec 100644
+--- a/engine/src/audio_io.rs
++++ b/engine/src/audio_io.rs
+@@ -1807,6 +1807,7 @@ impl Renderer {
+                 hpf_hz: ta.hpf_hz,
+                 lpf_hz: ta.lpf_hz,
+             });
++            self.eq.bands[t].update_pro(&ta.eq_pro, self.sample_rate as f32);
+             let buf = &mut self.bufs[t];
+             buf[0][..frames].fill(0.0);
+             buf[1][..frames].fill(0.0);
+diff --git a/engine/src/eq.rs b/engine/src/eq.rs
+index edb2893..855de77 100644
+--- a/engine/src/eq.rs
++++ b/engine/src/eq.rs
+@@ -3,6 +3,7 @@
+ //! EQ de 3 bandas + HPF/LPF por pista (biquads RBJ, Direct Form I).
+ //! Coeficientes recalculados solo cuando cambian los parámetros.
+ //! El audio thread no reserva memoria: todo es aritmética sobre arrays fijos.
++use lanzadera_core::eq_pro::{design, ProEq, BANDS, SECTIONS};
+ use lanzadera_core::MAX_TRACKS;
+ 
+ #[derive(Clone, Copy, Default)]
+@@ -99,6 +100,15 @@ pub struct TrackEq {
+     ch: [[Biquad; 5]; 2],
+     on: [bool; 5],
+     cache: Option<EqParams>,
++    /// En el heap y reservado al crear el motor, nunca en el hilo de audio.
++    pro: Box<ProRt>,
++}
++
++struct ProRt {
++    ch: [[[Biquad; SECTIONS]; BANDS]; 2],
++    len: [u8; BANDS],
++    gain: f32,
++    cache: Option<(ProEq, f32)>,
+ }
+ 
+ impl TrackEq {
+@@ -107,6 +117,36 @@ impl TrackEq {
+             ch: [[Biquad::default(); 5]; 2],
+             on: [false; 5],
+             cache: None,
++            pro: Box::new(ProRt {
++                ch: [[[Biquad::default(); SECTIONS]; BANDS]; 2],
++                len: [0; BANDS],
++                gain: 1.0,
++                cache: None,
++            }),
++        }
++    }
++
++    pub fn update_pro(&mut self, eq: &ProEq, sr: f32) {
++        let pro = &mut *self.pro;
++        if pro.cache == Some((*eq, sr)) {
++            return;
++        }
++        pro.cache = Some((*eq, sr));
++        pro.gain = if eq.on { 10f32.powf(eq.output_db / 20.0) } else { 1.0 };
++        for (i, b) in eq.bands.iter().enumerate() {
++            let mut sec = [[0.0; 5]; SECTIONS];
++            let n = if eq.on && b.used && b.on { design(b, sr, &mut sec) } else { 0 };
++            for c in 0..2 {
++                for k in 0..SECTIONS {
++                    let q = &mut pro.ch[c][i][k];
++                    if k >= n {
++                        *q = Biquad::default();
++                        continue;
++                    }
++                    [q.b0, q.b1, q.b2, q.a1, q.a2] = sec[k];
++                }
++            }
++            pro.len[i] = n as u8;
+         }
+     }
+ 
+@@ -141,6 +181,13 @@ impl TrackEq {
+                 y = self.ch[c][i].process(y);
+             }
+         }
++        let pro = &mut *self.pro;
++        for (bands, n) in pro.ch[c].iter_mut().zip(pro.len) {
++            for q in bands.iter_mut().take(n as usize) {
++                y = q.process(y);
++            }
++        }
++        y *= pro.gain;
+         y
+     }
+ }
+diff --git a/ui/src/eq_pro_window.rs b/ui/src/eq_pro_window.rs
+new file mode 100644
+index 0000000..f1f800c
+--- /dev/null
++++ b/ui/src/eq_pro_window.rs
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++//! Ventana del EQ Avanzado.
++use crate::theme::theme;
++use egui::{pos2, vec2, Color32, Rect, Sense, Stroke};
++use lanzadera_core::eq_pro::{response_db, Band, ProEq, Shape, BANDS};
++use lanzadera_engine::shared::SessionShared;
++
++const DB: f32 = 30.0;
++
++fn x_of(f: f32, r: Rect) -> f32 { r.left() + r.width() * (f / 20.0).ln() / 1000f32.ln() }
++fn f_of(x: f32, r: Rect) -> f32 { 20.0 * 1000f32.powf(((x - r.left()) / r.width()).clamp(0.0, 1.0)) }
++fn y_of(db: f32, r: Rect) -> f32 { r.center().y - db / DB * r.height() * 0.5 }
++fn db_of(y: f32, r: Rect) -> f32 { ((r.center().y - y) / (r.height() * 0.5) * DB).clamp(-DB, DB) }
++
++/// `open` guarda el id de la pista, así sobrevive a borrar o mover pistas.
++pub fn show(ctx: &egui::Context, shared: &SessionShared, open: &mut Option<u64>) {
++    let Some(id) = *open else { return };
++    let found = {
++        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
++        st.tracks.iter().position(|t| t.id == id).map(|i| (i, st.tracks[i].eq_pro))
++    };
++    let Some((t, mut eq)) = found else { *open = None; return };
++    let before = eq;
++    let mut visible = true;
++    egui::Window::new(format!("EQ Avanzado · Pista {}", t + 1))
++        .id(egui::Id::new("eq_pro_window"))
++        .open(&mut visible)
++        .default_width(760.0)
++        .resizable(true)
++        .show(ctx, |ui| body(ui, shared, t, &mut eq));
++    if eq != before {
++        shared.edit(|st| if let Some(tr) = st.tracks.get_mut(t) { tr.eq_pro = eq });
++    }
++    if !visible { *open = None; }
++}
++
++fn body(ui: &mut egui::Ui, shared: &SessionShared, t: usize, eq: &mut ProEq) {
++    let sel_id = egui::Id::new(("eq_pro_sel", t));
++    let mut sel: usize = ui.data(|d| d.get_temp(sel_id)).unwrap_or(0);
++    let size = vec2(ui.available_width().max(520.0), 320.0);
++    let (r, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
++    let p = ui.painter_at(r);
++    p.rect_filled(r, 4.0, theme().fader_track);
++    shared.rt.set_eq_tap(t);
++    crate::eq_view::paint_live_spectrum(ui, r, &shared.rt, sel_id.with("spectrum"));
++    let grid = Stroke::new(1.0, Color32::from_white_alpha(18));
++    let font = egui::FontId::proportional(10.0);
++    for (f, name) in [(50.0, "50"), (100.0, "100"), (500.0, "500"), (1000.0, "1k"), (5000.0, "5k"), (10000.0, "10k")] {
++        let x = x_of(f, r);
++        p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], grid);
++        p.text(pos2(x, r.bottom() - 2.0), egui::Align2::CENTER_BOTTOM, name, font.clone(), theme().text_dim);
++    }
++    for db in [-24.0, -12.0, 0.0, 12.0, 24.0] {
++        let y = y_of(db, r);
++        p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], grid);
++        p.text(pos2(r.left() + 3.0, y), egui::Align2::LEFT_BOTTOM, format!("{db:+.0}"), font.clone(), theme().text_dim);
++    }
++
++    // Curva total. La frecuencia de muestreo es la del motor.
++    let mut tmp = [0.0f32; 1];
++    let sr = shared.rt.eq_snapshot(&mut tmp) as f32;
++    let curve: Vec<_> = (0..=r.width() as usize / 2).map(|i| {
++        let x = r.left() + i as f32 * 2.0;
++        let db: f32 = eq.bands.iter().filter(|b| b.used && b.on)
++            .map(|b| response_db(b, sr, f_of(x, r))).sum();
++        pos2(x, y_of(db + eq.output_db, r))
++    }).collect();
++    p.add(egui::Shape::line(curve, Stroke::new(2.0, theme().knob_arc)));
++
++    let node = |b: &Band| pos2(x_of(b.freq, r), y_of(if b.shape.has_gain() { b.gain } else { 0.0 }, r));
++    let hit = |bands: &[Band; BANDS], at: egui::Pos2| {
++        (0..BANDS).filter(|&i| bands[i].used && node(&bands[i]).distance(at) < 12.0).last()
++    };
++    let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
++    if let Some(at) = pointer {
++        let under = hit(&eq.bands, at);
++        if resp.double_clicked() {
++            if let Some(i) = under {
++                eq.bands[i].used = false;
++            } else if let Some(i) = eq.bands.iter().position(|b| !b.used) {
++                let freq = f_of(at.x, r);
++                let shape = if freq < 40.0 { Shape::LowCut } else if freq > 12000.0 { Shape::HighShelf } else { Shape::Bell };
++                eq.bands[i] = Band { used: true, shape, freq, gain: db_of(at.y, r), ..Band::default() };
++                sel = i;
++            }
++        } else if resp.drag_started() || resp.clicked() {
++            // Al arrastrar se usa el punto donde se pulsó, no el actual.
++            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(at);
++            let picked = hit(&eq.bands, origin);
++            ui.data_mut(|d| d.insert_temp(sel_id.with("drag"), picked.is_some()));
++            if let Some(i) = picked { sel = i; }
++        }
++        if resp.dragged() && ui.data(|d| d.get_temp(sel_id.with("drag"))).unwrap_or(false) {
++            let b = &mut eq.bands[sel];
++            b.freq = f_of(at.x, r);
++            if b.shape.has_gain() { b.gain = db_of(at.y, r); }
++        }
++        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
++        if resp.hovered() && scroll != 0.0 && eq.bands[sel].used {
++            eq.bands[sel].q = (eq.bands[sel].q * (scroll * 0.004).exp()).clamp(0.025, 40.0);
++            ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
++        }
++    }
++    for (i, b) in eq.bands.iter().enumerate().filter(|(_, b)| b.used) {
++        let col = egui::ecolor::Hsva::new(i as f32 * 0.137 % 1.0, 0.65, if b.on { 0.95 } else { 0.35 }, 1.0);
++        p.circle_filled(node(b), 7.0, col);
++        if i == sel { p.circle_stroke(node(b), 10.0, Stroke::new(1.5, Color32::WHITE)); }
++        p.text(node(b), egui::Align2::CENTER_CENTER, i + 1, font.clone(), Color32::BLACK);
++    }
++
++    ui.horizontal(|ui| {
++        ui.checkbox(&mut eq.on, "Activo");
++        ui.add(egui::DragValue::new(&mut eq.output_db).speed(0.1).range(-36.0..=36.0).prefix("Salida ").suffix(" dB"));
++        ui.label("Doble clic: crear/borrar banda · arrastrar: frecuencia/ganancia · rueda: Q");
++    });
++    let b = &mut eq.bands[sel];
++    if b.used {
++        ui.horizontal(|ui| {
++            ui.checkbox(&mut b.on, format!("Banda {}", sel + 1));
++            egui::ComboBox::from_id_source("eq_pro_shape").selected_text(format!("{:?}", b.shape)).show_ui(ui, |ui| {
++                for s in Shape::ALL { ui.selectable_value(&mut b.shape, s, format!("{s:?}")); }
++            });
++            ui.add(egui::DragValue::new(&mut b.freq).speed(5.0).range(10.0..=20000.0).suffix(" Hz"));
++            if b.shape.has_gain() {
++                ui.add(egui::DragValue::new(&mut b.gain).speed(0.1).range(-30.0..=30.0).suffix(" dB"));
++            }
++            ui.add(egui::DragValue::new(&mut b.q).speed(0.02).range(0.025..=40.0).prefix("Q "));
++            if b.shape.is_cut() {
++                ui.add(egui::Slider::new(&mut b.order, 1..=8).custom_formatter(|v, _| format!("{} dB/oct", v * 12.0)));
++            }
++            if ui.button("Borrar").clicked() { b.used = false; }
++        });
++    }
++    ui.data_mut(|d| d.insert_temp(sel_id, sel));
++}
+diff --git a/ui/src/lib.rs b/ui/src/lib.rs
+index c02f9ff..37c2628 100644
+--- a/ui/src/lib.rs
++++ b/ui/src/lib.rs
+@@ -4,6 +4,7 @@
+ pub mod arranger;
+ pub mod bitwig;
+ pub mod lcd;
++pub mod eq_pro_window;
+ pub mod eq_view;
+ pub mod icons;
+ pub mod piano_roll;
+diff --git a/ui/src/view.rs b/ui/src/view.rs
+index 66e531d..03c49d9 100644
+--- a/ui/src/view.rs
++++ b/ui/src/view.rs
+@@ -837,6 +837,8 @@ pub struct SessionView {
+     pub plugin_windows: PluginWindows,
+     pub pending_native_gui: Vec<usize>,
+     pub groove_sequencer_open: bool,
++    /// Id de la pista con la ventana del EQ Avanzado abierta.
++    pub eq_pro_open: Option<u64>,
+     /// Portapapeles interno de clips (copiar/pegar/cortar).
+     pub clip_clipboard: Option<ClipClipboard>,
+     pub track_clipboard: Option<TrackClipboard>,
+@@ -1035,6 +1037,7 @@ impl Default for SessionView {
+             plugin_windows: PluginWindows::default(),
+             pending_native_gui: Vec::new(),
+             groove_sequencer_open: false,
++            eq_pro_open: None,
+             clip_clipboard: None,
+             track_clipboard: None,
+             window_layout_apply_frames: 0,
+@@ -1715,6 +1718,7 @@ impl SessionView {
+         self.poll_dialog(shared);
+         self.path_prompt_window(ctx, shared);
+         self.help_windows(ctx);
++        crate::eq_pro_window::show(ctx, shared, &mut self.eq_pro_open);
+         // ── Ventanas flotantes de plugins (Fase 3H) ──
+         let native_reqs = self.plugin_windows.show(ctx, shared);
+         self.pending_native_gui.extend(native_reqs);
+diff --git a/ui/src/view/inspector/clip.rs b/ui/src/view/inspector/clip.rs
+index c54d08e..34668b9 100644
+--- a/ui/src/view/inspector/clip.rs
++++ b/ui/src/view/inspector/clip.rs
+@@ -1369,6 +1369,11 @@ impl SessionView {
+                 ));
+             }
+ 
++            if ui.button("EQ Avanzado").clicked() {
++                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
++                self.eq_pro_open = st.tracks.get(t).map(|tr| tr.id);
++            }
++
+             // FX nativos por pista (Echo Delay / Reverb) - estilo analógico
+             ui.separator();
+             ui.horizontal(|ui| {

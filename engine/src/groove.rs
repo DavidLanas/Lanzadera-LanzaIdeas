@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use caja_core::pattern::Pattern;
 use caja_core::pieces::NUM_PIECES;
 use caja_core::schedule::Schedule;
-use caja_core::session::{ParamSnap, Session};
+use caja_core::session::{ParamSnap, Session, StepClip};
 
 use lanzadera_core::arrangement::{AutomationPoint, Curve};
 use lanzadera_core::groove::{
@@ -469,15 +469,24 @@ impl GrooveModel {
         self.edit_snap(|p| p.seed = v.max(0));
     }
 
-    /// VARIATION: ciclar la extensión del patrón (índice en BARS_CHOICES).
+    /// VARIATION: fijar la extensión del patrón (índice en BARS_CHOICES).
     pub fn set_bars_idx(&self, idx: i32) {
         let n = caja_core::session::BARS_CHOICES.len() as i32;
         self.edit_snap(|p| p.bars_idx = idx.clamp(0, n - 1));
     }
 
+    /// Recorre 1 → 2 → 4 → 8 (los largos intermedios saltan al vecino).
     pub fn cycle_bars(&self, delta: i8) {
-        let n = caja_core::session::BARS_CHOICES.len() as i32;
-        self.edit_snap(|p| p.bars_idx = (p.bars_idx + delta as i32).rem_euclid(n));
+        use caja_core::session::{bars_from_idx, idx_from_bars};
+        self.edit_snap(|p| {
+            let cur = bars_from_idx(p.bars_idx);
+            let next = if delta >= 0 {
+                [1, 2, 4, 8].into_iter().find(|&b| b > cur).unwrap_or(1)
+            } else {
+                [8, 4, 2, 1].into_iter().find(|&b| b < cur).unwrap_or(8)
+            };
+            p.bars_idx = idx_from_bars(next as i32);
+        });
     }
 
     /// Delta genérico para el encoder del MK3 (modo SWING).
@@ -524,6 +533,48 @@ impl GrooveModel {
         self.publish(&s);
     }
 
+    // ── Herramientas de edición de la vista STEP ───────────────────────
+
+    fn edit_session<R>(&self, f: impl FnOnce(&mut Session) -> R) -> R {
+        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        let r = f(&mut s);
+        self.publish(&s);
+        r
+    }
+
+    pub fn move_row(&self, src: usize, dst: usize, first: usize, len: usize, copy: bool) -> usize {
+        self.edit_session(|s| s.move_row(src, dst, first, len, copy))
+    }
+
+    pub fn copy_region(&self, pieces: &[usize], first: usize, len: usize) -> StepClip {
+        let s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        s.copy_region(pieces, first, len)
+    }
+
+    pub fn clear_region(&self, pieces: &[usize], first: usize, len: usize) {
+        self.edit_session(|s| s.clear_region(pieces, first, len));
+    }
+
+    pub fn paste_region(&self, clip: &StepClip, first: usize, target: Option<usize>) {
+        self.edit_session(|s| s.paste_region(clip, first, target));
+    }
+
+    pub fn duplicate_bars(&self, src: Option<usize>) -> Result<(usize, usize), String> {
+        self.edit_session(|s| s.duplicate_bars(src))
+    }
+
+    pub fn restore_pattern(&self, slot: usize, pattern: caja_core::pattern::Pattern) {
+        self.edit_session(|s| s.restore_pattern(slot, pattern));
+    }
+
+    pub fn empty_new_bars(&self) -> bool {
+        self.session.lock().unwrap_or_else(|e| e.into_inner()).empty_new_bars
+    }
+
+    pub fn set_empty_new_bars(&self, on: bool) {
+        self.edit_session(|s| s.empty_new_bars = on);
+    }
+
     // ── Rack de patrones (botón PATTERN) ───────────────────────────────
 
     pub fn select_pattern(&self, idx: usize) {
@@ -538,23 +589,9 @@ impl GrooveModel {
     /// el piano roll de clips Groove para mantener el patrón compartido
     /// (`PatternId`) en sincronía con la vista step/rack global. No es RT.
     pub fn edit_caja_cell(&self, slot: usize, pad: usize, step: usize, vel: u8, ghost: bool) {
-        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
-        let slots = s.rack.entries.len();
-        if slot >= slots {
-            return;
-        }
-        let entry = &mut s.rack.entries[slot];
-        let max_steps = entry.pattern.cell.len().min(usize::MAX);
-        let _ = max_steps;
-        if pad >= entry.pattern.cell.len() {
-            return;
-        }
-        if step >= entry.pattern.cell[pad].len() {
-            return;
-        }
-        entry.pattern.cell[pad][step].vel = vel;
-        entry.pattern.cell[pad][step].ghost = ghost;
-        self.publish(&s);
+        self.edit_session(|s| {
+            s.set_slot_cell(slot, pad, step, caja_core::pattern::Cell { vel, ghost });
+        });
     }
 
     pub fn set_pattern_name(&self, name: &str) {
